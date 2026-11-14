@@ -6,11 +6,29 @@
 #include "CodeLoader.h"
 #include "Common/FDUtils.h"
 #include "FEXCore/Utils/Allocator.h"
+#include "FEXCore/Utils/AllocatorHooks.h"
 #include "LinuxSyscalls/Syscalls.h"
 #include "VDSO_Emulation.h"
+#if defined(ARCHITECTURE_wasm64)
+#include "FEXWasm/ELFImage.h"
+#include "FEXWasm/GuestExecFilename.h"
+#include "FEXWasm/GuestStack.h"
+#if FEX_WASM_SOFTWARE_MAPPINGS
+#include "FEXWasm/FixedELFLoader.h"
+#include "FEXWasm/SoftwareMappings.h"
+#include <FEXCore/Debug/InternalThreadState.h>
+#endif
+#endif
 #include "Linux/Utils/ELFParser.h"
 
+#include <cinttypes>
 #include <cstring>
+#include <new>
+#if defined(ARCHITECTURE_wasm64)
+#include <optional>
+#include <string_view>
+#endif
+#include <vector>
 
 #include <FEXCore/Core/CoreState.h>
 #include <FEXCore/Utils/MathUtils.h>
@@ -51,13 +69,19 @@ class ELFCodeLoader final : public FEX::CodeLoader {
   uintptr_t Entrypoint {};
   uintptr_t BrkStart {};
   uintptr_t StackPointer {};
+#if defined(ARCHITECTURE_wasm64)
+  fextl::string GuestExecFilename {};
+#endif
+#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+  uint64_t PendingWasmVSyscallPage {};
+#endif
 
   // This calculates the map size for ET_DYN type ELF files.
   // Can't be used for ET_EXEC ELF files because they can have large virtual mapping holes.
   static size_t CalculateDYNELFSize(const fextl::vector<Elf64_Phdr>& headers) {
     bool had_pt_load = false;
-    size_t min_map_address = ~0ULL;
-    size_t max_map_address = 0;
+    uint64_t min_map_address = ~0ULL;
+    uint64_t max_map_address = 0;
     for (const auto& it : headers) {
       if (it.p_type != PT_LOAD) {
         // Skip everything but PT_LOAD.
@@ -133,6 +157,56 @@ class ELFCodeLoader final : public FEX::CodeLoader {
     uintptr_t BrkLoadBase = 0;
     const bool DynELF = Elf.ehdr.e_type == ET_DYN;
     const bool NeedsLateBRKMap = BrkBase && !DynELF;
+
+#if defined(ARCHITECTURE_wasm64)
+    uintptr_t WasmLoadBias {};
+    uintptr_t WasmBrkBase {};
+    if (DynELF) {
+      const uint64_t GuestAddressLimit = Elf.ehdr.e_ident[EI_CLASS] == ELFCLASS32 ? (uint64_t {1} << 32) : 0;
+      const auto Image = FEX::HLE::LoadWasmDynamicELFImage(Elf.fd, {Elf.phdrs.data(), Elf.phdrs.size()}, BrkBase ? BRK_SIZE : 0,
+                                                        Handler, Thread, GuestAddressLimit);
+      if (!Image) {
+        return {};
+      }
+      WasmLoadBias = Image->LoadBias;
+      WasmBrkBase = Image->BrkBase;
+    }
+#if FEX_WASM_SOFTWARE_MAPPINGS
+    else {
+      if (Thread == nullptr) {
+        errno = EINVAL;
+        return {};
+      }
+      const auto FixedBrk = FEX::HLE::InstallWasmFixedELFImage(
+        Thread->CTX, static_cast<FEX::HLE::SyscallHandler*>(Handler), Thread, Elf.fd,
+        {Elf.phdrs.data(), Elf.phdrs.size()}, BrkBase ? BRK_SIZE : 0);
+      if (!FixedBrk) {
+        return {};
+      }
+      WasmBrkBase = *FixedBrk;
+    }
+#endif
+    if (DynELF || FEX_WASM_SOFTWARE_MAPPINGS) {
+      if (BrkBase) {
+        *BrkBase = WasmBrkBase;
+      }
+      char Path[PATH_MAX];
+      const auto PathLength = FEX::get_fdpath(Elf.fd, Path);
+      if (PathLength != -1) {
+        for (const auto& Header : Elf.phdrs) {
+          if (Header.p_type != PT_LOAD || Header.p_filesz == 0) {
+            continue;
+          }
+          const auto Address = WasmLoadBias + PAGE_START(Header.p_vaddr);
+          const auto Size = PAGE_ALIGN(Header.p_filesz + PAGE_OFFSET(Header.p_vaddr));
+          const auto Offset = Header.p_offset - PAGE_OFFSET(Header.p_vaddr);
+          Sections.push_back({WasmLoadBias, Address, Size, static_cast<off_t>(Offset), fextl::string(Path, PathLength),
+                              (Header.p_flags & PF_X) != 0});
+        }
+      }
+      return WasmLoadBias;
+    }
+#endif
 
     if (DynELF) {
       // Allocate a base address plus BRK padding.
@@ -260,7 +334,27 @@ public:
 
   ELFCodeLoader(const fextl::string& Filename, int ProgramFDFromEnv, const fextl::string& RootFS, const fextl::vector<fextl::string>& args,
                 const fextl::vector<fextl::string>& ParsedArgs, char** const envp = nullptr,
-                FEXCore::Config::Value<FEXCore::Config::StringArrayType>* AdditionalEnvp = nullptr, bool SkipInterpreter = false) {
+                FEXCore::Config::Value<FEXCore::Config::StringArrayType>* AdditionalEnvp = nullptr, bool SkipInterpreter = false
+#if defined(ARCHITECTURE_wasm64)
+                , std::optional<std::string_view> GuestExecFilenameOverride = std::nullopt
+#endif
+                ) {
+#if defined(ARCHITECTURE_wasm64)
+    // Keep the executable name separate from ApplicationArgs: Linux AT_EXECFN
+    // describes the exec filename even when the caller supplied a custom argv[0].
+    if (GuestExecFilenameOverride) {
+      GuestExecFilename.assign(*GuestExecFilenameOverride);
+    } else {
+      GuestExecFilename = Filename;
+      const bool ExecFDInterp = getauxval(AT_EXECFD) != 0;
+      if (ExecFDInterp && !args.empty()) {
+        // binfmt_misc preserves the original exec pathname as the first argument
+        // after the interpreter's argv[0]. ProgramPath may have been normalized
+        // or resolved from an FD symlink before it reaches this constructor.
+        GuestExecFilename = args.front();
+      }
+    }
+#endif
     ApplicationArgs = args;
 
     bool LoadedWithFD = false;
@@ -330,13 +424,26 @@ public:
         if (envp[i] == nullptr) {
           break;
         }
+#if defined(ARCHITECTURE_wasm64)
+        if (FEX::HLE::IsWasmGuestExecFilenameEnvironment(envp[i])) {
+          continue;
+        }
+#endif
         EnvironmentVariables.emplace_back(envp[i]);
       }
     }
 
     if (AdditionalEnvp) {
       const auto& EnvpList = AdditionalEnvp->All();
+#if defined(ARCHITECTURE_wasm64)
+      for (const auto& Entry : EnvpList) {
+        if (!FEX::HLE::IsWasmGuestExecFilenameEnvironment(Entry)) {
+          EnvironmentVariables.emplace_back(Entry);
+        }
+      }
+#else
       EnvironmentVariables.insert(EnvironmentVariables.end(), EnvpList.begin(), EnvpList.end());
+#endif
     }
 
     if (InjectLibSegFault()) {
@@ -453,6 +560,14 @@ public:
     //
     // On the upside, this more accurately emulates how the kernel allocates stack space for the application when hinting at the location.
     //
+#if defined(ARCHITECTURE_wasm64)
+    const auto GuestStack = FEX::HLE::AllocateWasmGuestStack(Thread, Handler, StackSize(), ExecutableStack);
+    if (!GuestStack) {
+      LogMan::Msg::EFmt("Allocating Wasm guest stack failed: {}", errno);
+      return false;
+    }
+    StackPointer = GuestStack->Base;
+#else
     void* StackPointerBase {};
     auto VABits = FEXCore::Allocator::GetHostVABits();
     uint64_t StackHint {};
@@ -494,6 +609,7 @@ public:
       LogMan::Msg::EFmt("Allocating stack failed");
       return false;
     }
+#endif
 
     // Load the interpreter ELF first.
     // This allows the top-down allocation of the kernel to put this at the top of the VA space.
@@ -605,7 +721,11 @@ public:
       return false;
     }
 
-    if (BrkStart) {
+    bool BrkAlreadyWritable = false;
+#if defined(ARCHITECTURE_wasm64)
+    BrkAlreadyWritable = MainElf.ehdr.e_type == ET_DYN || FEX_WASM_SOFTWARE_MAPPINGS;
+#endif
+    if (BrkStart && !BrkAlreadyWritable) {
       // BRK usually comes directly after where the ELF is loaded.
       // If a value was returned then we have mapped the entire `BRK_SIZE` and need to change protections.
       BrkStart =
@@ -640,7 +760,12 @@ public:
     AuxVariables.emplace_back(auxv_t {16, HWCap});                        // AT_HWCAP
     AuxVariables.emplace_back(auxv_t {26, HWCap2});                       // AT_HWCAP2
     AuxVariables.emplace_back(auxv_t {51, CalculateSignalStackSize()});   // AT_MINSIGSTKSZ
-    AuxPlatform = &AuxVariables.emplace_back(auxv_t {24, ~0ULL});         // AT_PLATFORM
+#if defined(ARCHITECTURE_wasm64)
+    AuxPlatform = &AuxVariables.emplace_back(auxv_t {AT_PLATFORM, ~0ULL}); // AT_PLATFORM
+    AuxVariables.emplace_back(auxv_t {AT_BASE_PLATFORM, ~0ULL});          // AT_BASE_PLATFORM
+#else
+    AuxPlatform = &AuxVariables.emplace_back(auxv_t {24, ~0ULL});         // Preserve the native path's existing entry.
+#endif
     AuxExecFN = &AuxVariables.emplace_back(auxv_t {AT_EXECFN, ~0ULL});    // AT_EXECFN
 
     if (Is64BitMode()) {
@@ -659,12 +784,33 @@ public:
         // Newer glibc requires vsyscall to exist now. So let's allocate a buffer and stick a vsyscall in to it.
         auto VSyscallPage =
           Handler->GuestMmap(Thread, nullptr, FEXCore::Utils::FEX_PAGE_SIZE, PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
+        if (FEX::HLE::HasSyscallError(VSyscallPage)) {
+          LogMan::Msg::EFmt("Failed to map the vsyscall page");
+          return false;
+        }
+#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+        // GuestMmap returns a guest VA for software mappings. Defer populating
+        // the stub until guest mappings are enabled below.
+        PendingWasmVSyscallPage = reinterpret_cast<uint64_t>(VSyscallPage);
+#else
         constexpr static uint8_t VSyscallCode[] = {
           0xcd, 0x80, // int 0x80
           0xc3,       // ret
         };
         memcpy(VSyscallPage, VSyscallCode, sizeof(VSyscallCode));
-        mprotect(VSyscallPage, FEXCore::Utils::FEX_PAGE_SIZE, PROT_READ);
+        const int ProtectResult = FEXCore::Allocator::Internal::ProtectMemory(VSyscallPage, FEXCore::Utils::FEX_PAGE_SIZE, PROT_READ);
+#if defined(__wasm__)
+        if (ProtectResult == -1) {
+          const int ProtectError = errno;
+          Handler->GuestMunmap(Thread, VSyscallPage, FEXCore::Utils::FEX_PAGE_SIZE);
+          LogMan::Msg::EFmt("Failed to protect the vsyscall page: {}", ProtectError);
+          errno = ProtectError;
+          return false;
+        }
+#else
+        (void)ProtectResult;
+#endif
+#endif
         VSyscallEntry = reinterpret_cast<uint64_t>(VSyscallPage);
       }
 
@@ -681,8 +827,30 @@ public:
 
     AuxVariables.emplace_back(auxv_t {0, 0}); // Null ender
 
+#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+    // Every ELF and stack VMA must be present before enabling translated
+    // guest accesses used to populate the initial stack image.
+    if (FEX::HLE::EnableWasmGuestMappings(Thread->CTX, static_cast<FEX::HLE::SyscallHandler*>(Handler), Thread) != 0) {
+      return false;
+    }
+    if (PendingWasmVSyscallPage != 0) {
+      const int Error = FEX::HLE::InitializeWasmGuestVSyscall(Thread->CurrentFrame, static_cast<FEX::HLE::SyscallHandler*>(Handler), Thread,
+                                                              PendingWasmVSyscallPage);
+      if (Error != 0) {
+        errno = Error;
+        LogMan::Msg::EFmt("Failed to initialize Wasm guest vsyscall page: {}", Error);
+        return false;
+      }
+      PendingWasmVSyscallPage = 0;
+    }
+#endif
+#if defined(ARCHITECTURE_wasm64)
+    if (!SetupWasmInitialStack(Thread->CurrentFrame)) {
+      return false;
+    }
+#else
     SetupStack();
-
+#endif
     return true;
   }
 
@@ -780,12 +948,12 @@ public:
                             "%*u %*u %*u %*u %*u " // 11 to 15
                             "%*d %*d %*d %*d %*d " // 16 to 20
                             "%*d %*u %*u %*d %*u " // 21 to 25
-                            "%lu %lu %lu %*u %*u " // 26 to 30
+                            "%" SCNu64 " %" SCNu64 " %" SCNu64 " %*u %*u " // 26 to 30
                             "%*u %*u %*u %*u %*u " // 31 to 35
                             "%*u %*u %*d %*d %*u " // 36 to 40
-                            "%*u %*u %*u %*d %lu " // 40 to 45
-                            "%lu %lu %lu %lu %lu " // 46 to 50
-                            "%lu",                 // 51
+                            "%*u %*u %*u %*d %" SCNu64 " " // 40 to 45
+                            "%" SCNu64 " %" SCNu64 " %" SCNu64 " %" SCNu64 " %" SCNu64 " " // 46 to 50
+                            "%" SCNu64,            // 51
                             &start_code, &end_code, &start_stack, &start_data, &end_data, &start_brk, &arg_start, &arg_end, &env_start, &env_end);
 
     if (items_read != 10) {
@@ -828,6 +996,66 @@ public:
       LogMan::Msg::EFmt("Failed to remap /proc/pid/cmdline data (GetCurrentMap failed)");
     }
   }
+
+#if defined(ARCHITECTURE_wasm64)
+  bool SetupWasmInitialStack(FEXCore::Core::CpuStateFrame* Frame) {
+    std::vector<std::string_view> Arguments;
+    std::vector<std::string_view> Environment;
+    std::vector<FEX::HLE::WasmGuestAuxiliaryEntry> Auxv;
+    try {
+      Arguments.reserve(ApplicationArgs.size());
+      for (const auto& Argument : ApplicationArgs) {
+        Arguments.emplace_back(Argument.data(), Argument.size());
+      }
+      Environment.reserve(EnvironmentVariables.size());
+      for (const auto& Variable : EnvironmentVariables) {
+        Environment.emplace_back(Variable.data(), Variable.size());
+      }
+      Auxv.reserve(AuxVariables.size());
+      for (const auto& Variable : AuxVariables) {
+        Auxv.push_back({Variable.key, Variable.val});
+      }
+    } catch (const std::bad_alloc&) {
+      errno = ENOMEM;
+      return false;
+    } catch (const std::length_error&) {
+      errno = ENOMEM;
+      return false;
+    }
+
+    FEX::HLE::WasmGuestInitialStackState InitialState {};
+    const auto Platform = Is64BitMode() ? platform_name_x86_64 : platform_name_i686;
+    const int Error = FEX::HLE::BuildWasmGuestInitialStack(
+      Frame, StackPointer, StackSize(), Is64BitMode(), Arguments, Environment,
+      std::string_view {GuestExecFilename.data(), GuestExecFilename.size()}, Auxv, Platform, InitialState);
+    if (Error != 0) {
+      errno = Error;
+      LogMan::Msg::EFmt("Failed to populate Wasm guest initial stack: {}", Error);
+      return false;
+    }
+
+    StackPointer = InitialState.StackPointer;
+    AuxTabBase = InitialState.AuxvAddress;
+    AuxTabSize = InitialState.AuxvSize;
+
+#if defined(HAS_PROGRAM_INVOCATION_NAME) && HAS_PROGRAM_INVOCATION_NAME
+    // These are host globals. Keep them on stable host-owned argument storage;
+    // the corresponding guest string lives at a guest VA in the copied image.
+    const char* InvocationName = ApplicationArgs.front().c_str();
+    const std::string_view InvocationView {InvocationName};
+    auto* ShortName = InvocationName;
+    const auto Slash = InvocationView.rfind('/');
+    if (Slash != InvocationView.npos) {
+      ShortName = InvocationName + Slash + 1;
+    }
+    program_invocation_name = const_cast<char*>(InvocationName);
+    program_invocation_short_name = const_cast<char*>(ShortName);
+#endif
+    // Wasm guest VAs are not host VMAs, so PR_SET_MM cannot publish them as
+    // this host process's /proc/self/cmdline range.
+    return true;
+  }
+#endif
 
   // Setups the stack initial data (argv, envp, auxv)
   void SetupStack() {

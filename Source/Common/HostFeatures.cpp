@@ -597,12 +597,19 @@ void FetchHostFeatures(FEX::CPUFeatures& Features, FEXCore::HostFeatures& HostFe
 
   HandleErrata(&HostFeatures, MIDR);
   OverrideFeatures(&HostFeatures, ForceSVEWidth());
+#ifdef ARCHITECTURE_wasm64
+  ApplyWasmHostFeatures(HostFeatures);
+#endif
 }
 
 FEXCore::HostFeatures FetchHostFeatures() {
-  FEX_CONFIG_OPT(CPUFeatureRegisters, CPUFEATUREREGISTERS);
-
   CPUFeatures Features {};
+#ifdef ARCHITECTURE_wasm64
+  // Never decode ARM ID-register overrides on WebAssembly. They are neither
+  // available from the host nor a reliable proxy for wasm capabilities.
+  Features = GetCPUFeaturesFromWasm();
+#else
+  FEX_CONFIG_OPT(CPUFeatureRegisters, CPUFEATUREREGISTERS);
   if (!CPUFeatureRegisters().empty()) {
     Features = GetCPUFeaturesFromConfig(CPUFeatureRegisters());
   } else {
@@ -617,6 +624,7 @@ FEXCore::HostFeatures FetchHostFeatures() {
     Features = GetCPUFeaturesFromIDRegisters();
 #endif
   }
+#endif
 
   uint64_t CTR = 0;
   uint64_t MIDR = 0;
@@ -629,7 +637,11 @@ FEXCore::HostFeatures FetchHostFeatures() {
 
   FEXCore::HostFeatures HostFeatures = {};
   FillMIDRInformationViaLinux(&HostFeatures);
+#ifdef ARCHITECTURE_wasm64
+  FetchHostFeatures(Features, HostFeatures, false, CTR, MIDR);
+#else
   FetchHostFeatures(Features, HostFeatures, true, CTR, MIDR);
+#endif
 
   HostFeatures.SupportsCPUIndexInTPIDRRO = false;
   HostFeatures.HostType = FEXCore::HostFeatures::HostTypeEnum::Linux;

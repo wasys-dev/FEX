@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#if defined(ARCHITECTURE_wasm64)
+#include <FEXWasm/Dispatcher.h>
+#else
 #include "Interface/Core/ArchHelpers/Arm64Emitter.h"
 #include "Interface/Core/Interpreter/InterpreterOps.h"
 
@@ -147,3 +150,4 @@ private:
 };
 
 } // namespace FEXCore::CPU
+#endif

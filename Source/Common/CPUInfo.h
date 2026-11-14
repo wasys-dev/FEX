@@ -7,7 +7,7 @@ namespace FEX::CPUInfo {
 /**
  * @brief Calculate the number of CPUs in the system regardless of affinity mask.
  *
- * @return The number of CPUs in the system.
+ * @return The configured CPU count, or zero if Linux exposes no count.
  */
 uint32_t CalculateNumberOfCPUs();
 } // namespace FEX::CPUInfo

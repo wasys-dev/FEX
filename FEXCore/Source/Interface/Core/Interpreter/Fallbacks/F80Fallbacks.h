@@ -461,6 +461,18 @@ struct OpHandlers<IR::OP_F80BCDSTORE> {
     Src1.Top.Sign = 0;
 
     uint64_t Tmp = Src1.ToI64(&State.State);
+    constexpr uint64_t MaxPackedBCD = 999'999'999'999'999'999ULL;
+    if (Tmp > MaxPackedBCD || (State.State.exceptionFlags & softfloat_flag_invalid)) {
+      State.State.exceptionFlags |= softfloat_flag_invalid;
+
+      // FBSTP's invalid-operation result is a raw packed-BCD indefinite
+      // payload, not a numeric extFloat80 value to be converted.
+      X80SoftFloat Indefinite;
+      Indefinite.Significand = 0xC000000000000000ULL;
+      Indefinite.Top.Raw = 0xFFFF;
+      return Indefinite;
+    }
+
     X80SoftFloat Rv;
     uint8_t* BCD = reinterpret_cast<uint8_t*>(&Rv);
 

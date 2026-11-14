@@ -17,6 +17,15 @@ namespace FEX::SBRKAllocations {
 // glibc notices the sbrk failure and falls back to regular mmap based allocations when this occurs. Ensuring that memory can still be allocated.
 void* DisableSBRKAllocations() {
   void* INVALID_PTR = reinterpret_cast<void*>(~0ULL);
+#if defined(ARCHITECTURE_wasm64)
+  // This guard page only works for glibc's native host allocator, where a failed
+  // sbrk forces glibc to fall back to mmap. The wasm64 runtime uses musl and its
+  // bounded memory allocator instead, so there is no low-address host sbrk
+  // region to protect. Guest 32-bit address separation must be provided by the
+  // guest allocator's bounds. Returning the sentinel also tells
+  // ReenableSBRKAllocations that no mapping was installed.
+  return INVALID_PTR;
+#else
   // Get the starting sbrk pointer.
   void* StartingSBRK = sbrk(0);
   if (StartingSBRK == INVALID_PTR) {
@@ -47,12 +56,18 @@ void* DisableSBRKAllocations() {
       ;
   }
   return AlignedBRK;
+#endif
 }
 
 void ReenableSBRKAllocations(void* Ptr) {
+#if defined(ARCHITECTURE_wasm64)
+  // DisableSBRKAllocations never creates a native guard mapping on wasm64.
+  (void)Ptr;
+#else
   const void* INVALID_PTR = reinterpret_cast<void*>(~0ULL);
   if (Ptr != INVALID_PTR) {
     munmap(Ptr, FEXCore::Utils::FEX_PAGE_SIZE);
   }
+#endif
 }
 } // namespace FEX::SBRKAllocations

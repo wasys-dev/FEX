@@ -153,7 +153,7 @@ void OpDispatchBuilder::FIST(OpcodeArgs, bool Truncate) {
 
   // For 16-bit integers, we need to manually check for overflow
   // since _F80CVTInt doesn't handle 16-bit overflow detection properly
-  if (Size == OpSize::i16Bit) {
+  if (Size == OpSize::i16Bit && !CTX->HostFeatures.HasVirtualMXCSR) {
     // Extract the 80-bit float value to check for special cases
     // Get the upper 64 bits which contain sign and exponent and then the exponent from upper.
     Ref Upper = _VExtractToGPR(OpSize::i128Bit, OpSize::i64Bit, Data, 1);

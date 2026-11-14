@@ -12,14 +12,25 @@ $end_info$
 #ifdef ZYDIS_DISASSEMBLER
 #include <Zydis/Zydis.h>
 #endif
+#if defined(ARCHITECTURE_wasm64)
+#include <FEXWasm/Backend.h>
+#include <FEXWasm/InstructionFetch.h>
+#include <FEXWasm/RuntimeImports.h>
+#else
 #include "Interface/Core/ArchHelpers/Arm64Emitter.h"
+#include "Interface/Core/JIT/JITClass.h"
+#endif
 #include "Interface/Core/LookupCache.h"
 #include "Interface/Core/CPUBackend.h"
 #include "Interface/Core/CPUID.h"
 #include "Interface/Core/Frontend.h"
 #include "Interface/Core/OpcodeDispatcher.h"
-#include "Interface/Core/JIT/JITClass.h"
 #include "Interface/Core/Dispatcher/Dispatcher.h"
+#if defined(ARCHITECTURE_wasm64)
+#include "Interface/Context/ContextRuntime.h"
+#include "Interface/Core/CodeManager.h"
+#include "Interface/Utils/LinuxModuleTransport.h"
+#endif
 #include "Interface/Core/X86Tables/X86Tables.h"
 #include <Interface/GDBJIT/GDBJIT.h>
 #include "Interface/IR/IR.h"
@@ -209,6 +220,13 @@ uint32_t ContextImpl::ReconstructCompactedEFLAGS(FEXCore::Core::InternalThreadSt
   }
 
   uint32_t Packed_NZCV {};
+#if defined(ARCHITECTURE_wasm64)
+  // Wasm signal boundaries use materialized frame state, never ARM PSTATE
+  // or native register indices.
+  (void)WasInJIT;
+  (void)HostGPRs;
+  (void)PSTATE;
+#else
   if (WasInJIT) {
     // If we were in the JIT then NZCV is in the CPU's PSTATE object.
     // Packed in to the same bit locations as RFLAG_NZCV_LOC.
@@ -219,10 +237,13 @@ uint32_t ContextImpl::ReconstructCompactedEFLAGS(FEXCore::Core::InternalThreadSt
     Frame->State.pf_raw = HostGPRs[CPU::REG_PF.Idx()];
     Frame->State.af_raw = HostGPRs[CPU::REG_AF.Idx()];
   } else {
+#endif
     // If we were not in the JIT then the NZCV state is stored in the CPUState RFLAG_NZCV_LOC.
     // SF/ZF/CF/OF are packed in a 32-bit value in RFLAG_NZCV_LOC.
     memcpy(&Packed_NZCV, &Frame->State.flags[X86State::RFLAG_NZCV_LOC], sizeof(Packed_NZCV));
+#if !defined(ARCHITECTURE_wasm64)
   }
+#endif
 
   uint32_t OF = (Packed_NZCV >> IR::OpDispatchBuilder::IndexNZCV(X86State::RFLAG_OF_RAW_LOC)) & 1;
   uint32_t CF = (Packed_NZCV >> IR::OpDispatchBuilder::IndexNZCV(X86State::RFLAG_CF_RAW_LOC)) & 1;
@@ -386,6 +407,15 @@ void ContextImpl::HandleCallback(FEXCore::Core::InternalThreadState* Thread, uin
   static_cast<ContextImpl*>(Thread->CTX)->Dispatcher->ExecuteJITCallback(Thread->CurrentFrame, RIP);
 }
 
+#if defined(ARCHITECTURE_wasm64)
+uint64_t ContextImpl::RunWasmSignalHandler(FEXCore::Core::InternalThreadState* Thread) {
+  if (!Thread || Thread->CTX != this || !Thread->CurrentFrame) {
+    ERROR_AND_DIE_FMT("Wasm signal handler requires a valid active thread");
+  }
+  return Dispatcher->ExecuteSignalHandler(Thread->CurrentFrame);
+}
+#endif
+
 void ContextImpl::ExecuteThread(FEXCore::Core::InternalThreadState* Thread) {
   // Update the thread pointer for Thunk return to the latest.
   Thread->CurrentFrame->Pointers.ThunkCallbackRet = SignalDelegation->GetThunkCallbackRET();
@@ -403,15 +433,21 @@ void ContextImpl::InitializeCompiler(FEXCore::Core::InternalThreadState* Thread)
   Thread->FrontendDecoder = fextl::make_unique<FEXCore::Frontend::Decoder>(Thread);
   Thread->PassManager = fextl::make_unique<FEXCore::IR::PassManager>(this);
 
+#if !defined(ARCHITECTURE_wasm64)
   Thread->CurrentFrame->State.L1Pointer = Thread->LookupCache->GetL1Pointer();
   Thread->CurrentFrame->State.L1Mask = Thread->LookupCache->GetScaledL1PointerMask();
 
   Thread->CurrentFrame->Pointers.L2Pointer = Thread->LookupCache->GetPagePointer();
+#endif
 
   Dispatcher->InitThreadPointers(Thread);
 
   // Create CPU backend
+#if defined(ARCHITECTURE_wasm64)
+  Thread->CPUBackend = FEXCore::CPU::CreateWasm64JITCore(this, Thread, GetWasmCodeManager(Thread));
+#else
   Thread->CPUBackend = FEXCore::CPU::CreateArm64JITCore(this, Thread);
+#endif
 
   // We finalize *after* the CPU backend is initialized, as the CPU backend will
   // provide necessary register information to the register allocation pass.
@@ -445,6 +481,19 @@ FEXCore::Core::InternalThreadState* ContextImpl::CreateThread(const FEXCore::Cor
 }
 
 void ContextImpl::DestroyThread(FEXCore::Core::InternalThreadState* Thread) {
+#if defined(ARCHITECTURE_wasm64)
+  // Keep the manager and transport alive until the backend releases its handles.
+  [[maybe_unused]] std::shared_ptr<WasmThreadRuntime> Runtime;
+  {
+    std::scoped_lock lk {CodeBufferListLock};
+    auto It = WasmRuntimes.find(Thread);
+    if (It != WasmRuntimes.end()) {
+      Runtime = std::move(It->second);
+      WasmRuntimes.erase(It);
+    }
+  }
+#endif
+
   FEXCore::Allocator::VirtualProtect(&Thread->InterruptFaultPage, sizeof(Thread->InterruptFaultPage),
                                      Allocator::ProtectOptions::Read | Allocator::ProtectOptions::Write);
   delete Thread;
@@ -637,19 +686,76 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
         // that more explicitly later.
         Thread->OpDispatcher->FlushRegisterCache(true);
 
-        if (ExtendedDebugInfo || Thread->OpDispatcher->CanHaveSideEffects(TableInfo, DecodedInfo)) {
+        if (ExtendedDebugInfo || HostFeatures.RequiresGuestInstructionMarkers || Thread->OpDispatcher->CanHaveSideEffects(TableInfo, DecodedInfo)) {
           Thread->OpDispatcher->_GuestOpcode(InstAddress - GuestRIP);
         }
 
-        if (Config.SMCChecks == FEXCore::Config::CONFIG_SMC_FULL || Block.ForceFullSMCDetection) {
-          auto ExistingCodePtr = reinterpret_cast<uint8_t*>(Block.Entry + BlockInstructionsLength);
+        const bool WantsFullSMC = Config.SMCChecks == FEXCore::Config::CONFIG_SMC_FULL || Block.ForceFullSMCDetection;
+        const bool WantsTrackedSMC = HostFeatures.SupportsCodeByteValidation && Config.SMCChecks == FEXCore::Config::CONFIG_SMC_MTRACK;
+        const bool HasCodeBytesToValidate = !HostFeatures.SupportsCodeByteValidation || DecodedInfo->InstSize != 0;
+        if ((WantsFullSMC || WantsTrackedSMC) && HasCodeBytesToValidate) {
           auto InstAddressReg = Thread->OpDispatcher->_EntrypointOffset(GPRSize, InstAddress - GuestRIP);
 
-          auto Value = FEXCore::Utils::crc32(ExistingCodePtr, DecodedInfo->InstSize);
-          auto CRC = WantsDiskCachePatching ?
-                       Thread->OpDispatcher->_PatchableGuestCRC(IR::OpSize::i64Bit, Value, (int64_t)ExistingCodePtr, DecodedInfo->InstSize) :
-                       Thread->OpDispatcher->Constant(Value);
-          auto CodeChanged = Thread->OpDispatcher->_ValidateCode(CRC, InstAddressReg, DecodedInfo->InstSize);
+          auto CodeChanged = [&]() -> IR::Ref {
+            if (HostFeatures.SupportsCodeByteValidation) {
+              const uint8_t CodeLength = DecodedInfo->InstSize;
+              LOGMAN_THROW_A_FMT(CodeLength != 0, "Cannot validate a zero-length decoded instruction");
+
+              // Some FEX-generated pseudo instructions carry more than one
+              // x86 instruction worth of code bytes. Snapshot the bytes, then
+              // represent them as at-most-16-byte IR checks. Each check owns
+              // its complete expected-byte payload.
+              std::array<uint8_t, 256> ExpectedBytes {};
+#if defined(ARCHITECTURE_wasm64)
+              uint64_t FetchFaultAddress {};
+              if (!FEXCore::CPU::FEXWasmReadGuestInstructionBytes(Thread, InstAddress, ExpectedBytes.data(), CodeLength, &FetchFaultAddress)) {
+                // Do not execute code decoded from a stale or inaccessible
+                // mapping. The normal invalidation/restart path will decode
+                // again and report the execute fault from the current map.
+                return Thread->OpDispatcher->Constant(1);
+              }
+#else
+              // Native WasmIRProbe reads from the host mapping it decoded.
+              // Native FEX leaves SupportsCodeByteValidation disabled.
+              memcpy(ExpectedBytes.data(), reinterpret_cast<const uint8_t*>(InstAddress), CodeLength);
+#endif
+
+              IR::Ref Changed = Thread->OpDispatcher->Constant(0);
+              const uint64_t BaseOffset = InstAddress - GuestRIP;
+              for (uint32_t Offset = 0; Offset < CodeLength;) {
+                const uint32_t ChunkLength = std::min<uint32_t>(16, static_cast<uint32_t>(CodeLength) - Offset);
+                uint64_t ExpectedLow {};
+                uint64_t ExpectedHigh {};
+                for (uint32_t Byte = 0; Byte < ChunkLength; ++Byte) {
+                  const uint32_t ChunkByte = Byte;
+                  const uint32_t Shift = (ChunkByte & 7) * 8;
+                  if (ChunkByte < 8) {
+                    ExpectedLow |= static_cast<uint64_t>(ExpectedBytes[Offset + Byte]) << Shift;
+                  } else {
+                    ExpectedHigh |= static_cast<uint64_t>(ExpectedBytes[Offset + Byte]) << Shift;
+                  }
+                }
+
+                const uint64_t ChunkOffset = BaseOffset + Offset;
+                if (ChunkOffset < BaseOffset) {
+                  return Thread->OpDispatcher->Constant(1);
+                }
+                auto ChunkAddressReg = Thread->OpDispatcher->_EntrypointOffset(GPRSize, ChunkOffset);
+                auto ChunkChanged =
+                  Thread->OpDispatcher->_ValidateCodeBytes(ChunkAddressReg, ExpectedLow, ExpectedHigh, static_cast<uint8_t>(ChunkLength));
+                Changed = Thread->OpDispatcher->_Or(GPRSize, Changed, ChunkChanged);
+                Offset += ChunkLength;
+              }
+              return Changed;
+            }
+
+            const auto* ExistingCodePtr = reinterpret_cast<const uint8_t*>(InstAddress);
+            auto Value = FEXCore::Utils::crc32(ExistingCodePtr, DecodedInfo->InstSize);
+            auto CRC = WantsDiskCachePatching ?
+                         Thread->OpDispatcher->_PatchableGuestCRC(IR::OpSize::i64Bit, Value, (int64_t)ExistingCodePtr, DecodedInfo->InstSize) :
+                         Thread->OpDispatcher->Constant(Value);
+            return Thread->OpDispatcher->_ValidateCode(CRC, InstAddressReg, DecodedInfo->InstSize);
+          }();
 
           auto InvalidateCodeCond = Thread->OpDispatcher->CondJump(CodeChanged);
 
@@ -813,6 +919,7 @@ ContextImpl::CompileCodeResult ContextImpl::CompileCode(FEXCore::Core::InternalT
   // We could lock CodeBufferWriteMutex earlier to prevent this from happening,
   // but this would increase lock contention. Redundant frontend runs aren't
   // as expensive and are easily reverted.
+#if !defined(ARCHITECTURE_wasm64)
   if (MaxInst != 1) {
     if (auto Block = Thread->LookupCache->FindBlock(Thread, GuestRIP)) {
       // Raced to compile, release the OpDispatcher IR.
@@ -826,6 +933,7 @@ ContextImpl::CompileCodeResult ContextImpl::CompileCode(FEXCore::Core::InternalT
               .NeedsAddGuestCodeRanges = false};
     }
   }
+#endif
 
   auto DebugData = fextl::make_unique<FEXCore::Core::DebugData>();
 
@@ -849,6 +957,10 @@ ContextImpl::CompileCodeResult ContextImpl::CompileCode(FEXCore::Core::InternalT
 }
 
 uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestRIP, uint64_t MaxInst) {
+#if defined(ARCHITECTURE_wasm64)
+  auto Handle = CompileWasmBlock(Frame, GuestRIP, MaxInst);
+  return Handle ? GetWasmCodeManager(Frame->Thread).ResolveFunction(*Handle).value_or(0) : 0;
+#else
   if constexpr (BLOCK_DEBUGGING) {
     // Block debugging logic is hand-written and needs to be handled with care.
     // Force MaxInst to only be one in this case.
@@ -1021,9 +1133,13 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
   Thread->OpDispatcher->ValidateDisownedOrFree();
 
   return (uintptr_t)CodePtr;
+#endif
 }
 
 uintptr_t ContextImpl::CompileSingleStep(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestRIP) {
+#if defined(ARCHITECTURE_wasm64)
+  return CompileBlock(Frame, GuestRIP, 1);
+#else
   FEXCORE_PROFILE_SCOPED("CompileSingleStep");
   auto Thread = Frame->Thread;
 
@@ -1043,12 +1159,22 @@ uintptr_t ContextImpl::CompileSingleStep(FEXCore::Core::CpuStateFrame* Frame, ui
   Thread->CPUBackend->ClearRelocations();
 
   return (uintptr_t)CodePtr;
+#endif
 }
 
 void ContextImpl::InvalidateCodeBuffersCodeRange(uint64_t Start, uint64_t Length) {
   FEXCORE_PROFILE_SCOPED("InvalidateCodeBuffersCodeRange");
 
   LOGMAN_THROW_A_FMT(CodeInvalidationMutex.try_lock() == false, "CodeInvalidationMutex needs to be unique_locked here");
+#if defined(ARCHITECTURE_wasm64)
+  if (!Length) {
+    return;
+  }
+  std::scoped_lock lk {CodeBufferListLock};
+  for (const auto& Runtime : WasmRuntimes) {
+    Runtime.first->LookupCache->InvalidateWasmRange(Start, Length);
+  }
+#else
   std::scoped_lock lk {CodeBufferListLock};
   auto it = CodeBufferList.begin();
   while (it != CodeBufferList.end()) {
@@ -1059,6 +1185,7 @@ void ContextImpl::InvalidateCodeBuffersCodeRange(uint64_t Start, uint64_t Length
       it = CodeBufferList.erase(it);
     }
   }
+#endif
 }
 
 void ContextImpl::InvalidateThreadCachedCodeRange(FEXCore::Core::InternalThreadState* Thread, uint64_t Start, uint64_t Length) {
@@ -1068,12 +1195,16 @@ void ContextImpl::InvalidateThreadCachedCodeRange(FEXCore::Core::InternalThreadS
   // Accessing FrontendDecoder is safe as the thread's code invalidation mutex must be locked here.
   Thread->FrontendDecoder->ResetExecutableRangeCache();
 
+#if defined(ARCHITECTURE_wasm64)
+  (void)Thread->LookupCache->InvalidateCacheRange(Start, Length);
+#else
   if (Thread->LookupCache->InvalidateCacheRange(Start, Length)) {
     FEXCORE_PROFILE_SCOPED("InvalidateCallRet");
 
     // This may cause access violations in the thread on Windows as zeroing is not atomic, this is handled by the frontend
     Allocator::VirtualDontNeed(Thread->CallRetStackBase, FEXCore::Core::InternalThreadState::CALLRET_STACK_SIZE);
   }
+#endif
 }
 
 void ContextImpl::ThreadRemoveCodeEntryFromJit(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestRIP) {

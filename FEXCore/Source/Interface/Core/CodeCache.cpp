@@ -8,7 +8,9 @@
 #include <FEXCore/Utils/SpinWaitLock.h>
 
 #include <Interface/Context/Context.h>
+#if !defined(ARCHITECTURE_wasm64)
 #include <Interface/Core/ArchHelpers/Arm64Emitter.h>
+#endif
 #include <Interface/Core/Dispatcher/Dispatcher.h>
 #include <Interface/Core/JIT/DebugData.h>
 #include <Interface/Core/JIT/Relocations.h>
@@ -305,6 +307,14 @@ template<typename T>
 concept OrderedContainer = requires { typename T::key_compare; };
 
 bool CodeCache::SaveData(Core::InternalThreadState& Thread, int fd, const ExecutableFileSectionInfo& SourceBinary, uint64_t SerializedBaseAddress) {
+#if defined(ARCHITECTURE_wasm64)
+  (void)Thread;
+  (void)fd;
+  (void)SourceBinary;
+  (void)SerializedBaseAddress;
+  LogMan::Msg::IFmt("Native host-code cache serialization is unsupported on wasm64");
+  return false;
+#else
   auto CodeBuffer = CTX.GetLatest();
   auto& LookupCache = *Thread.LookupCache->Shared;
   auto Relocations = Thread.CPUBackend->TakeRelocations(SourceBinary.FileStartVA);
@@ -390,10 +400,18 @@ bool CodeCache::SaveData(Core::InternalThreadState& Thread, int fd, const Execut
   }
 
   return true;
+#endif
 }
 
 void CodeCache::Validate(const ExecutableFileSectionInfo& Section, fextl::set<uint64_t> GuestBlocks, const fextl::set<uint64_t>& HostBlocks,
                          std::span<std::byte> CachedCode) {
+#if defined(ARCHITECTURE_wasm64)
+  (void)Section;
+  (void)GuestBlocks;
+  (void)HostBlocks;
+  (void)CachedCode;
+  ERROR_AND_DIE_FMT("Native host-code cache validation is unsupported on wasm64");
+#else
   LOGMAN_THROW_A_FMT(!HostBlocks.empty(), "Tried to validate without any host blocks");
   // Skip any cached data before the first host block
   CachedCode = CachedCode.subspan(*HostBlocks.begin() - sizeof(CPU::CPUBackend::JITCodeHeader));
@@ -506,8 +524,10 @@ void CodeCache::Validate(const ExecutableFileSectionInfo& Section, fextl::set<ui
   NewCodeBuffer->Reset();
 
   LogMan::Msg::IFmt("            successfully validated cache");
+#endif
 }
 
+#if !defined(ARCHITECTURE_wasm64)
 static inline void ApplySymbolLiteralRelocation(ContextImpl& CTX, const CPU::RelocNamedSymbolLiteral::NamedSymbol Symbol,
                                                 uint64_t GuestEntry, CPU::Arm64Emitter& Emitter, bool ForStorage) {
   // Generate a literal so we can place it
@@ -659,9 +679,36 @@ bool CodeCache::ApplyCodeRelocations(uint64_t GuestEntry, std::span<std::byte> C
 
   return true;
 }
+#else
+bool CodeCache::ApplyPackedCodeRelocations(uint64_t GuestEntry, std::span<std::byte> Code,
+                                           std::span<const DiskCache::BlobSmallRelocation> SmallRelocs,
+                                           std::span<const DiskCache::BlobThunkRelocation> ThunkRelocs) {
+  (void)GuestEntry;
+  (void)Code;
+  (void)SmallRelocs;
+  (void)ThunkRelocs;
+  return false;
+}
+
+bool CodeCache::ApplyCodeRelocations(uint64_t GuestEntry, std::span<std::byte> Code,
+                                     std::span<const FEXCore::CPU::Relocation> EntryRelocations, bool ForStorage) {
+  (void)GuestEntry;
+  (void)Code;
+  (void)EntryRelocations;
+  (void)ForStorage;
+  return false;
+}
+#endif
 
 fextl::unique_ptr<MappedCodeCacheFile>
 CodeCache::LoadCache(std::span<std::byte> CacheFile, const ExecutableFileInfo& FileInfo, uint64_t FileStartVA) {
+#if defined(ARCHITECTURE_wasm64)
+  (void)CacheFile;
+  (void)FileInfo;
+  (void)FileStartVA;
+  LogMan::Msg::IFmt("Native host-code cache loading is unsupported on wasm64; using JIT compilation");
+  return nullptr;
+#else
   if (!EnableCodeCaching) {
     return nullptr;
   }
@@ -750,9 +797,17 @@ CodeCache::LoadCache(std::span<std::byte> CacheFile, const ExecutableFileInfo& F
   return fextl::unique_ptr<MappedCodeCacheFile>(
     new (Storage) MappedCodeCacheFile {this, CacheFile, CodeDataInFile, CodeBuffer, BlockListStart, header.NumBlocks, header.NumCodePages,
                                        std::move(PageRelocationRanges), fextl::vector<bool>(NumPages), FileStartVA});
+#endif
 }
 
 bool CodeCache::EnableLoadedSection(Core::InternalThreadState* Thread, MappedCodeCacheFile& Code, const ExecutableFileSectionInfo& BinarySection) {
+#if defined(ARCHITECTURE_wasm64)
+  (void)Thread;
+  (void)Code;
+  (void)BinarySection;
+  LogMan::Msg::IFmt("Native host-code cache section publication is unsupported on wasm64");
+  return false;
+#else
   if (!EnableCodeCaching) {
     return true;
   }
@@ -868,6 +923,7 @@ bool CodeCache::EnableLoadedSection(Core::InternalThreadState* Thread, MappedCod
   }
 
   return true;
+#endif
 }
 
 } // namespace FEXCore::Context
@@ -942,6 +998,11 @@ std::span<std::byte> AbstractCodeCache::SelectCodeRangeToFinalize(MappedCodeCach
 namespace FEXCore::Context {
 
 void CodeCache::FinalizeCodePages(MappedCodeCacheFile& Code, std::span<std::byte> CodeRange) {
+#if defined(ARCHITECTURE_wasm64)
+  (void)Code;
+  (void)CodeRange;
+  ERROR_AND_DIE_FMT("Native host-code cache finalization is unsupported on wasm64");
+#else
   const size_t StartOffset = CodeRange.data() - Code.CodeBuffer.data();
   const auto StartPage = StartOffset / Utils::FEX_PAGE_SIZE;
   const auto EndPage = StartPage + CodeRange.size_bytes() / Utils::FEX_PAGE_SIZE;
@@ -1009,6 +1070,7 @@ void CodeCache::FinalizeCodePages(MappedCodeCacheFile& Code, std::span<std::byte
 #endif
 
   ARMEmitter::Emitter::ClearICache(CodeRange.data(), Size);
+#endif
 }
 
 } // namespace FEXCore::Context

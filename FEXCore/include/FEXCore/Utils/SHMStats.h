@@ -6,6 +6,8 @@
 
 #ifdef ARCHITECTURE_x86_64
 #include <x86intrin.h>
+#elif defined(ARCHITECTURE_wasm64)
+#include <chrono>
 #endif
 
 namespace FEXCore::SHMStats {
@@ -23,6 +25,17 @@ static inline uint64_t GetCycleCounter() {
     )"
                  : [Res] "=r"(Result));
   return Result;
+}
+#elif defined(ARCHITECTURE_wasm64)
+/**
+ * @brief Return steady-clock nanoseconds for Wasm64 profiling statistics.
+ *
+ * WebAssembly does not expose a hardware cycle counter; these values are
+ * monotonic nanosecond ticks, not CPU cycles.
+ */
+static inline uint64_t GetCycleCounter() {
+  const auto Now = std::chrono::steady_clock::now().time_since_epoch();
+  return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(Now).count());
 }
 #else
 static inline uint64_t GetCycleCounter() {
@@ -56,7 +69,7 @@ struct ThreadStats {
   std::atomic<uint32_t> Next;
   std::atomic<uint32_t> TID;
 
-  // Accumulated time (In unscaled CPU cycles!)
+  // Accumulated host ticks: unscaled CPU cycles on native hosts, nanoseconds on Wasm64.
   uint64_t AccumulatedJITTime;
   uint64_t AccumulatedSignalTime;
 

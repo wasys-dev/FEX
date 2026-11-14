@@ -9,6 +9,10 @@ $end_info$
 #include <FEXCore/Config/Config.h>
 #include <FEXCore/fextl/list.h>
 #include <FEXCore/Utils/SignalScopeGuards.h>
+#if defined(ARCHITECTURE_wasm64)
+#include <FEXCore/fextl/vector.h>
+#include <linux/filter.h>
+#endif
 #include "LinuxSyscalls/ThreadManager.h"
 
 #include <atomic>
@@ -34,11 +38,16 @@ struct SyscallArguments;
 
 using SeccompFilterFunc = uint64_t (*)(uint32_t Acc, uint32_t Index, uint32_t Tmp, uint32_t Tmp2, void* Data);
 struct SeccompFilterInfo final {
-  SeccompFilterFunc Func;
-  uint64_t RefCount;
-  size_t MappedSize;
-  uint32_t FilterInstructions;
-  bool ShouldLog;
+#if defined(ARCHITECTURE_wasm64)
+  fextl::vector<sock_filter> Program {};
+  uint64_t RefCount {};
+#else
+  SeccompFilterFunc Func {};
+  uint64_t RefCount {};
+  size_t MappedSize {};
+#endif
+  uint32_t FilterInstructions {};
+  bool ShouldLog {};
 };
 
 class SeccompEmulator final {

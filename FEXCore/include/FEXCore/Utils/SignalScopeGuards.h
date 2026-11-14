@@ -96,10 +96,13 @@ public:
     return Result == 0;
   }
 
-  // Asserts that the rwlock isn't exclusively owned by the calling thread.
+  // Checks write ownership only where recursive pthread rwlock calls report EDEADLK.
   void check_lock_owned_by_self_as_write() {
+#if defined(ASSERTIONS_ENABLED) && ASSERTIONS_ENABLED && defined(__GLIBC__)
+    // This diagnostic relies on glibc returning EDEADLK for a recursive write lock.
     const auto Result = pthread_rwlock_wrlock(&Mutex);
     LOGMAN_THROW_A_FMT(Result == EDEADLK, "User of rwlock must have already locked mutex as write!");
+#endif
   }
 
   // Initialize the internal pthread object to its default initializer state.

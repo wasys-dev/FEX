@@ -90,6 +90,19 @@ Pass* PassManager::InsertPass(fextl::unique_ptr<Pass> Pass, const fextl::string&
   return PassPtr;
 }
 
+Pass* PassManager::InsertPassBefore(fextl::unique_ptr<Pass> Pass, const fextl::string& BeforeName) {
+  const auto* Before = GetPass(BeforeName);
+  if (Before == nullptr) {
+    return nullptr;
+  }
+  for (auto It = Passes.begin(); It != Passes.end(); ++It) {
+    if (It->get() == Before) {
+      return InsertAt(It, std::move(Pass))->get();
+    }
+  }
+  return nullptr;
+}
+
 PassManager::PassArrayType::iterator PassManager::InsertAt(PassArrayType::iterator pos, fextl::unique_ptr<Pass> Pass) {
   Pass->RegisterPassManager(this);
   return Passes.insert(pos, std::move(Pass));
@@ -105,6 +118,12 @@ void PassManager::InsertValidationPass(fextl::unique_ptr<Pass> Pass, const fextl
 
 void PassManager::Run(IREmitter* IREmit) {
   FEXCORE_PROFILE_SCOPED("PassManager::Run");
+
+  // Architecture normalization needs SSA identities before optimization and
+  // register allocation can discard them.
+  if (NormalizeIR) {
+    NormalizeIR(IREmit);
+  }
 
   for (const auto& Pass : Passes) {
     Pass->Run(IREmit);

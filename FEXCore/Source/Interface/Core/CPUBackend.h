@@ -9,6 +9,9 @@ $end_info$
 #pragma once
 
 #include "Interface/Core/SharedCodeBufferManager.h"
+#if defined(ARCHITECTURE_wasm64)
+#include "Interface/Core/CodeHandle.h"
+#endif
 
 #include <FEXCore/Utils/CompilerDefs.h>
 #include <FEXCore/Utils/SignalScopeGuards.h>
@@ -22,12 +25,20 @@ $end_info$
 
 namespace FEXCore::CPU {
 union Relocation;
+#if defined(ARCHITECTURE_wasm64)
+enum class WasmArtifactStatus : uint8_t {
+  Empty,
+  Ready,
+  Failed,
+};
+#endif
 }
 
 namespace FEXCore {
 
 namespace IR {
   class IRListView;
+  enum IndexNamedVectorConstant : uint8_t;
 } // namespace IR
 
 namespace Core {
@@ -51,6 +62,8 @@ namespace CPU {
 
     virtual ~CPUBackend();
 
+    [[nodiscard]] static std::span<const uint8_t> GetIndexedVectorConstantData(IR::IndexNamedVectorConstant Constant);
+
     struct CompiledCode {
       // Where this code block begins.
       uint8_t* BlockBegin;
@@ -59,6 +72,13 @@ namespace CPU {
       size_t Size;
       // Offset of BlockBegin from the start of the CodeBuffer it lives in
       uint64_t HostCodeOffset;
+
+#if defined(ARCHITECTURE_wasm64)
+      // Wasm code is represented by opaque CodeManager handles. It must never
+      // be interpreted as a host pointer or byte range by native code caches.
+      fextl::map<uint64_t, CodeHandle> WasmEntrypoints;
+      WasmArtifactStatus WasmStatus {WasmArtifactStatus::Empty};
+#endif
     };
 
     // Header that can live at the start of a JIT block.

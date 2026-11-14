@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "Interface/Context/Context.h"
+#if defined(ARCHITECTURE_wasm64)
+#include "Interface/Core/CodeHandle.h"
+#endif
 #include <FEXCore/Utils/LogManager.h>
 #include <FEXCore/Utils/SHMStats.h>
 #include <FEXCore/Utils/WritePriorityMutex.h>
@@ -17,6 +20,9 @@
 #include <stddef.h>
 #include <utility>
 #include <mutex>
+#if defined(ARCHITECTURE_wasm64)
+#include <optional>
+#endif
 
 namespace FEXCore {
 struct LookupCacheBaseLockToken {
@@ -85,6 +91,9 @@ struct GuestToHostMap {
   struct BlockEntry {
     uint64_t HostCode;
     fextl::vector<uint64_t> CodePages;
+#if defined(ARCHITECTURE_wasm64)
+    std::optional<FEXCore::CPU::CodeHandle> WasmHandle {};
+#endif
   };
 
   fextl::robin_map<uint64_t, BlockEntry> BlockList;
@@ -95,6 +104,13 @@ struct GuestToHostMap {
 
   // Adds to Guest -> Host code mapping
   const BlockEntry& AddBlockMapping(uint64_t Address, std::span<const uint64_t> CodePages, void* HostCode, const LookupCacheWriteLockToken&) {
+#if defined(ARCHITECTURE_wasm64)
+    (void)Address;
+    (void)CodePages;
+    (void)HostCode;
+    LOGMAN_THROW_A_FMT(false, "Wasm code must use typed AddWasmBlockMapping");
+    FEX_UNREACHABLE;
+#else
     // This may replace an existing mapping
     // NOTE: Generally no previous entry should exist, however there is one exception:
     //       If the backend updates the active thread's CodeBuffer, the new associated LookupCache
@@ -103,6 +119,7 @@ struct GuestToHostMap {
     return BlockList
       .insert_or_assign(Address, BlockEntry {(uintptr_t)HostCode, fextl::vector<uint64_t>(CodePages.begin(), CodePages.end())})
       .first->second;
+#endif
   }
 
   const BlockEntry* FindBlock(uint64_t Address, const LookupCacheReadLockToken&) {
@@ -172,11 +189,25 @@ public:
   // Swaps out the underlying GuestToHostMap and clears all associated caches.
   // This interface requires the previous CodeBuffer to be provided despite not using it. This ensures the shared write lock is still valid.
   void ChangeGuestToHostMapping([[maybe_unused]] CPU::CodeBuffer& Prev, GuestToHostMap& NewMap, const LookupCacheWriteLockToken& lk) {
+#if defined(ARCHITECTURE_wasm64)
+    (void)Prev;
+    (void)NewMap;
+    (void)lk;
+    LOGMAN_THROW_A_FMT(false, "Wasm LookupCache owns its per-thread GuestToHostMap");
+    FEX_UNREACHABLE;
+#else
     ClearThreadLocalCaches(lk);
     Shared = &NewMap;
+#endif
   }
 
   uintptr_t FindBlock(FEXCore::Core::InternalThreadState* Thread, uint64_t Address) {
+#if defined(ARCHITECTURE_wasm64)
+    // Wasm entries are opaque handles, never raw host pointers.
+    (void)Thread;
+    (void)Address;
+    return 0;
+#else
     // Try L1, no lock needed
     auto& L1Entry = reinterpret_cast<LookupCacheEntry*>(L1Pointer)[Address & L1PointerMask];
     if (L1Entry.GuestCode == Address) {
@@ -229,7 +260,46 @@ public:
     FEXCORE_PROFILE_INSTANT_INCREMENT(Thread, AccumulatedCacheMissCount, 1);
 
     return HostPtr;
+#endif
   }
+
+#if defined(ARCHITECTURE_wasm64)
+  std::optional<FEXCore::CPU::CodeHandle> FindWasmBlock(FEXCore::Core::InternalThreadState* Thread, uint64_t RIP) {
+    std::optional<FEXCore::SHMStats::AccumulationBlock<uint64_t>> LockTime(
+      Thread->ThreadStats ? &Thread->ThreadStats->AccumulatedCacheReadLockTime : nullptr);
+    auto lk = Shared->AcquireReadLock();
+    LockTime.reset();
+
+    const auto* Entry = Shared->FindBlock(RIP, lk);
+    if (!Entry || !Entry->WasmHandle || !Entry->WasmHandle->Valid()) {
+      return std::nullopt;
+    }
+    return Entry->WasmHandle;
+  }
+
+  // Caller must have observed a ready CodeManager resolution before caching
+  // the handle. CodeHandle validity alone does not imply publication.
+  bool AddWasmBlockMapping(FEXCore::Core::InternalThreadState* Thread, uint64_t RIP, std::span<const uint64_t> CodePages,
+                           FEXCore::CPU::CodeHandle Handle) {
+    if (!Handle.Valid()) {
+      return false;
+    }
+
+    std::optional<FEXCore::SHMStats::AccumulationBlock<uint64_t>> LockTime(
+      Thread->ThreadStats ? &Thread->ThreadStats->AccumulatedCacheWriteLockTime : nullptr);
+    auto lk = Shared->AcquireWriteLock();
+    LockTime.reset();
+
+    Shared->BlockList.insert_or_assign(RIP, GuestToHostMap::BlockEntry {0, fextl::vector<uint64_t>(CodePages.begin(), CodePages.end()), Handle});
+    // Typed Wasm lookup does not populate or consult native L1/L2 pointer maps.
+    return true;
+  }
+
+  // Used by the global code invalidation path to visit this per-thread map.
+  void InvalidateWasmRange(uint64_t Start, uint64_t Length) {
+    Shared->InvalidateRange(Start, Length);
+  }
+#endif
 
   void UpdateDynamicL1Stats(FEXCore::Core::InternalThreadState* Thread, uint64_t GuestAddress, uint64_t HostCode) {
     // If host pointer was found in L2 or L3, then add it to the counter.
@@ -280,6 +350,10 @@ public:
     }
   }
 
+#if defined(ARCHITECTURE_wasm64)
+  // Wasm code is per-thread and has no native executable CodeBuffer backing.
+  fextl::unique_ptr<GuestToHostMap> WasmOwnedShared;
+#endif
   GuestToHostMap* Shared = nullptr;
 
   // Appends a list of Block {Address} to CodePages [Start, Start + Length)
@@ -295,6 +369,14 @@ public:
 
   // Adds to Guest -> Host code mapping
   void AddBlockMapping(FEXCore::Core::InternalThreadState* Thread, uint64_t Address, std::span<const uint64_t> CodePages, void* HostCode) {
+#if defined(ARCHITECTURE_wasm64)
+    (void)Thread;
+    (void)Address;
+    (void)CodePages;
+    (void)HostCode;
+    LOGMAN_THROW_A_FMT(false, "Wasm code must use typed AddWasmBlockMapping");
+    FEX_UNREACHABLE;
+#else
     std::optional<FEXCore::SHMStats::AccumulationBlock<uint64_t>> LockTime(
       Thread->ThreadStats ? &Thread->ThreadStats->AccumulatedCacheWriteLockTime : nullptr);
     auto lk = Shared->AcquireWriteLock();
@@ -305,10 +387,15 @@ public:
     // There is no need to update L1 or L2, they will get updated on first lookup
     // However, adding to L1 here increases performance
     CacheBlockMapping(Address, Entry, true, lk);
+#endif
   }
 
   // Invalidates L1/L2 for a given guest block
   void InvalidateCache(uint64_t Address, const LookupCacheWriteLockToken& lk) {
+#if defined(ARCHITECTURE_wasm64)
+    (void)Address;
+    (void)lk;
+#else
     // Do L1
     auto& L1Entry = reinterpret_cast<LookupCacheEntry*>(L1Pointer)[Address & L1PointerMask];
     if (L1Entry.GuestCode == Address) {
@@ -336,12 +423,21 @@ public:
       BlockPointers[PageOffset].GuestCode = 0;
       BlockPointers[PageOffset].HostCode = 0;
     }
+#endif
   }
 
   // Invalidates all L1/L2 entries for all guest block that intersect the given range
   bool InvalidateCacheRange(uint64_t Start, uint64_t Length) {
     auto lk = Shared->AcquireWriteLock();
 
+#if defined(ARCHITECTURE_wasm64)
+    (void)lk;
+    (void)Start;
+    (void)Length;
+    bool ret = !CachedCodePages.empty();
+    CachedCodePages.clear();
+    return ret;
+#else
     auto lower = CachedCodePages.lower_bound(Start >> 12);
     auto upper = CachedCodePages.upper_bound((Start + Length - 1) >> 12);
 
@@ -353,6 +449,7 @@ public:
     bool ret = upper != lower;
     CachedCodePages.erase(lower, upper);
     return ret;
+#endif
   }
 
   void AddBlockLink(uint64_t GuestDestination, FEXCore::Context::ExitFunctionLinkData* HostLink,
@@ -453,12 +550,19 @@ private:
   // Maps from a page index to all blocks in the page that have at some point been fetched into L1/L2
   fextl::map<uint64_t, fextl::robin_set<uint64_t>> CachedCodePages;
 
+#if defined(ARCHITECTURE_wasm64)
+  uintptr_t PagePointer {};
+  uintptr_t PageMemory {};
+  uintptr_t L1Pointer {};
+  uintptr_t L1PointerMask {};
+  size_t TotalCacheSize {};
+#else
   uintptr_t PagePointer;
   uintptr_t PageMemory;
   uintptr_t L1Pointer;
   uintptr_t L1PointerMask;
-
   size_t TotalCacheSize;
+#endif
 
   // Start with 8k entries in L1 to give 128KB of L1 cache to each thread.
   // Max out at 1 million entries to give each thread 16MB of L1 cache maximum.

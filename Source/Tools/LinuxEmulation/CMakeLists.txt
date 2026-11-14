@@ -1,6 +1,14 @@
 # TODO: why is this add_compile_options instead of target?
 add_compile_options(-fno-operator-names)
 
+set(SECCOMP_EMULATOR_SOURCES
+  LinuxSyscalls/Seccomp/SeccompEmulator.cpp
+  LinuxSyscalls/Seccomp/Dumper.cpp)
+if (NOT ARCHITECTURE_wasm64)
+  # The Wasm backend validates and interprets classic BPF without ARM codegen.
+  list(APPEND SECCOMP_EMULATOR_SOURCES LinuxSyscalls/Seccomp/BPFEmitter.cpp)
+endif()
+
 add_library(LinuxEmulation STATIC
   VDSO_Emulation.cpp
   Thunks.cpp
@@ -11,9 +19,7 @@ add_library(LinuxEmulation STATIC
   LinuxSyscalls/FaultSafeUserMemAccess.cpp
   LinuxSyscalls/FileManagement.cpp
   LinuxSyscalls/LinuxAllocator.cpp
-  LinuxSyscalls/Seccomp/SeccompEmulator.cpp
-  LinuxSyscalls/Seccomp/BPFEmitter.cpp
-  LinuxSyscalls/Seccomp/Dumper.cpp
+  ${SECCOMP_EMULATOR_SOURCES}
   LinuxSyscalls/SignalDelegator.cpp
   LinuxSyscalls/Syscalls.cpp
   LinuxSyscalls/SyscallsSMCTracking.cpp
@@ -89,6 +95,11 @@ target_link_libraries(LinuxEmulation PRIVATE
   CommonTools)
 
 target_link_libraries(LinuxEmulation INTERFACE FEXCore)
+if (ARCHITECTURE_wasm64)
+  target_link_libraries(LinuxEmulation PRIVATE FEXWasmCodeRuntime FEXWasmLinuxRuntimeSources)
+  fex_wasm_configure_runtime_sources(LinuxEmulation)
+  target_compile_definitions(LinuxEmulation PRIVATE FEX_WASM_MAX_MEMORY_PAGES=${FEX_WASM_MAX_MEMORY_PAGES})
+endif()
 
 set(HEADERS_TO_VERIFY
   # These need to match structs to 32bit structs

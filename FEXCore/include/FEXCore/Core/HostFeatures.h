@@ -9,8 +9,7 @@ namespace FEXCore {
 /**
  * @brief Backend features that change how codegen is generated from IR
  *
- * Specifically things that affect the IR->Codegen process
- * Not the x86->IR process
+ * Selects backend-compatible IR forms and IR-to-code generation behavior.
  */
 struct HostFeatures {
   // Changes code generation slightly.
@@ -77,9 +76,22 @@ struct HostFeatures {
   uint32_t SupportsAFP                 : 1 {};
   uint32_t SupportsFloatExceptions     : 1 {};
   // Flag if this is InstCountCI
-  uint32_t IsInstCountCI : 1 {};
-  HostTypeEnum HostType  : 2 {};
-  uint32_t pad           : 24 {};
+  uint32_t IsInstCountCI              : 1 {};
+  uint32_t SupportsVectorBitMask      : 1 {};
+  uint32_t SupportsCodeByteValidation : 1 {};
+  // Uses masked x86 integer-result conversion. MXCSR flags and signal semantics are not provided.
+  uint32_t SupportsX86FloatToGPR : 1 {};
+  // Select split 128-bit VEX decoding independently of advertised AVX support.
+  uint32_t SupportsWasmSplitVEX            : 1 {};
+  uint32_t RequiresGuestInstructionMarkers : 1 {};
+  // MXCSR status is maintained in CPUState by the execution backend.
+  uint32_t HasVirtualMXCSR : 1 {};
+  HostTypeEnum HostType    : 2 {};
+  // Prefer compare/negate/select IR for vector sign operations.
+  uint32_t PreferVectorSignSelect : 1 {};
+  // Portable backend capability for unsigned-by-signed byte dot products.
+  uint32_t SupportsVectorByteDot : 1 {};
+  uint32_t pad                   : 16 {};
 
   // MIDR information
   // Also used for determining number of CPU cores for CPUID

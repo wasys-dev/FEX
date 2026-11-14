@@ -408,6 +408,14 @@ void CPUIDEmu::SetupHostHybridFlag() {
   }
 }
 
+#elif defined(ARCHITECTURE_wasm64)
+uint64_t GetCycleCounterFrequency() {
+  // FEXWasmCycleCounter reports CLOCK_MONOTONIC in nanoseconds.
+  return 1'000'000'000;
+}
+
+void CPUIDEmu::SetupHostHybridFlag() {}
+
 #else
 uint64_t GetCycleCounterFrequency() {
   return 0;
@@ -651,10 +659,10 @@ FEXCore::CPUID::FunctionResults CPUIDEmu::Function_06h(uint32_t Leaf) const {
 FEXCore::CPUID::FunctionResults CPUIDEmu::Function_07h(uint32_t Leaf) const {
   FEXCore::CPUID::FunctionResults Res {};
 
-  // AVX-VNNI is only advertised when the CPU supports I8MM or Dot Product.
-  // Without these features the implementation is so slow that it is likely
-  // to harm performance.
-  const uint32_t SupportsAVXVNNI = SupportsAVX() && (CTX->HostFeatures.SupportsI8MM || CTX->HostFeatures.SupportsDotProd);
+  // AVX-VNNI is only advertised when the CPU supports a native dot feature or
+  // the backend provides a portable byte-dot lowering.
+  const uint32_t SupportsAVXVNNI =
+    SupportsAVX() && (CTX->HostFeatures.SupportsVectorByteDot || CTX->HostFeatures.SupportsI8MM || CTX->HostFeatures.SupportsDotProd);
 
   if (Leaf == 0) {
 #ifndef _WIN32

@@ -14,6 +14,8 @@
 #include <FEXHeaderUtils/Syscalls.h>
 
 #include <cstdlib>
+#include <charconv>
+#include <limits>
 #include <fcntl.h>
 #include <linux/limits.h>
 #include <unistd.h>
@@ -25,6 +27,7 @@
 #include <sys/types.h>
 #include <sys/un.h>
 #include <sys/uio.h>
+#include <spawn.h>
 #include <thread>
 #include <cstring>
 
@@ -257,13 +260,6 @@ int StartServer(std::string_view InterpreterPath, int watch_fd) {
   int LocalServerFD {-1};
   // Couldn't connect to the server. Start one
 
-  // Open some pipes for letting us know when the server is ready
-  int fds[2] {};
-  if (pipe2(fds, 0) != 0) {
-    LogMan::Msg::EFmt("Couldn't open pipe");
-    return -1;
-  }
-
   // Extract directory from InterpreterPath
   fextl::string InterpreterDir {InterpreterPath};
   size_t LastSlash = InterpreterDir.rfind('/');
@@ -278,37 +274,82 @@ int StartServer(std::string_view InterpreterPath, int watch_fd) {
     FEXServerPath = "FEXServer";
   }
 
+  int fds[2] {};
+  if (pipe2(fds, 0) != 0) {
+    LogMan::Msg::EFmt("Couldn't open pipe");
+    return -1;
+  }
+
+  char PipeArgument[std::numeric_limits<int>::digits10 + 3];
+  char WatchArgument[std::numeric_limits<int>::digits10 + 3];
+  const auto PipeResult = std::to_chars(PipeArgument, PipeArgument + sizeof(PipeArgument) - 1, fds[1]);
+  const auto WatchResult = std::to_chars(WatchArgument, WatchArgument + sizeof(WatchArgument) - 1, watch_fd);
+  if (PipeResult.ec != std::errc {} || WatchResult.ec != std::errc {}) {
+    close(fds[0]);
+    close(fds[1]);
+    return -1;
+  }
+  *PipeResult.ptr = '\0';
+  *WatchResult.ptr = '\0';
+
   // Set-up our SIGCHLD handler to ignore the signal.
   // This is early in the initialization stage so no handlers have been installed.
   //
   // We want to ignore the signal so that if FEXServer starts in daemon mode, it
   // doesn't leave a zombie process around waiting for something to get the result.
-  struct sigaction action {};
-  action.sa_handler = SIG_IGN;
-  sigaction(SIGCHLD, &action, &action);
+  struct sigaction IgnoreAction {};
+  struct sigaction PreviousAction {};
+  IgnoreAction.sa_handler = SIG_IGN;
+  if (sigaction(SIGCHLD, &IgnoreAction, &PreviousAction) == -1) {
+    const int SignalError = errno;
+    close(fds[0]);
+    close(fds[1]);
+    LogMan::Msg::EFmt("Couldn't update SIGCHLD disposition for FEXServer ({})", SignalError);
+    return -1;
+  }
 
+  char* argv[6];
+  size_t arg_count {};
+  argv[arg_count++] = FEXServerPath.data();
+  argv[arg_count++] = const_cast<char*>("--wait_pipe");
+  argv[arg_count++] = PipeArgument;
+
+  if (watch_fd != -1) {
+    argv[arg_count++] = const_cast<char*>("--watch_fd");
+    argv[arg_count++] = WatchArgument;
+  }
+
+  argv[arg_count++] = nullptr;
+
+#if ARCHITECTURE_wasm64
+  // The wasm64 musl SDK does not provide fork(). Spawn the existing server
+  // process directly, closing only the pipe read end in the child. The write
+  // end and optional watch FD intentionally remain inheritable across exec.
+  posix_spawn_file_actions_t FileActions;
+  int SpawnResult = posix_spawn_file_actions_init(&FileActions);
+  if (SpawnResult == 0) {
+    SpawnResult = posix_spawn_file_actions_addclose(&FileActions, fds[0]);
+    if (SpawnResult == 0) {
+      pid_t pid {};
+      SpawnResult = posix_spawnp(&pid, FEXServerPath.c_str(), &FileActions, nullptr, argv, environ);
+    }
+    posix_spawn_file_actions_destroy(&FileActions);
+  }
+
+  if (SpawnResult != 0) {
+    close(fds[0]);
+    close(fds[1]);
+    sigaction(SIGCHLD, &PreviousAction, nullptr);
+    LogMan::Msg::EFmt("Couldn't spawn FEXServer '{}' ({})", FEXServerPath, SpawnResult);
+    return -1;
+  }
+#else
   pid_t pid = fork();
   if (pid == 0) {
     // Child
     close(fds[0]); // Close read end of pipe
 
-    const char* argv[6];
-
-    auto pipe_string = fextl::fmt::format("{}", fds[1]);
-    auto watch_fd_string = fextl::fmt::format("{}", watch_fd);
-    size_t arg_count {};
-    argv[arg_count++] = FEXServerPath.c_str();
-    argv[arg_count++] = "--wait_pipe";
-    argv[arg_count++] = pipe_string.c_str();
-
-    if (watch_fd != -1) {
-      argv[arg_count++] = "--watch_fd";
-      argv[arg_count++] = watch_fd_string.c_str();
-    }
-
-    argv[arg_count++] = nullptr;
-
-    if (execvp(argv[0], (char* const*)argv) == -1) {
+    if (execvp(argv[0], argv) == -1) {
       // Let the parent know that we couldn't execute for some reason
       uint64_t error {1};
       write(fds[1], &error, sizeof(error));
@@ -322,46 +363,54 @@ int StartServer(std::string_view InterpreterPath, int watch_fd) {
     }
 
     FEX_UNREACHABLE;
-  } else {
-    // Parent
-    // Wait for the child to exit so we can check if it is mounted or not
-    close(fds[1]); // Close write end of the pipe
-
-    // Wait for a message from FEXServer
-    pollfd PollFD;
-    PollFD.fd = fds[0];
-    PollFD.events = POLLIN | POLLOUT | POLLRDHUP | POLLERR | POLLHUP | POLLNVAL;
-
-    // Wait for a result on the pipe that isn't EINTR
-    while (poll(&PollFD, 1, -1) == -1 && errno == EINTR)
-      ;
-
-    // Check if child signaled an error
-    uint64_t error = 0;
-    ssize_t bytes_read = read(fds[0], &error, sizeof(error));
+  } else if (pid == -1) {
+    const int ForkError = errno;
     close(fds[0]);
-    if (bytes_read > 0 && error != 0) {
-      return -1;
+    close(fds[1]);
+    sigaction(SIGCHLD, &PreviousAction, nullptr);
+    LogMan::Msg::EFmt("Couldn't fork FEXServer ({})", ForkError);
+    return -1;
+  }
+#endif
+
+  // Parent: wait for the child to exit so we can check if it is mounted.
+  close(fds[1]); // Close write end of the pipe
+
+  // Wait for a message from FEXServer
+  pollfd PollFD;
+  PollFD.fd = fds[0];
+  PollFD.events = POLLIN | POLLOUT | POLLRDHUP | POLLERR | POLLHUP | POLLNVAL;
+
+  // Wait for a result on the pipe that isn't EINTR
+  while (poll(&PollFD, 1, -1) == -1 && errno == EINTR)
+    ;
+
+  // Check if child signaled an error
+  uint64_t error = 0;
+  ssize_t bytes_read = read(fds[0], &error, sizeof(error));
+  close(fds[0]);
+  if (bytes_read > 0 && error != 0) {
+    sigaction(SIGCHLD, &PreviousAction, nullptr);
+    return -1;
+  }
+
+  for (size_t i = 0; i < 5; ++i) {
+    LocalServerFD = ConnectToServer(ConnectionOption::Default);
+
+    if (LocalServerFD != -1) {
+      break;
     }
 
-    for (size_t i = 0; i < 5; ++i) {
-      LocalServerFD = ConnectToServer(ConnectionOption::Default);
+    std::this_thread::sleep_for(std::chrono::seconds(1));
+  }
 
-      if (LocalServerFD != -1) {
-        break;
-      }
-
-      std::this_thread::sleep_for(std::chrono::seconds(1));
-    }
-
-    if (LocalServerFD == -1) {
-      // Still couldn't connect to the socket.
-      LogMan::Msg::EFmt("Couldn't connect to FEXServer socket after launching the process");
-    }
+  if (LocalServerFD == -1) {
+    // Still couldn't connect to the socket.
+    LogMan::Msg::EFmt("Couldn't connect to FEXServer socket after launching the process");
   }
 
   // Restore the original SIGCHLD handler if it existed.
-  sigaction(SIGCHLD, &action, nullptr);
+  sigaction(SIGCHLD, &PreviousAction, nullptr);
 
   return LocalServerFD;
 }

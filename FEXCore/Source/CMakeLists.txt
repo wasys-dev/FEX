@@ -33,21 +33,8 @@ set(SRCS
   Interface/Core/OpcodeDispatcher/X87.cpp
   Interface/Core/OpcodeDispatcher/X87F64.cpp
   Interface/Core/OpcodeDispatcher.cpp
-  Interface/Core/ArchHelpers/Arm64Emitter.cpp
-  Interface/Core/Dispatcher/Dispatcher.cpp
   Interface/Core/Interpreter/Fallbacks/InterpreterFallbacks.cpp
   Interface/Core/Interpreter/Fallbacks/StringCompareFallbacks.cpp
-  Interface/Core/JIT/JIT.cpp
-  Interface/Core/JIT/ALUOps.cpp
-  Interface/Core/JIT/AtomicOps.cpp
-  Interface/Core/JIT/BranchOps.cpp
-  Interface/Core/JIT/ConversionOps.cpp
-  Interface/Core/JIT/EncryptionOps.cpp
-  Interface/Core/JIT/MemoryOps.cpp
-  Interface/Core/JIT/MiscOps.cpp
-  Interface/Core/JIT/MoveOps.cpp
-  Interface/Core/JIT/VectorOps.cpp
-  Interface/Core/JIT/Arm64Relocations.cpp
   Interface/Core/X86Tables/BaseTables.cpp
   Interface/Core/X86Tables/DDDTables.cpp
   Interface/Core/X86Tables/H0F38Tables.cpp
@@ -73,6 +60,28 @@ set(SRCS
   Utils/WorkQueueThread.cpp
   Utils/Profiler.cpp)
 
+if (ARCHITECTURE_wasm64)
+  # Wasm backend sources are provided by the private prototype's
+  # FEXWasmBackendSources interface target in AddObject below.
+else()
+  # Keep the original ARM JIT sources in every non-wasm build. In particular,
+  # x86 host debug builds use these sources to validate generated ARM code.
+  list(APPEND SRCS
+    Interface/Core/ArchHelpers/Arm64Emitter.cpp
+    Interface/Core/Dispatcher/Dispatcher.cpp
+    Interface/Core/JIT/JIT.cpp
+    Interface/Core/JIT/ALUOps.cpp
+    Interface/Core/JIT/AtomicOps.cpp
+    Interface/Core/JIT/BranchOps.cpp
+    Interface/Core/JIT/ConversionOps.cpp
+    Interface/Core/JIT/EncryptionOps.cpp
+    Interface/Core/JIT/MemoryOps.cpp
+    Interface/Core/JIT/MiscOps.cpp
+    Interface/Core/JIT/MoveOps.cpp
+    Interface/Core/JIT/VectorOps.cpp
+    Interface/Core/JIT/Arm64Relocations.cpp)
+endif()
+
 if (ARCHITECTURE_arm64)
   list(APPEND SRCS Utils/ArchHelpers/Arm64.cpp)
 else()
@@ -84,7 +93,13 @@ if (ENABLE_GLIBC_ALLOCATOR_HOOK_FAULT)
     Utils/AllocatorOverride.cpp)
 endif()
 
-set(DEFINES -DJIT_ARM64)
+set(DEFINES)
+
+if (ARCHITECTURE_wasm64)
+  list(APPEND DEFINES -DJIT_WASM64=1 -DFEX_WASM_MAX_MEMORY_PAGES=${FEX_WASM_MAX_MEMORY_PAGES})
+else()
+  list(APPEND DEFINES -DJIT_ARM64)
+endif()
 
 if (ARCHITECTURE_x86_64)
   list(APPEND DEFINES -DARCHITECTURE_x86_64=1)
@@ -109,6 +124,10 @@ else()
 endif()
 
 set(LIBS fmt::fmt xxHash::xxhash FEXHeaderUtils CodeEmitter cephes_128bit)
+
+if (ARCHITECTURE_wasm64)
+  list(APPEND LIBS FEXWasmCodeEmitter FEXWasmCodeRuntime)
+endif()
 
 if (ENABLE_VIXL_DISASSEMBLER OR ENABLE_VIXL_SIMULATOR)
   list(APPEND LIBS vixl::vixl)
@@ -271,6 +290,10 @@ function(AddObject Name)
   add_library(${Name} OBJECT ${SRCS})
 
   target_link_libraries(${Name} PRIVATE FEXCore_Base)
+  if (ARCHITECTURE_wasm64)
+    target_link_libraries(${Name} PRIVATE FEXWasmBackendSources)
+    fex_wasm_configure_runtime_sources(${Name})
+  endif()
   target_compile_options(${Name} PRIVATE ${FEX_TUNE_COMPILE_FLAGS})
   AddDefaultOptionsToTarget(${Name})
 endfunction()
@@ -278,6 +301,12 @@ endfunction()
 function(AddLibrary Name Type)
   add_library(${Name} ${Type} $<TARGET_OBJECTS:${PROJECT_NAME}_object>)
   set_target_properties(${Name} PROPERTIES OUTPUT_NAME FEXCore)
+  if (ARCHITECTURE_wasm64)
+    # Consumers of the Wasm loader headers must select the same address-space
+    # representation as the backend, including tools without runtime exports.
+    target_compile_definitions(${Name} INTERFACE
+      FEX_WASM_SOFTWARE_MAPPINGS=$<BOOL:${FEX_WASM_SOFTWARE_MAPPINGS}>)
+  endif()
 
   # During generation of the import library (dll.a), MinGW needs some extra symbols from libraries
   # such as fmt, which are propagated by FEXCore_Base. Wonderful.
@@ -290,6 +319,11 @@ endfunction()
 AddObject(${PROJECT_NAME}_object)
 AddLibrary(${PROJECT_NAME} STATIC)
 AddLibrary(${PROJECT_NAME}_shared SHARED)
+if (ARCHITECTURE_wasm64)
+  # Keep the standalone shared backend's own helper exports without
+  # propagating them to every executable that links the FEXCore library.
+  target_link_libraries(${PROJECT_NAME}_shared PRIVATE FEXWasmRuntimeExports)
+endif()
 
 if (NOT MINGW AND NOT BUILD_STEAM_SUPPORT)
   install(TARGETS ${PROJECT_NAME}_shared LIBRARY
@@ -300,10 +334,10 @@ endif()
 # Meta-library to link jemalloc libraries enabled in the build configuration.
 # Only needed for targets that run emulation. For others, use JemallocDummy.
 add_library(JemallocLibs STATIC Utils/AllocatorHooks.cpp)
+target_include_directories(JemallocLibs PRIVATE "${PROJECT_SOURCE_DIR}/include/")
 if (ENABLE_FEX_ALLOCATOR)
   target_compile_definitions(JemallocLibs PRIVATE ENABLE_FEX_ALLOCATOR=1)
   target_link_libraries(JemallocLibs PUBLIC rpmalloc)
-  target_include_directories(JemallocLibs PRIVATE "${PROJECT_SOURCE_DIR}/include/")
 endif()
 if (ENABLE_JEMALLOC_GLIBC_ALLOC)
   set_source_files_properties(Interface/HLE/Thunks/Thunks.cpp PROPERTIES COMPILE_DEFINITIONS ENABLE_JEMALLOC_GLIBC=1)

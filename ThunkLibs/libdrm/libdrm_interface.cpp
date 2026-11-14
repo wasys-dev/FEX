@@ -174,15 +174,27 @@ struct fex_gen_config<drmHashCreate> {};
 template<>
 struct fex_gen_config<drmHashDestroy> {};
 template<>
-struct fex_gen_config<drmHashLookup> {};
+struct fex_gen_config<drmHashLookup>
+#if defined(__wasm64__) && !defined(IS_32BIT_THUNK)
+  : fexgen::custom_host_impl
+#endif
+{};
 template<>
 struct fex_gen_config<drmHashInsert> {};
 template<>
 struct fex_gen_config<drmHashDelete> {};
 template<>
-struct fex_gen_config<drmHashFirst> {};
+struct fex_gen_config<drmHashFirst>
+#if defined(__wasm64__) && !defined(IS_32BIT_THUNK)
+  : fexgen::custom_host_impl
+#endif
+{};
 template<>
-struct fex_gen_config<drmHashNext> {};
+struct fex_gen_config<drmHashNext>
+#if defined(__wasm64__) && !defined(IS_32BIT_THUNK)
+  : fexgen::custom_host_impl
+#endif
+{};
 template<>
 struct fex_gen_config<drmRandomCreate> {};
 template<>
@@ -229,7 +241,7 @@ template<>
 struct fex_gen_config<drmGetDeviceNameFromFd2> : fexgen::custom_guest_entrypoint {};
 
 template<>
-struct fex_gen_config<drmGetNodeTypeFromFd> {};
+struct fex_gen_config<drmGetNodeTypeFromFd> : fexgen::propagate_errno {};
 template<>
 struct fex_gen_config<drmPrimeHandleToFD> {};
 template<>

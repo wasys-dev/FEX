@@ -52,6 +52,14 @@ public:
   // 64 is used internally by Valgrind
   constexpr static size_t SIGNAL_FOR_PAUSE {63};
 
+  // Describes the ABI storage passed to the Wasm signal-mask adapters. The
+  // signal state itself is always kept as a 64-bit mask.
+  enum class SignalSetStorage : uint8_t {
+    Guest32,
+    Guest64,
+    HostOwned64,
+  };
+
   // Returns true if the host handled the signal
   // Arguments are the same as sigaction handler
   SignalDelegator(FEXCore::Context::Context* _CTX, const std::string_view ApplicationName, bool SupportsAVX, bool SupportsSVE256);
@@ -62,6 +70,10 @@ public:
 
   void RegisterTLSState(FEX::HLE::ThreadStateObject* Thread);
   void UninstallTLSState(FEX::HLE::ThreadStateObject* Thread);
+#if defined(ARCHITECTURE_wasm64)
+  bool CheckWasmPendingSignals(FEXCore::Core::InternalThreadState* Thread) override;
+  bool HandleWasmGuestFault(FEXCore::Core::InternalThreadState* Thread) override;
+#endif
 
   /**
    * @brief Registers a signal handler for the host to handle a signal
@@ -88,9 +100,14 @@ public:
 
   uint64_t RegisterGuestSigAltStack(FEX::HLE::ThreadStateObject* Thread, const stack_t* ss, stack_t* old_ss);
 
-  uint64_t GuestSigProcMask(FEX::HLE::ThreadStateObject* Thread, int how, const uint64_t* set, uint64_t* oldset);
-  uint64_t GuestSigPending(FEX::HLE::ThreadStateObject* Thread, uint64_t* set, size_t sigsetsize);
+  uint64_t GuestSigProcMask(FEX::HLE::ThreadStateObject* Thread, int how, const uint64_t* set, uint64_t* oldset,
+                            SignalSetStorage Storage = SignalSetStorage::Guest64);
+  uint64_t GuestSigPending(FEX::HLE::ThreadStateObject* Thread, uint64_t* set, size_t sigsetsize,
+                           SignalSetStorage Storage = SignalSetStorage::Guest64);
   uint64_t GuestSigSuspend(FEX::HLE::ThreadStateObject* Thread, uint64_t* set, size_t sigsetsize);
+#if defined(ARCHITECTURE_wasm64)
+  uint64_t GuestSigSuspendValue(FEX::HLE::ThreadStateObject* Thread, uint64_t set);
+#endif
   uint64_t GuestSigTimedWait(uint64_t* set, siginfo_t* info, const struct timespec* timeout, size_t sigsetsize);
   uint64_t GuestSignalFD(int fd, const uint64_t* set, size_t sigsetsize, int flags);
   /**  @} */
@@ -190,6 +207,10 @@ private:
   FEXCore::ArchHelpers::Arm64::UnalignedHandlerType UnalignedHandlerType {FEXCore::ArchHelpers::Arm64::UnalignedHandlerType::HalfBarrier};
 
   std::array<SignalHandler, MAX_SIGNALS + 1> HostHandlers {};
+#if defined(ARCHITECTURE_wasm64)
+  void (*WasmSignalRestorer)() {};
+  void ImportWasmIgnoredHostSignalActions();
+#endif
 
   FEX::VDSO::VDSOEntrypoints VDSOPointers {};
 
@@ -292,6 +313,14 @@ private:
   bool HandleSIGILL(FEXCore::Core::InternalThreadState* Thread, int Signal, void* info, void* ucontext);
 
   uint64_t GetNewSigMask(int Signal) const;
+#if defined(ARCHITECTURE_wasm64)
+  void DispatchWasmGuestSignal(FEX::HLE::ThreadStateObject* Thread, int Signal, siginfo_t* Info,
+                              ucontext_t* Context, bool HasKernelFrame);
+  void DrainWasmDeferredSignals(FEX::HLE::ThreadStateObject* Thread);
+  void RestoreWasmGuestSignalStack(FEX::HLE::ThreadStateObject* Thread, uint64_t GuestContextAddress, bool IsRealtime32);
+  uint64_t GetWasmHostSignalMask(uint64_t GuestMask) const;
+  static bool IsWasmAsyncSignal(const siginfo_t* Info, int Signal);
+#endif
 };
 
 fextl::unique_ptr<FEX::HLE::SignalDelegator>

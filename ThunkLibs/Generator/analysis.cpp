@@ -75,6 +75,7 @@ enum class CallbackStrategy {
 struct Annotations {
   bool custom_host_impl = false;
   bool custom_guest_entrypoint = false;
+  bool propagate_errno = false;
 
   bool returns_guest_pointer = false;
 
@@ -97,6 +98,8 @@ static Annotations GetAnnotations(clang::ASTContext& context, clang::CXXRecordDe
       ret.callback_strategy = CallbackStrategy::Stub;
     } else if (annotation == "fexgen::custom_guest_entrypoint") {
       ret.custom_guest_entrypoint = true;
+    } else if (annotation == "fexgen::propagate_errno") {
+      ret.propagate_errno = true;
     } else {
       throw report_error(base.getSourceRange().getBegin(), "Unknown annotation");
     }
@@ -357,6 +360,11 @@ void AnalysisAction::ParseInterface(clang::ASTContext& context) {
           data.decl = emitted_function;
 
           data.custom_host_impl = annotations.custom_host_impl;
+          data.propagate_errno = annotations.propagate_errno;
+
+          if (data.propagate_errno && annotations.custom_guest_entrypoint) {
+            throw report_error(template_arg_loc, "propagate_errno requires the generated guest packet entrypoint");
+          }
 
           data.param_annotations = param_annotations[emitted_function];
 
@@ -488,9 +496,14 @@ void AnalysisAction::ParseInterface(clang::ASTContext& context) {
             }
           }
 
+          if (data.propagate_errno && !data.callbacks.empty()) {
+            throw report_error(template_arg_loc, "propagate_errno currently requires a function without callback parameters");
+          }
+
           thunked_api.push_back(ThunkedAPIFunction {(const FunctionParams&)data, data.function_name, data.return_type,
                                                     namespace_info.host_loader.empty() ? "dlsym_default" : namespace_info.host_loader,
-                                                    data.is_variadic || annotations.custom_guest_entrypoint, data.is_variadic, std::nullopt});
+                                                    data.is_variadic || annotations.custom_guest_entrypoint, data.propagate_errno,
+                                                    data.is_variadic, std::nullopt});
           if (namespace_info.generate_guest_symtable) {
             thunked_api.back().symtable_namespace = namespace_idx;
           }

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#if !defined(ARCHITECTURE_wasm64)
 #include "CodeEmitter/Emitter.h"
+#endif
 #include "Interface/IR/IR.h"
 #include "Interface/IR/IntrusiveIRList.h"
 
@@ -91,9 +93,17 @@ public:
 
   DEF_INLINE(Any, _, true)
   DEF_INLINE(Zero, X, X == 0)
+#if defined(ARCHITECTURE_wasm64)
+  // Wasm i32/i64 constants are full-width signed LEB immediates; they do not
+  // inherit AArch64's add/sub or bitmask immediate encoding restrictions.
+  DEF_INLINE(AddSub, X, Size == OpSize::i32Bit || Size == OpSize::i64Bit)
+  DEF_INLINE(LargeAddSub, X, Size == OpSize::i32Bit || Size == OpSize::i64Bit)
+  DEF_INLINE(Logical, X, Size == OpSize::i32Bit || Size == OpSize::i64Bit)
+#else
   DEF_INLINE(AddSub, X, ARMEmitter::IsImmAddSub(X))
   DEF_INLINE(LargeAddSub, X, ARMEmitter::IsImmAddSub(X) && Size >= OpSize::i32Bit);
   DEF_INLINE(Logical, X, ARMEmitter::Emitter::IsImmLogical(X, std::max((int)IR::OpSizeAsBits(Size), 32)));
+#endif
 
   Ref InlineSubtractZero(OpSize Size, Ref Src1, Ref Src2) {
     // Only inline a zero if we won't inline the other source.
@@ -200,11 +210,17 @@ public:
       Src2 = (int64_t)(int32_t)Src2;
     }
 
-    // Negative constants need to be negated to inline.
+    // ARM add/sub immediates encode a positive 12-bit magnitude, so rewrite a
+    // negative constant only on that backend. Wasm handles signed constants
+    // directly with its full-width i32/i64 const instructions.
+#if defined(ARCHITECTURE_wasm64)
+    (void)NegatedOp;
+#else
     if (Src2 & (1ull << 63) && ARMEmitter::IsImmAddSub(-Src2)) {
       Op = NegatedOp;
       Src2 = -Src2;
     }
+#endif
 
     auto Dest = _Add(Size, Src1, Constant(Src2));
     Dest.first->Header.Op = Op;

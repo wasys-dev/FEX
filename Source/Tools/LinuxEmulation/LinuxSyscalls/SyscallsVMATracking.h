@@ -80,6 +80,9 @@ union VMAProt {
 
 struct VMAFlags {
   bool Shared : 1;
+#if defined(ARCHITECTURE_wasm64)
+  bool GrowDown : 1;
+#endif
 
   static VMAFlags fromFlags(int Flags);
 };

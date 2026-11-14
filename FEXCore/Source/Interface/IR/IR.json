@@ -124,6 +124,8 @@
     "  uint8_t Signal;",
     "  uint8_t TrapNumber;",
     "  uint8_t si_code;",
+    "  uint64_t FaultAddress;",
+    "  bool HasFaultAddress;",
     "};"
   ],
   "IRTypes" : {
@@ -167,7 +169,7 @@
         "SwitchGen": false,
         "JITDispatchOverride": "NoOp"
       },
-      "CodeBlock SSA:$Begin, SSA:$Last, u32:$ID, i1:$EntryPoint{false}, u32:$GuestEntryOffset{0}": {
+      "CodeBlock SSA:$Begin, SSA:$Last, u32:$ID, i1:$EntryPoint{false}, u32:$GuestEntryOffset{0}, i1:$GuestBlockBoundary{false}": {
         "SwitchGen": false,
         "RAOverride": "0",
         "JITDispatchOverride": "NoOp"
@@ -199,6 +201,21 @@
         "HasSideEffects": true,
         "HasDest": true,
         "DestSize": "OpSize::i64Bit"
+      },
+
+      "GPR = ValidateCodeBytes GPR:$Address, u64:$ExpectedLow, u64:$ExpectedHigh, u8:$CodeLength": {
+        "Desc": ["Returns one when the instruction bytes differ from the recorded bytes."],
+        "HasSideEffects": true,
+        "HasDest": true,
+        "DestSize": "OpSize::i64Bit",
+        "JITDispatch": false
+      },
+
+      "GPR = WasmLoadSegmentDescriptor GPR:$Selector, u32:$SegmentReg": {
+        "Desc": ["Reads one x86 segment descriptor from the frame-owned GDT or LDT on Wasm"],
+        "HasSideEffects": true,
+        "DestSize": "OpSize::i64Bit",
+        "JITDispatch": false
       },
 
       "ThreadRemoveCodeEntry GPR:$EntryToInvalidate, GPR:$NewRIP": {
@@ -534,6 +551,35 @@
         "DestSize": "Size"
       },
 
+      "SSA = WasmLoadMem RegisterClass:$Class, OpSize:#Size, GPR:$Addr, GPR:$Offset, OpSize:$Align, MemOffsetType:$OffsetType, u8:$OffsetScale": {
+        "Desc": ["Wasm-only guest load that preserves read-fault behavior when its result is unused."],
+        "Inline": ["", "Mem"],
+        "HasSideEffects": true,
+        "JITDispatch": false,
+        "DestSize": "Size"
+      },
+
+      "WasmCheckAlignment GPR:$Addr, u8:$Alignment": {
+        "Desc": ["Wasm-only runtime effective-address alignment check that raises #GP(0) when misaligned."],
+        "HasSideEffects": true,
+        "JITDispatch": false,
+        "EmitValidation": [
+          "Alignment != 0 && (Alignment & (Alignment - 1)) == 0"
+        ]
+      },
+
+      "WasmCheckMXCSR GPR:$Value": {
+        "Desc": ["Wasm-only LDMXCSR reserved-bit check that raises #GP(0) before MXCSR state is changed."],
+        "HasSideEffects": true,
+        "JITDispatch": false
+      },
+
+      "WasmCheckXState GPR:$HeaderBits, GPR:$CompBits, GPR:$ReservedBits, u32:$EnabledMask": {
+        "Desc": ["Wasm-only XRSTOR header validation that raises #GP(0) before guest state is restored."],
+        "HasSideEffects": true,
+        "JITDispatch": false
+      },
+
       "SSA:$Value1, SSA:$Value2 = LoadMemPair RegisterClass:$Class, OpSize:#Size, GPR:$Addr, u32:$Offset": {
         "Desc": ["Load a pair of values from memory."],
         "DestSize": "Size",
@@ -581,6 +627,15 @@
         "DestSize": "Size"
       },
 
+      "SSA = WasmLoadMemTSO RegisterClass:$Class, OpSize:#Size, GPR:$Addr, GPR:$Offset, OpSize:$Align, MemOffsetType:$OffsetType, u8:$OffsetScale": {
+        "Desc": ["Wasm-only TSO guest load that preserves read-fault behavior when its result is unused.",
+                 "Offset must be Invalid()."],
+        "Inline": ["", "Memtso"],
+        "HasSideEffects": true,
+        "JITDispatch": false,
+        "DestSize": "Size"
+      },
+
       "StoreMemTSO RegisterClass:$Class, OpSize:#Size, SSA:$Value, GPR:$Addr, GPR:$Offset, OpSize:$Align, MemOffsetType:$OffsetType, u8:$OffsetScale": {
         "Desc": ["Does a x86 TSO compatible store to memory. Offset must be Invalid()."
                 ],
@@ -592,6 +647,14 @@
       "FPR = VLoadVectorMasked OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Mask, GPR:$Addr, GPR:$Offset, MemOffsetType:$OffsetType, u8:$OffsetScale": {
         "Desc": ["Does a masked load similar to VPMASKMOV/VMASKMOV where the upper bit of each element",
                  "determines whether or not that element will be loaded from memory"],
+        "ImplicitFlagClobber": true,
+        "DestSize": "RegisterSize",
+        "ElementSize": "ElementSize"
+      },
+      "FPR = WasmLoadVectorMasked OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Mask, GPR:$Addr, GPR:$Offset, MemOffsetType:$OffsetType, u8:$OffsetScale": {
+        "Desc": ["Wasm-only masked vector load that preserves active-lane guest memory faults when its result is unused."],
+        "HasSideEffects": true,
+        "JITDispatch": false,
         "ImplicitFlagClobber": true,
         "DestSize": "RegisterSize",
         "ElementSize": "ElementSize"
@@ -634,11 +697,72 @@
           "RegisterSize != FEXCore::IR::OpSize::i256Bit && \"What does 256-bit mean in this context?\""
         ]
       },
+      "WasmGatherBegin OpSize:$RegisterSize, OpSize:$ElementSize, OpSize:$VectorIndexElementSize, u8:$DestRegister, u8:$MaskRegister": {
+        "Desc": ["Wasm-only restart state setup for one x86 gather instruction.",
+                 "Materializes guest registers and publishes RIP once before any gather lane can fault.",
+                 "Clears destination and mask YMM high halves for 128-bit operations and QPS operations with a 256-bit index vector."],
+        "HasSideEffects": true,
+        "JITDispatch": false,
+        "EmitValidation": [
+          "RegisterSize == FEXCore::IR::OpSize::i128Bit || RegisterSize == FEXCore::IR::OpSize::i256Bit",
+          "ElementSize == FEXCore::IR::OpSize::i32Bit || ElementSize == FEXCore::IR::OpSize::i64Bit",
+          "VectorIndexElementSize == FEXCore::IR::OpSize::i32Bit || VectorIndexElementSize == FEXCore::IR::OpSize::i64Bit",
+          "DestRegister < 16 && MaskRegister < 16"
+        ]
+      },
+      "WasmGatherEnd": {
+        "Desc": ["Wasm-only marker closing the restartable part sequence for one x86 gather instruction."],
+        "HasSideEffects": true,
+        "JITDispatch": false
+      },
+      "FPR = WasmVLoadVectorGatherMasked OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Incoming, FPR:$Mask, GPR:$AddrBase, FPR:$VectorIndexLow, FPR:$VectorIndexHigh, OpSize:$VectorIndexElementSize, u8:$OffsetScale, u8:$DataElementOffsetStart, u8:$IndexElementOffsetStart, OpSize:$AddrSize, u32:$DestFrameOffset, u32:$MaskFrameOffset, u8:$GlobalDataLaneBase": {
+        "Desc": ["Wasm-only 128-bit gather part that commits each completed lane and cleared mask lane to the guest frame."],
+        "HasSideEffects": true,
+        "TiedSource": 0,
+        "JITDispatch": false,
+        "ImplicitFlagClobber": true,
+        "DestSize": "RegisterSize",
+        "ElementSize": "ElementSize",
+        "EmitValidation": [
+          "RegisterSize == FEXCore::IR::OpSize::i64Bit || RegisterSize == FEXCore::IR::OpSize::i128Bit",
+          "ElementSize == FEXCore::IR::OpSize::i32Bit || ElementSize == FEXCore::IR::OpSize::i64Bit",
+          "$VectorIndexElementSize == OpSize::i32Bit || $VectorIndexElementSize == OpSize::i64Bit"
+        ]
+      },
+      "FPR = WasmVLoadVectorGatherMaskedQPS OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Incoming, FPR:$MaskReg, GPR:$AddrBase, FPR:$VectorIndexLow, FPR:$VectorIndexHigh, u8:$OffsetScale, OpSize:$AddrSize, u32:$DestFrameOffset, u32:$MaskFrameOffset, u8:$GlobalDataLaneBase": {
+        "Desc": ["Wasm-only QPS gather part that commits each completed lane and cleared mask lane to the guest frame."],
+        "HasSideEffects": true,
+        "TiedSource": 0,
+        "JITDispatch": false,
+        "ImplicitFlagClobber": true,
+        "DestSize": "RegisterSize",
+        "ElementSize": "ElementSize",
+        "EmitValidation": [
+          "RegisterSize == FEXCore::IR::OpSize::i128Bit",
+          "ElementSize == FEXCore::IR::OpSize::i32Bit"
+        ]
+      },
       "FPR = VLoadVectorElement OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$DstSrc, u8:$Index, GPR:$Addr": {
         "Desc": ["Does a memory load to a single element of a vector.",
                  "Leaves the rest of the vector's data intact.",
                  "Matches arm64 ld1 semantics"],
         "TiedSource": 0,
+        "DestSize": "RegisterSize",
+        "ElementSize": "ElementSize"
+      },
+      "FPR = WasmVLoadVectorElement OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$DstSrc, u8:$Index, GPR:$Addr": {
+        "Desc": ["Wasm-only vector-element guest load that preserves its read-fault behavior when the result is unused."],
+        "HasSideEffects": true,
+        "TiedSource": 0,
+        "JITDispatch": false,
+        "DestSize": "RegisterSize",
+        "ElementSize": "ElementSize"
+      },
+      "FPR = WasmVLoadContextElement OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$DstSrc, u8:$Lane, GPR:$ContextIndex, u32:$Stride": {
+        "Desc": ["Wasm-only checked host CpuState indexed vector-element load; this is not a guest-memory access."],
+        "HasSideEffects": true,
+        "TiedSource": 0,
+        "JITDispatch": false,
         "DestSize": "RegisterSize",
         "ElementSize": "ElementSize"
       },
@@ -651,6 +775,13 @@
       },
       "FPR = VBroadcastFromMem OpSize:#RegisterSize, OpSize:#ElementSize, GPR:$Address": {
         "Desc": ["Broadcasts an ElementSize value from memory into each element of a vector."],
+        "DestSize": "RegisterSize",
+        "ElementSize": "ElementSize"
+      },
+      "FPR = WasmVBroadcastFromMem OpSize:#RegisterSize, OpSize:#ElementSize, GPR:$Address": {
+        "Desc": ["Wasm-only guest-memory broadcast that preserves its read-fault behavior when the result is unused."],
+        "HasSideEffects": true,
+        "JITDispatch": false,
         "DestSize": "RegisterSize",
         "ElementSize": "ElementSize"
       },
@@ -783,6 +914,17 @@
         "EmitValidation": [
           "RegisterSize == FEXCore::IR::OpSize::i128Bit || RegisterSize == FEXCore::IR::OpSize::i256Bit",
           "Offset % IR::OpSizeToSize(RegisterSize) == 0"
+        ]
+      },
+      "FPR = WasmVLoadNonTemporal OpSize:#RegisterSize, GPR:$Addr, i8:$Offset, u8:$RequiredAlignment": {
+        "Desc": ["Wasm-only non-temporal vector load with an explicit runtime effective-address alignment requirement."],
+        "HasSideEffects": true,
+        "JITDispatch": false,
+        "DestSize": "RegisterSize",
+        "EmitValidation": [
+          "RegisterSize == FEXCore::IR::OpSize::i128Bit",
+          "Offset % IR::OpSizeToSize(RegisterSize) == 0",
+          "RequiredAlignment == 16 || RequiredAlignment == 32"
         ]
       },
       "ContextClear u32:$Offset, u32:$Size": {
@@ -1629,7 +1771,20 @@
         "DestSize": "ElementSize"
       },
 
-      "GPR = Float_ToGPR_S OpSize:#DestElementSize, OpSize:$SrcElementSize, FPR:$Scalar": {
+      "GPR = WasmVExtractToGPR OpSize:$VectorSize, OpSize:#ElementSize, FPR:$Vector, u8:$Index": {
+        "Desc": ["Wasm-only vector extraction retaining the source vector size across register allocation."],
+        "DestSize": "ElementSize",
+        "ElementSize": "ElementSize",
+        "JITDispatch": false,
+        "EmitValidation": [
+          "VectorSize == FEXCore::IR::OpSize::i32Bit || VectorSize == FEXCore::IR::OpSize::i64Bit || VectorSize == FEXCore::IR::OpSize::i128Bit || VectorSize == FEXCore::IR::OpSize::i256Bit",
+          "ElementSize == FEXCore::IR::OpSize::i8Bit || ElementSize == FEXCore::IR::OpSize::i16Bit || ElementSize == FEXCore::IR::OpSize::i32Bit || ElementSize == FEXCore::IR::OpSize::i64Bit",
+          "Index < (IR::OpSizeAsBits(VectorSize) / IR::OpSizeAsBits(ElementSize))"
+        ]
+      },
+
+      "GPR = Float_ToGPR_S OpSize:#DestElementSize, OpSize:$SrcElementSize, FPR:$Scalar, i1:$SSEInstruction{false}": {
+        "HasSideEffects": true,
         "Desc": ["Moves the scalar element to a GPR with conversion",
                  "Converts the 32bit or 64bit float to an signed integer",
                  "Rounding mode determined by host flag's rounding mode"
@@ -1637,23 +1792,26 @@
         "DestSize": "DestElementSize"
       },
 
-      "GPR = Float_ToGPR_ZS OpSize:#DestElementSize, OpSize:$SrcElementSize, FPR:$Scalar": {
+      "GPR = Float_ToGPR_ZS OpSize:#DestElementSize, OpSize:$SrcElementSize, FPR:$Scalar, i1:$SSEInstruction{false}": {
+        "HasSideEffects": true,
         "Desc": ["Moves the scalar element to a GPR with conversion",
                  "Converts the 32bit or 64bit float to an signed integer rounding towards zero (Truncating)"
                 ],
         "DestSize": "DestElementSize"
       },
 
-      "FCmp OpSize:$ElementSize, FPR:$Scalar1, FPR:$Scalar2": {
+      "FCmp OpSize:$ElementSize, FPR:$Scalar1, FPR:$Scalar2, i1:$SSECompare, i1:$Signaling": {
         "Desc": ["Does a scalar unordered compare and sets NZCV accordingly.",
                  "NZCV follows Arm conventions, a separate AXFLAG instruction is required for x86",
-                 "Ordering flag result is true if either float input is NaN"
+                 "Ordering flag result is true if either float input is NaN",
+                 "SSECompare enables MXCSR DAZ and exception semantics; Signaling selects COMISS over UCOMISS invalid behavior"
                 ],
         "HasSideEffects": true
       }
     },
     "VectorScalar": {
       "FPR = VFAddScalarInsert OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Vector1, FPR:$Vector2, i1:$ZeroUpperBits": {
+        "HasSideEffects": true,
         "Desc": ["Does a scalar 'add' between Vector1 and Vector2.",
                  "Inserting the result in to the lower element of Vector1 and returning the results.",
                  "If ZeroUpperBits is set then in a 256-bit wide operation it will zero the upper 128-bits of the destination.",
@@ -1664,6 +1822,7 @@
         "ElementSize": "ElementSize"
       },
       "FPR = VFSubScalarInsert OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Vector1, FPR:$Vector2, i1:$ZeroUpperBits": {
+        "HasSideEffects": true,
         "Desc": ["Does a scalar 'sub' between Vector1 and Vector2.",
                  "Inserting the result in to the lower element of Vector1 and returning the results.",
                  "If ZeroUpperBits is set then in a 256-bit wide operation it will zero the upper 128-bits of the destination.",
@@ -1674,6 +1833,7 @@
         "ElementSize": "ElementSize"
       },
       "FPR = VFMulScalarInsert OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Vector1, FPR:$Vector2, i1:$ZeroUpperBits": {
+        "HasSideEffects": true,
         "Desc": ["Does a scalar 'mul' between Vector1 and Vector2.",
                  "Inserting the result in to the lower element of Vector1 and returning the results.",
                  "If ZeroUpperBits is set then in a 256-bit wide operation it will zero the upper 128-bits of the destination.",
@@ -1684,6 +1844,7 @@
         "ElementSize": "ElementSize"
       },
       "FPR = VFDivScalarInsert OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Vector1, FPR:$Vector2, i1:$ZeroUpperBits": {
+        "HasSideEffects": true,
         "Desc": ["Does a scalar 'div' between Vector1 and Vector2.",
                  "Inserting the result in to the lower element of Vector1 and returning the results.",
                  "If ZeroUpperBits is set then in a 256-bit wide operation it will zero the upper 128-bits of the destination.",
@@ -1694,6 +1855,7 @@
         "ElementSize": "ElementSize"
       },
       "FPR = VFMinScalarInsert OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Vector1, FPR:$Vector2, i1:$ZeroUpperBits": {
+        "HasSideEffects": true,
         "Desc": ["Does a scalar 'min' between Vector1 and Vector2.",
                  "Inserting the result in to the lower element of Vector1 and returning the results.",
                  "If ZeroUpperBits is set then in a 256-bit wide operation it will zero the upper 128-bits of the destination.",
@@ -1708,6 +1870,7 @@
         "ImplicitFlagClobber": true
       },
       "FPR = VFMaxScalarInsert OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Vector1, FPR:$Vector2, i1:$ZeroUpperBits": {
+        "HasSideEffects": true,
         "Desc": ["Does a scalar 'max' between Vector1 and Vector2.",
                  "Inserting the result in to the lower element of Vector1 and returning the results.",
                  "If ZeroUpperBits is set then in a 256-bit wide operation it will zero the upper 128-bits of the destination.",
@@ -1722,6 +1885,7 @@
         "ImplicitFlagClobber": true
       },
       "FPR = VFSqrtScalarInsert OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Vector1, FPR:$Vector2, i1:$ZeroUpperBits": {
+        "HasSideEffects": true,
         "Desc": ["Does a scalar 'sqrt' on Vector2, inserting in to Vector1 and storing in to the destination.",
                  "Inserting the result in to the lower element of Vector1 and returning the results.",
                  "If ZeroUpperBits is set then in a 256-bit wide operation it will zero the upper 128-bits of the destination.",
@@ -1762,6 +1926,7 @@
         "ElementSize": "DstElementSize"
       },
       "FPR = VSToFVectorInsert OpSize:#RegisterSize, OpSize:#DstElementSize, OpSize:$SrcElementSize, FPR:$Vector1, FPR:$Vector2, i8:$HasTwoElements, i1:$ZeroUpperBits": {
+        "HasSideEffects": true,
         "Desc": ["Does a Vector 'scvt' between Vector1 and Vector2.",
                  "Inserting the result in to the lower element of Vector1 and returning the results.",
                  "If ZeroUpperBits is set then in a 256-bit wide operation it will zero the upper 128-bits of the destination.",
@@ -1774,6 +1939,7 @@
         "ElementSize": "DstElementSize"
       },
       "FPR = VSToFGPRInsert OpSize:#RegisterSize, OpSize:#DstElementSize, OpSize:$SrcElementSize, FPR:$Vector, GPR:$Src, i1:$ZeroUpperBits": {
+        "HasSideEffects": true,
         "Desc": ["Does a scalar 'cvt' between Vector1 and GPR.",
                  "Inserting the result in to the lower element of Vector1 and returning the results.",
                  "If ZeroUpperBits is set then in a 256-bit wide operation it will zero the upper 128-bits of the destination.",
@@ -1783,9 +1949,10 @@
         "DestSize": "RegisterSize",
         "ElementSize": "DstElementSize"
       },
-      "FPR = VFToIScalarInsert OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Vector1, FPR:$Vector2, RoundType:$Round, i1:$ZeroUpperBits": {
+      "FPR = VFToIScalarInsert OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Vector1, FPR:$Vector2, RoundType:$Round, i1:$ZeroUpperBits, i1:$SuppressPrecision": {
+        "HasSideEffects": true,
         "Desc": ["Does a scalar round float to integral on Vector2, inserting in to Vector1 and storing in to the destination.",
-                 "Rounding mode determined by argument",
+                 "Rounding mode determined by argument; SuppressPrecision suppresses MXCSR.PE for ROUND instructions.",
                  "Inserting the result in to the lower element of Vector1 and returning the results.",
                  "If ZeroUpperBits is set then in a 256-bit wide operation it will zero the upper 128-bits of the destination.",
                  "For 128-bit operation this matches SSE insert semantics.",
@@ -1794,14 +1961,16 @@
         "DestSize": "RegisterSize",
         "ElementSize": "ElementSize"
       },
-      "FPR = VFCMPScalarInsert OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Vector1, FPR:$Vector2, FloatCompareOp:$Op, i1:$ZeroUpperBits": {
+      "FPR = VFCMPScalarInsert OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Vector1, FPR:$Vector2, FloatCompareOp:$Op, i1:$ZeroUpperBits, i1:$Signaling": {
         "Desc": ["Does a scalar 'cmp' between Vector1 and Vecto2, inserting in to Vector1 and storing in to the destination.",
                  "Compare op determined by argument",
                  "Inserting the result in to the lower element of Vector1 and returning the results.",
+                 "Signaling selects the x86 signaling predicate form for MXCSR invalid-exception behavior.",
                  "If ZeroUpperBits is set then in a 256-bit wide operation it will zero the upper 128-bits of the destination.",
                  "For 128-bit operation this matches SSE insert semantics.",
                  "For 256-bit operation with ZeroUpperBits, this matches AVX insert semantics."
                 ],
+        "HasSideEffects": true,
         "DestSize": "RegisterSize",
         "ElementSize": "ElementSize"
       },
@@ -1957,6 +2126,7 @@
       },
 
       "FPR = VFSqrt OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Vector": {
+        "HasSideEffects": true,
         "DestSize": "RegisterSize",
         "ElementSize": "ElementSize"
       },
@@ -2164,6 +2334,18 @@
         "DestSize": "RegisterSize",
         "ElementSize": "ElementSize"
       },
+      "GPR = VSignBitMask OpSize:$VectorSize, OpSize:$LaneSize, FPR:$Vector": {
+        "Desc": ["Returns one sign bit per vector lane, with lane zero in bit zero",
+                 "The result is an unsigned 32-bit mask; bits above the source vector lane count are zero"
+                ],
+        "DestSize": "OpSize::i32Bit",
+        "JITDispatch": false,
+        "EmitValidation": [
+          "VectorSize == FEXCore::IR::OpSize::i64Bit || VectorSize == FEXCore::IR::OpSize::i128Bit || VectorSize == FEXCore::IR::OpSize::i256Bit",
+          "LaneSize == FEXCore::IR::OpSize::i8Bit || LaneSize == FEXCore::IR::OpSize::i16Bit || LaneSize == FEXCore::IR::OpSize::i32Bit || LaneSize == FEXCore::IR::OpSize::i64Bit",
+          "LaneSize <= VectorSize"
+        ]
+      },
       "FPR = VRev32 OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Vector": {
         "Desc" : ["Reverses elements in 32-bit halfwords",
                   "Available element size: 1byte, 2 byte"
@@ -2315,6 +2497,7 @@
       },
 
       "FPR = VFAdd OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Vector1, FPR:$Vector2": {
+        "HasSideEffects": true,
         "DestSize": "RegisterSize",
         "ElementSize": "ElementSize"
       },
@@ -2331,24 +2514,29 @@
         "ElementSize": "ElementSize"
       },
       "FPR = VFSub OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Vector1, FPR:$Vector2": {
+        "HasSideEffects": true,
         "DestSize": "RegisterSize",
         "ElementSize": "ElementSize"
       },
       "FPR = VFMul OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Vector1, FPR:$Vector2": {
+        "HasSideEffects": true,
         "DestSize": "RegisterSize",
         "ElementSize": "ElementSize"
       },
       "FPR = VFDiv OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Vector1, FPR:$Vector2": {
+        "HasSideEffects": true,
         "DestSize": "RegisterSize",
         "ElementSize": "ElementSize"
       },
 
       "FPR = VFMin OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Vector1, FPR:$Vector2": {
+        "HasSideEffects": true,
         "DestSize": "RegisterSize",
         "ElementSize": "ElementSize",
         "TiedSource": 0
       },
       "FPR = VFMax OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Vector1, FPR:$Vector2": {
+        "HasSideEffects": true,
         "DestSize": "RegisterSize",
         "ElementSize": "ElementSize",
         "TiedSource": 0
@@ -2526,33 +2714,40 @@
         "DestSize": "RegisterSize",
         "ElementSize": "ElementSize"
       },
-      "FPR = VFCMPEQ OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Vector1, FPR:$Vector2": {
+      "FPR = VFCMPEQ OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Vector1, FPR:$Vector2, i1:$SSEInstruction{false}, i1:$Signaling{false}": {
         "DestSize": "RegisterSize",
-        "ElementSize": "ElementSize"
+        "ElementSize": "ElementSize",
+        "HasSideEffects": true
       },
-      "FPR = VFCMPNEQ OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Vector1, FPR:$Vector2": {
+      "FPR = VFCMPNEQ OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Vector1, FPR:$Vector2, i1:$SSEInstruction{false}, i1:$Signaling{false}": {
         "DestSize": "RegisterSize",
-        "ElementSize": "ElementSize"
+        "ElementSize": "ElementSize",
+        "HasSideEffects": true
       },
-      "FPR = VFCMPLT OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Vector1, FPR:$Vector2": {
+      "FPR = VFCMPLT OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Vector1, FPR:$Vector2, i1:$SSEInstruction{false}, i1:$Signaling{false}": {
         "DestSize": "RegisterSize",
-        "ElementSize": "ElementSize"
+        "ElementSize": "ElementSize",
+        "HasSideEffects": true
       },
-      "FPR = VFCMPGT OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Vector1, FPR:$Vector2": {
+      "FPR = VFCMPGT OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Vector1, FPR:$Vector2, i1:$SSEInstruction{false}, i1:$Signaling{false}": {
         "DestSize": "RegisterSize",
-        "ElementSize": "ElementSize"
+        "ElementSize": "ElementSize",
+        "HasSideEffects": true
       },
-      "FPR = VFCMPLE OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Vector1, FPR:$Vector2": {
+      "FPR = VFCMPLE OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Vector1, FPR:$Vector2, i1:$SSEInstruction{false}, i1:$Signaling{false}": {
         "DestSize": "RegisterSize",
-        "ElementSize": "ElementSize"
+        "ElementSize": "ElementSize",
+        "HasSideEffects": true
       },
-      "FPR = VFCMPORD OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Vector1, FPR:$Vector2": {
+      "FPR = VFCMPORD OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Vector1, FPR:$Vector2, i1:$SSEInstruction{false}, i1:$Signaling{false}": {
         "DestSize": "RegisterSize",
-        "ElementSize": "ElementSize"
+        "ElementSize": "ElementSize",
+        "HasSideEffects": true
       },
-      "FPR = VFCMPUNO OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Vector1, FPR:$Vector2": {
+      "FPR = VFCMPUNO OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Vector1, FPR:$Vector2, i1:$SSEInstruction{false}, i1:$Signaling{false}": {
         "DestSize": "RegisterSize",
-        "ElementSize": "ElementSize"
+        "ElementSize": "ElementSize",
+        "HasSideEffects": true
       },
       "FPR = VTBL1 OpSize:#RegisterSize, FPR:$VectorTable, FPR:$VectorIndices": {
         "Desc": ["Does a vector table lookup from one register in to the destination",
@@ -2704,7 +2899,7 @@
                 ],
         "DestSize": "DstElementSize"
       },
-      "FPR = Float_FToF OpSize:#DstElementSize, OpSize:$SrcElementSize, FPR:$Scalar": {
+      "FPR = Float_FToF OpSize:#DstElementSize, OpSize:$SrcElementSize, FPR:$Scalar, i1:$SSEInstruction{false}": {
         "Desc": ["Scalar op: Converts float from one size to another",
                  "Zeroes the upper bits of the vector register"
                 ],
@@ -2712,11 +2907,13 @@
       },
 
       "FPR = Vector_SToF OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Vector": {
+        "HasSideEffects": true,
         "Desc": ["Vector op: Converts signed integer to same size float"],
         "DestSize": "RegisterSize",
         "ElementSize": "ElementSize"
       },
       "FPR = Vector_FToS OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Vector": {
+        "HasSideEffects": true,
         "Desc": ["Vector op: Converts float to signed integer, rounding towards zero",
                  "Rounding mode determined by host rounding mode"
                 ],
@@ -2724,14 +2921,30 @@
         "ElementSize": "ElementSize"
       },
       "FPR = Vector_FToZS OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Vector": {
+        "HasSideEffects": true,
         "Desc": ["Vector op: Converts float to signed integer, rounding towards zero"],
         "DestSize": "RegisterSize",
         "ElementSize": "ElementSize"
       },
       "FPR = Vector_FToF OpSize:#RegisterSize, OpSize:#DestElementSize, FPR:$Vector, OpSize:$SrcElementSize": {
+        "HasSideEffects": true,
         "Desc": ["Vector op: Converts float from source element size to destination size (fp32<->fp64)"],
         "DestSize": "RegisterSize",
         "ElementSize": "DestElementSize"
+      },
+
+      "FPR = WasmFToHalf FPR:$VectorLow, FPR:$VectorHigh, u8:$Lanes, u8:$RoundMode": {
+        "HasSideEffects": true,
+        "Desc": ["Wasm-only packed F32-to-F16 conversion preserving one x86 instruction's MXCSR status semantics",
+                 "RoundMode 0..3 selects the explicit x86 RC; 4 selects MXCSR.RC",
+                 "Lanes is 4 or 8 and the result occupies one 128-bit vector"],
+        "DestSize": "OpSize::i128Bit",
+        "ElementSize": "OpSize::i16Bit",
+        "JITDispatch": false,
+        "EmitValidation": [
+          "(Lanes == 4 || Lanes == 8) && \"WasmFToHalf supports four or eight lanes\"",
+          "RoundMode <= 4 && \"WasmFToHalf rounding mode must be explicit x86 RC or MXCSR\""
+        ]
       },
 
       "FPR = VFCVTL2 OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Vector": {
@@ -2759,9 +2972,10 @@
           "RegisterSize != FEXCore::IR::OpSize::i256Bit && \"What does 256-bit mean in this context?\""
         ]
       },
-      "FPR = Vector_FToI OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Vector, RoundType:$Round": {
+      "FPR = Vector_FToI OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Vector, RoundType:$Round, i1:$SSEInstruction, i1:$SuppressPrecision": {
+        "HasSideEffects": true,
         "Desc": ["Vector op: Rounds float to integral",
-                 "Rounding mode determined by argument"
+                 "SSEInstruction enables ROUNDPS/PD MXCSR status and exception behavior; SuppressPrecision suppresses MXCSR.PE"
                 ],
         "DestSize": "RegisterSize",
         "ElementSize": "ElementSize"
@@ -2775,6 +2989,7 @@
         "ElementSize": "ElementSize"
       },
       "FPR = Vector_F64ToI32 OpSize:#RegisterSize, FPR:$Vector, RoundType:$Round, i1:$EnsureZeroUpperHalf": {
+        "HasSideEffects": true,
         "Desc": ["Vector op: Rounds 64-bit float to 32-bit integral with round mode",
                  "Matches CVTPD2DQ/CVTTPD2DQ behaviour"
                 ],

@@ -250,7 +250,9 @@ int MemAllocator32Bit::Munmap(void* addr, size_t length) {
   uintptr_t Addr = reinterpret_cast<uintptr_t>(addr);
   uintptr_t PageAddr = Addr >> FEXCore::Utils::FEX_PAGE_SHIFT;
 
+#if !defined(ARCHITECTURE_wasm64)
   uintptr_t PageEnd = PageAddr + PagesLength;
+#endif
 
   // Both Addr and length must be page aligned
   if (Addr & ~FEXCore::Utils::FEX_PAGE_MASK) {
@@ -271,6 +273,18 @@ int MemAllocator32Bit::Munmap(void* addr, size_t length) {
     return 0;
   }
 
+#if defined(ARCHITECTURE_wasm64)
+  // The guest allocator tracks 4 KiB pages, but the host Wasm kernel may
+  // require a larger native munmap alignment. Keep the guest allocator
+  // bookkeeping at 4 KiB granularity while issuing the original request once.
+  int Result = ::munmap(addr, length);
+  if (Result != 0) {
+    return -errno;
+  }
+
+  SetFreePages(PageAddr, PagesLength);
+  return 0;
+#else
   while (PageAddr != PageEnd) {
     // Always pass to munmap, it may be something allocated we aren't tracking
     int Result = ::munmap(reinterpret_cast<void*>(PageAddr << FEXCore::Utils::FEX_PAGE_SHIFT), FEXCore::Utils::FEX_PAGE_SIZE);
@@ -286,6 +300,7 @@ int MemAllocator32Bit::Munmap(void* addr, size_t length) {
   }
 
   return 0;
+#endif
 }
 
 void* MemAllocator32Bit::Mremap(void* old_address, size_t old_size, size_t new_size, int flags, void* new_address) {
@@ -403,7 +418,7 @@ uint64_t MemAllocator32Bit::Shmat(int shmid, const void* shmaddr, int shmflg, ui
         return -ENOMEM;
       }
 
-      uintptr_t NewAddr = reinterpret_cast<uintptr_t>(Result);
+      uintptr_t NewAddr = static_cast<uintptr_t>(Result);
       uintptr_t NewPageAddr = NewAddr >> FEXCore::Utils::FEX_PAGE_SHIFT;
 
       // Add to the map

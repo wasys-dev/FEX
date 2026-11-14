@@ -10,6 +10,11 @@ $end_info$
 #include "LinuxSyscalls/x64/Syscalls.h"
 #include "LinuxSyscalls/x64/Thread.h"
 
+#if defined(ARCHITECTURE_wasm64)
+#include <FEXWasm/GuestAltStack.h>
+#include <FEXWasm/GuestExec.h>
+#endif
+
 #include <FEXCore/Core/CoreState.h>
 #include <FEXCore/Debug/InternalThreadState.h>
 #include <FEXCore/fextl/vector.h>
@@ -278,15 +283,23 @@ void RegisterThread(FEX::HLE::SyscallHandler* Handler) {
     }));
 
   REGISTER_SYSCALL_IMPL_X64(sigaltstack, [](FEXCore::Core::CpuStateFrame* Frame, const stack_t* ss, stack_t* old_ss) -> uint64_t {
+#if defined(ARCHITECTURE_wasm64)
+    return FEXWasmGuestSigaltstack(Frame, reinterpret_cast<uintptr_t>(ss), reinterpret_cast<uintptr_t>(old_ss), 64);
+#else
     FaultSafeUserMemAccess::VerifyIsReadableOrNull(ss, sizeof(*ss));
     FaultSafeUserMemAccess::VerifyIsWritableOrNull(old_ss, sizeof(*old_ss));
     return FEX::HLE::_SyscallHandler->GetSignalDelegator()->RegisterGuestSigAltStack(
       FEX::HLE::ThreadManager::GetStateObjectFromCPUState(Frame), ss, old_ss);
+#endif
   });
 
   // launch a new process under fex
   // currently does not propagate argv[0] correctly
   REGISTER_SYSCALL_IMPL_X64(execve, [](FEXCore::Core::CpuStateFrame* Frame, const char* pathname, char* const argv[], char* const envp[]) -> uint64_t {
+#if defined(ARCHITECTURE_wasm64)
+    return FEXWasmGuestExecve64(Frame, reinterpret_cast<uint64_t>(pathname), reinterpret_cast<uint64_t>(argv),
+                              reinterpret_cast<uint64_t>(envp), AT_FDCWD, 0);
+#else
     fextl::vector<const char*> Args;
     fextl::vector<const char*> Envp;
 
@@ -312,10 +325,15 @@ void RegisterThread(FEX::HLE::SyscallHandler* Handler) {
     FEX::HLE::ExecveAtArgs AtArgs = FEX::HLE::ExecveAtArgs::Empty();
 
     return FEX::HLE::ExecveHandler(Frame, pathname, ArgsPtr, EnvpPtr, AtArgs);
+#endif
   });
 
   REGISTER_SYSCALL_IMPL_X64(execveat, ([](FEXCore::Core::CpuStateFrame* Frame, int dirfd, const char* pathname, char* const argv[],
                                           char* const envp[], int flags) -> uint64_t {
+#if defined(ARCHITECTURE_wasm64)
+                              return FEXWasmGuestExecve64(Frame, reinterpret_cast<uint64_t>(pathname), reinterpret_cast<uint64_t>(argv),
+                                                        reinterpret_cast<uint64_t>(envp), dirfd, flags);
+#else
                               fextl::vector<const char*> Args;
                               fextl::vector<const char*> Envp;
 
@@ -343,6 +361,7 @@ void RegisterThread(FEX::HLE::SyscallHandler* Handler) {
                               auto* const* ArgsPtr = argv ? const_cast<char* const*>(Args.data()) : nullptr;
                               auto* const* EnvpPtr = envp ? const_cast<char* const*>(Envp.data()) : nullptr;
                               return FEX::HLE::ExecveHandler(Frame, pathname, ArgsPtr, EnvpPtr, AtArgs);
+#endif
                             }));
 }
 } // namespace FEX::HLE::x64

@@ -12,7 +12,13 @@
 #include <fmt/color.h>
 
 #include <chrono>
+#include <charconv>
+#include <cerrno>
+#include <climits>
+#include <cstdio>
+#include <cstdlib>
 #include <ctime>
+#include <cstring>
 #include <dirent.h>
 #include <fcntl.h>
 #include <filesystem>
@@ -20,6 +26,9 @@
 #include <mutex>
 #include <optional>
 #include <poll.h>
+#if defined(ARCHITECTURE_wasm64)
+#include <spawn.h>
+#endif
 #include <sys/prctl.h>
 #include <signal.h>
 #include <sys/socket.h>
@@ -30,6 +39,11 @@
 #include <termios.h>
 #include <thread>
 #include <unistd.h>
+#include <vector>
+
+#if defined(ARCHITECTURE_wasm64)
+extern char** environ;
+#endif
 
 static timespec StartTime {};
 
@@ -101,6 +115,222 @@ static void SetupSignals() {
   signal(SIGCHLD, SIG_DFL);
 }
 
+#if defined(ARCHITECTURE_wasm64)
+constexpr char DetachedServerEnvName[] = "__FEX_WASM_DETACHED_SERVER";
+
+struct InheritedDescriptor {
+  int FD {-1};
+  int Flags {};
+};
+
+static bool SetCloseOnExec(int FD, bool Enabled) {
+  int Flags = fcntl(FD, F_GETFD);
+  if (Flags == -1) {
+    // Keep the prior behavior for an invalid optional descriptor: the server
+    // will encounter it later in the same way it did before the re-exec path.
+    return errno == EBADF;
+  }
+
+  const int UpdatedFlags = Enabled ? Flags | FD_CLOEXEC : Flags & ~FD_CLOEXEC;
+  return UpdatedFlags == Flags || fcntl(FD, F_SETFD, UpdatedFlags) != -1;
+}
+
+static bool RestoreDescriptorFlags(int FD, int OriginalFlags) {
+  return fcntl(FD, F_SETFD, OriginalFlags) != -1;
+}
+
+static bool ParseDetachedServerMarker(const char* Value, bool& HasWatchFD, int& WatchFD, int& WatchFlags) {
+  HasWatchFD = false;
+  WatchFD = -1;
+  WatchFlags = 0;
+  if (std::strcmp(Value, "1") == 0) {
+    return true;
+  }
+
+  if (Value[0] != '1' || Value[1] != ':') {
+    return false;
+  }
+
+  const char* FDStart = Value + 2;
+  const char* FDEnd = std::strchr(FDStart, ':');
+  if (FDEnd == nullptr) {
+    return false;
+  }
+
+  int ParsedFD {};
+  const auto FDParse = std::from_chars(FDStart, FDEnd, ParsedFD, 10);
+  const char* FlagsStart = FDEnd + 1;
+  const char* FlagsEnd = FlagsStart + std::strlen(FlagsStart);
+  int ParsedFlags {};
+  const auto FlagsParse = std::from_chars(FlagsStart, FlagsEnd, ParsedFlags, 10);
+  if (FDParse.ec != std::errc {} || FDParse.ptr != FDEnd || FlagsParse.ec != std::errc {} || FlagsParse.ptr != FlagsEnd || ParsedFD < 0 ||
+      ParsedFlags < -1 || (ParsedFlags != -1 && (ParsedFlags & ~FD_CLOEXEC) != 0)) {
+    return false;
+  }
+
+  HasWatchFD = true;
+  WatchFD = static_cast<int>(ParsedFD);
+  WatchFlags = static_cast<int>(ParsedFlags);
+  return true;
+}
+
+static bool DeparentSelf(char** argv, char** const envp, const FEXServer::Config::FEXServerOptions& Options) {
+  auto SystemdEnv = getenv("INVOCATION_ID");
+  if (SystemdEnv) {
+    // If FEXServer was launched through systemd then don't deparent, otherwise systemd kills the entire server.
+    return true;
+  }
+
+  if (const char* Marker = getenv(DetachedServerEnvName); Marker != nullptr && Marker[0] == '1' &&
+      (Marker[1] == '\0' || Marker[1] == ':')) {
+    bool HasWatchFD {};
+    int WatchFD {};
+    int WatchFlags {};
+    if (!ParseDetachedServerMarker(Marker, HasWatchFD, WatchFD, WatchFlags) ||
+        (HasWatchFD != (Options.WatchFD >= 0)) || (HasWatchFD && Options.WatchFD != WatchFD)) {
+      unsetenv(DetachedServerEnvName);
+      errno = EINVAL;
+      perror("FEXServer: invalid detached-server marker");
+      return false;
+    }
+
+    // Remove the one-shot marker before the re-executed server can spawn any
+    // later children. Options::Load has already restored the wait pipe's
+    // close-on-exec behavior; the watch descriptor's original flag is carried
+    // only after validating it against the parsed option.
+    if (unsetenv(DetachedServerEnvName) == -1) {
+      perror("FEXServer: unset detached-server marker");
+      return false;
+    }
+    if (HasWatchFD) {
+      if (WatchFlags == -1) {
+        errno = 0;
+        if (fcntl(WatchFD, F_GETFD) != -1 || errno != EBADF) {
+          errno = EINVAL;
+          perror("FEXServer: validate invalid watch descriptor");
+          return false;
+        }
+      } else if (!RestoreDescriptorFlags(WatchFD, WatchFlags)) {
+        perror("FEXServer: restore watch descriptor flags");
+        return false;
+      }
+    }
+    if (Options.WaitPipe >= 0 && !SetCloseOnExec(Options.WaitPipe, true)) {
+      perror("FEXServer: restore wait-pipe close-on-exec flag");
+      return false;
+    }
+    return true;
+  }
+
+  // Keep the incoming handshake descriptors across the internal exec. The
+  // child reparses Options and restores the wait pipe's FD_CLOEXEC bit; the
+  // watch FD's original bit is restored from the validated one-shot marker.
+  InheritedDescriptor Descriptors[2] {};
+  size_t DescriptorCount {};
+  const int IncomingDescriptors[] {Options.WaitPipe, Options.WatchFD};
+  for (int FD : IncomingDescriptors) {
+    if (FD < 0) {
+      continue;
+    }
+    bool AlreadyRecorded = false;
+    for (size_t Index = 0; Index < DescriptorCount; ++Index) {
+      AlreadyRecorded |= Descriptors[Index].FD == FD;
+    }
+    if (AlreadyRecorded) {
+      continue;
+    }
+
+    int Flags = fcntl(FD, F_GETFD);
+    if (Flags == -1) {
+      if (errno == EBADF) {
+        continue;
+      }
+      perror("FEXServer: inspect handshake descriptor flags");
+      return false;
+    }
+    Descriptors[DescriptorCount++] = {FD, Flags};
+  }
+
+  int OriginalWatchFlags = -1;
+  for (size_t Index = 0; Index < DescriptorCount; ++Index) {
+    if (Descriptors[Index].FD == Options.WatchFD) {
+      OriginalWatchFlags = Descriptors[Index].Flags;
+      break;
+    }
+  }
+
+  char DetachedMarker[64] {};
+  if (Options.WatchFD >= 0) {
+    std::snprintf(DetachedMarker, sizeof(DetachedMarker), "%s=1:%d:%d", DetachedServerEnvName, Options.WatchFD, OriginalWatchFlags);
+  } else {
+    std::snprintf(DetachedMarker, sizeof(DetachedMarker), "%s=1", DetachedServerEnvName);
+  }
+
+  std::vector<char*> ChildEnvironment;
+  for (char** Entry = envp; Entry != nullptr && *Entry != nullptr; ++Entry) {
+    const size_t NameLength = sizeof(DetachedServerEnvName) - 1;
+    if (std::strncmp(*Entry, DetachedServerEnvName, NameLength) == 0 && (*Entry)[NameLength] == '=') {
+      continue;
+    }
+    ChildEnvironment.emplace_back(*Entry);
+  }
+  ChildEnvironment.emplace_back(DetachedMarker);
+  ChildEnvironment.emplace_back(nullptr);
+
+  char ExecutablePath[4096] {};
+  const char* SpawnPath = argv != nullptr ? argv[0] : nullptr;
+  const ssize_t ExecutablePathSize = readlink("/proc/self/exe", ExecutablePath, sizeof(ExecutablePath) - 1);
+  if (ExecutablePathSize > 0 && static_cast<size_t>(ExecutablePathSize) < sizeof(ExecutablePath) - 1) {
+    ExecutablePath[ExecutablePathSize] = '\0';
+    SpawnPath = ExecutablePath;
+  }
+  if (SpawnPath == nullptr || *SpawnPath == '\0') {
+    errno = ENOENT;
+    perror("FEXServer: resolve executable for detached re-exec");
+    return false;
+  }
+
+  // Clear close-on-exec only in the spawned child. This preserves the parent
+  // descriptors during concurrent execs in other threads.
+  posix_spawn_file_actions_t SpawnActions;
+  int SpawnSetupError = posix_spawn_file_actions_init(&SpawnActions);
+  if (SpawnSetupError != 0) {
+    errno = SpawnSetupError;
+    perror("FEXServer: initialize spawn file actions");
+    return false;
+  }
+
+  for (size_t Index = 0; Index < DescriptorCount; ++Index) {
+    SpawnSetupError = posix_spawn_file_actions_adddup2(&SpawnActions, Descriptors[Index].FD, Descriptors[Index].FD);
+    if (SpawnSetupError != 0) {
+      const int DestroyError = posix_spawn_file_actions_destroy(&SpawnActions);
+      if (DestroyError != 0) {
+        errno = DestroyError;
+        perror("FEXServer: destroy spawn file actions");
+      }
+      errno = SpawnSetupError;
+      perror("FEXServer: preserve handshake descriptor for re-exec");
+      return false;
+    }
+  }
+
+  pid_t PID {};
+  const int SpawnError = posix_spawnp(&PID, SpawnPath, &SpawnActions, nullptr, argv, ChildEnvironment.data());
+  const int DestroyError = posix_spawn_file_actions_destroy(&SpawnActions);
+  if (DestroyError != 0) {
+    errno = DestroyError;
+    perror("FEXServer: destroy spawn file actions");
+  }
+  if (SpawnError != 0) {
+    errno = SpawnError;
+    perror("FEXServer: re-exec detached server");
+    return false;
+  }
+
+  // The new process re-enters main and completes the normal server startup.
+  _exit(0);
+}
+#else
 /**
  * @brief Deparents itself by forking and terminating the parent process.
  */
@@ -119,6 +349,7 @@ static void DeparentSelf() {
     _exit(0);
   }
 }
+#endif
 } // namespace
 
 int main(int argc, char** argv, char** const envp) {
@@ -132,10 +363,22 @@ int main(int argc, char** argv, char** const envp) {
   }
 
   if (!Options.Foreground) {
+#if defined(ARCHITECTURE_wasm64)
+    if (!DeparentSelf(argv, envp, Options)) {
+      return EXIT_FAILURE;
+    }
+#else
     DeparentSelf();
+#endif
   }
 
-  FEX::Config::LoadConfig({}, envp, FEX::ReadPortabilityInformation());
+  char** ConfigEnvironment = envp;
+#if defined(ARCHITECTURE_wasm64)
+  // unsetenv may replace the environment pointer array while consuming the
+  // re-exec marker, so use the updated POSIX environment for configuration.
+  ConfigEnvironment = environ;
+#endif
+  FEX::Config::LoadConfig({}, ConfigEnvironment, FEX::ReadPortabilityInformation());
 
   // Reload the meta layer
   FEXCore::Config::ReloadMetaLayer();

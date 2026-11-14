@@ -38,10 +38,11 @@ public:
 
 class GenerateThunkLibsActionFactory : public clang::tooling::ToolAction {
 public:
-  GenerateThunkLibsActionFactory(std::string_view libname_, OutputFilenames output_filenames_, const ABI& abi_)
+  GenerateThunkLibsActionFactory(std::string_view libname_, OutputFilenames output_filenames_, const ABI& abi_, bool wasm_errno_abi_v1_)
     : libname(std::move(libname_))
     , output_filenames(std::move(output_filenames_))
-    , abi(abi_) {}
+    , abi(abi_)
+    , wasm_errno_abi_v1(wasm_errno_abi_v1_) {}
 
   bool runInvocation(std::shared_ptr<clang::CompilerInvocation> Invocation, clang::FileManager* Files,
                      std::shared_ptr<clang::PCHContainerOperations> PCHContainerOps, clang::DiagnosticConsumer* DiagConsumer) override;
@@ -50,4 +51,5 @@ private:
   std::string libname;
   OutputFilenames output_filenames;
   const ABI& abi;
+  bool wasm_errno_abi_v1;
 };

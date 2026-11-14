@@ -692,6 +692,10 @@ void FillMIDRInformationViaLinux(FEXCore::HostFeatures* Features);
 
 void FetchHostFeatures(FEX::CPUFeatures& Features, FEXCore::HostFeatures& HostFeatures, bool SupportsCacheMaintenanceOps, uint64_t CTR,
                        uint64_t MIDR);
+#ifdef ARCHITECTURE_wasm64
+FEX::CPUFeatures GetCPUFeaturesFromWasm();
+void ApplyWasmHostFeatures(FEXCore::HostFeatures& HostFeatures);
+#endif
 FEXCore::HostFeatures FetchHostFeatures();
 FEX::CPUFeatures GetCPUFeaturesFromIDRegisters();
 } // namespace FEX

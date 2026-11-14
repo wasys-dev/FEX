@@ -1,11 +1,31 @@
 // SPDX-License-Identifier: MIT
 #include <FEXCore/Utils/LongJump.h>
+#if !defined(ARCHITECTURE_wasm64)
 #include <FEXCore/Utils/LogManager.h>
+#endif
 
+#if defined(ARCHITECTURE_arm64)
 #include <cstring>
+#elif defined(ARCHITECTURE_wasm64)
+#include <climits>
+#include <cstdio>
+#include <cstdlib>
+#endif
 
 namespace FEXCore::UncheckedLongJump {
-#if defined(ARCHITECTURE_arm64)
+#if defined(ARCHITECTURE_wasm64)
+[[noreturn]]
+FEX_DEFAULT_VISIBILITY void LongJump(JumpBuf& Buffer, uint64_t Value) {
+  if (Value == 0 || Value > static_cast<uint64_t>(INT_MAX)) {
+    std::fputs("FEX wasm longjmp value must be in [1, INT_MAX]\n", stderr);
+    std::abort();
+  }
+
+  // setjmp must be expanded at the caller's live stack frame; this function
+  // only performs the matching non-local return.
+  std::longjmp(Buffer.Native, static_cast<int>(Value));
+}
+#elif defined(ARCHITECTURE_arm64)
 #ifdef __arm64ec__
 #pragma clang diagnostic ignored "-Winline-asm"
 #endif

@@ -33,8 +33,15 @@ struct FEX_PACKED X80SoftFloat {
 #elif defined(ARCHITECTURE_arm64)
 #define BIGFLOAT float128_t
 #define BIGFLOATSIZE 16
+#elif defined(ARCHITECTURE_wasm64)
+#define BIGFLOAT float128_t
+#define BIGFLOATSIZE 16
 #else
 #error No 128bit float for this target!
+#endif
+
+#if defined(ARCHITECTURE_wasm64)
+static_assert(sizeof(BIGFLOAT) == 16, "Wasm64 BIGFLOAT must use SoftFloat's 16-byte float128_t representation");
 #endif
 
   uint64_t Significand;
@@ -52,6 +59,26 @@ struct FEX_PACKED X80SoftFloat {
   X80SoftFloat(uint16_t _Sign, uint16_t _Exponent, uint64_t _Significand)
     : Significand {_Significand}
     , Top {.Raw = static_cast<uint16_t>((_Exponent & 0x7FFF) | (_Sign << 15))} {}
+
+  // Keep the SoftFloat ext80 value as the canonical API representation. This
+  // wrapper is packed to match guest x87 storage, so convert its fields
+  // explicitly when passing values to or receiving them from SoftFloat.
+  X80SoftFloat(extFloat80_t rhs) {
+    Significand = rhs.signif;
+    Top.Raw = rhs.signExp;
+  }
+
+  void operator=(extFloat80_t rhs) {
+    Significand = rhs.signif;
+    Top.Raw = rhs.signExp;
+  }
+
+  operator extFloat80_t() const {
+    extFloat80_t Result {};
+    Result.signif = Significand;
+    Result.signExp = Top.Raw;
+    return Result;
+  }
 
   fextl::string str() const {
     fextl::ostringstream string;
@@ -593,11 +620,6 @@ struct FEX_PACKED X80SoftFloat {
     return reinterpret_cast<void*>(this);
   }
 
-  X80SoftFloat(extFloat80_t rhs) {
-    Significand = rhs.signif;
-    Top.Raw = rhs.signExp;
-  }
-
   X80SoftFloat(softfloat_state* state, const float rhs) {
     *this = f32_to_extF80(state, std::bit_cast<float32_t>(rhs));
   }
@@ -626,20 +648,8 @@ struct FEX_PACKED X80SoftFloat {
     memcpy(this, &rhs, sizeof(*this));
   }
 
-  void operator=(extFloat80_t rhs) {
-    Significand = rhs.signif;
-    Top.Raw = rhs.signExp;
-  }
-
   operator FEXCore::VectorRegType() const {
     return ToVector();
-  }
-
-  operator extFloat80_t() const {
-    extFloat80_t Result {};
-    Result.signif = Significand;
-    Result.signExp = Top.Raw;
-    return Result;
   }
 
   static bool IsNan(const X80SoftFloat& lhs) {

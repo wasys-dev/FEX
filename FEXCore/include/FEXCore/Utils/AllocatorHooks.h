@@ -8,6 +8,13 @@
 #include <stdlib.h>
 #include <malloc.h>
 #include <sys/mman.h>
+#if defined(__wasm__)
+#include <sys/syscall.h>
+#include <unistd.h>
+#if !defined(SYS_mprotect)
+#error "Wasm sys/syscall.h must define SYS_mprotect"
+#endif
+#endif
 #else
 #define NTDDI_VERSION 0x0A000005
 #include <memoryapi.h>
@@ -127,6 +134,22 @@ inline void VirtualFree(void* Ptr, size_t Size) {
 inline void VirtualDontNeed(void* Ptr, size_t Size, bool Recommit = true) {
   ::madvise(reinterpret_cast<void*>(Ptr), Size, MADV_DONTNEED);
 }
+
+namespace Internal {
+inline int ProtectMemory(void* Ptr, size_t Size, int Prot) {
+#if defined(__wasm__)
+  // Use the Linux syscall ABI for the Wasm architecture and propagate its
+  // result and errno. Each variadic argument occupies one machine word.
+  return static_cast<int>(::syscall(
+      static_cast<long>(SYS_mprotect),
+      static_cast<long>(reinterpret_cast<uintptr_t>(Ptr)),
+      static_cast<long>(Size), static_cast<long>(Prot), 0L, 0L, 0L));
+#else
+  return ::mprotect(Ptr, Size, Prot);
+#endif
+}
+} // namespace Internal
+
 inline bool VirtualProtect(void* Ptr, size_t Size, ProtectOptions options) {
   int prot {PROT_NONE};
   if ((options & ProtectOptions::Read) == ProtectOptions::Read) {
@@ -139,7 +162,7 @@ inline bool VirtualProtect(void* Ptr, size_t Size, ProtectOptions options) {
     prot |= PROT_EXEC;
   }
 
-  return ::mprotect(Ptr, Size, prot) == 0;
+  return Internal::ProtectMemory(Ptr, Size, prot) == 0;
 }
 
 inline void VirtualTHPControl(const void* Ptr, size_t Size, THPControl Control) {

@@ -41,6 +41,9 @@ auto VMAProt::fromSHM(int SHMFlg) -> VMAProt {
 auto VMAFlags::fromFlags(int Flags) -> VMAFlags {
   return VMAFlags {
     .Shared = (Flags & MAP_SHARED) != 0, // also includes MAP_SHARED_VALIDATE
+#if defined(ARCHITECTURE_wasm64)
+    .GrowDown = (Flags & MAP_GROWSDOWN) != 0,
+#endif
   };
 }
 

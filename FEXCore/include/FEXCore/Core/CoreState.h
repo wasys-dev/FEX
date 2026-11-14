@@ -13,6 +13,12 @@
 #include <string_view>
 #include <type_traits>
 
+#if defined(ARCHITECTURE_wasm64)
+namespace FEXCore::CPU {
+class WasmGuestAddressSpace;
+}
+#endif
+
 namespace FEXCore::Core {
 // Wrapper around std::atomic using std::memory_order_relaxed.
 // This allows compilers to emit more performant code at the expense of visibly tearing.
@@ -437,6 +443,20 @@ struct CpuStateFrame {
 
   // Pointers that the JIT needs to load to remove relocations
   JITPointers Pointers;
+  // Wasm execution returns to the materialized dispatcher when this reaches zero.
+  uint32_t CooperativeDispatchBudget {};
+  // Wasm control boundaries live outside the architectural x86 CPU state.
+  uint32_t WasmSignalHandlerDepth {};
+  uint32_t WasmSyscallDepth {};
+  uint64_t WasmSignalRestoreGeneration {};
+  // Private Wasm execution control, separate from architectural x87 and MXCSR.
+  uint32_t WasmFPControl {};
+  // Faulting linear address recorded by private Wasm guest-memory helpers.
+  uint64_t WasmMemoryFaultAddress {};
+#if defined(ARCHITECTURE_wasm64)
+  // Per-context owner for Wasm software memory protection state.
+  FEXCore::CPU::WasmGuestAddressSpace* WasmAddressSpace {};
+#endif
 };
 static_assert(offsetof(CpuStateFrame, State) == 0, "CPUState must be first member in CpuStateFrame");
 static_assert(offsetof(CpuStateFrame, Pointers) % 8 == 0, "JITPointers need to be aligned to 8 bytes");

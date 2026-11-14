@@ -7,6 +7,10 @@
 #include <FEXCore/Core/CoreState.h>
 #include <FEXCore/Core/X86Enums.h>
 
+#if defined(ARCHITECTURE_wasm64)
+#include <FEXWasm/SignalContext.h>
+#endif
+
 #include <signal.h>
 #include <string.h>
 #ifndef _WIN32
@@ -21,6 +25,10 @@ namespace FEX::ArchHelpers::Context {
 enum ContextFlags : uint32_t {
   CONTEXT_FLAG_INJIT = (1U << 0),
 };
+
+#if defined(ARCHITECTURE_wasm64)
+using ContextBackup = WasmContextBackup;
+#endif
 
 #if defined(ASSERTIONS_ENABLED) && ASSERTIONS_ENABLED
 constexpr uint64_t STACK_COOKIE_MAGIC = 0x4142434445464748ULL;

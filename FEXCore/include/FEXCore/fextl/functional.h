@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
+#if defined(ARCHITECTURE_wasm64)
+#include "Interface/Core/Utils/MoveOnlyFunction.h"
+#else
 
 #include <FEXCore/Utils/AllocatorHooks.h>
 
@@ -104,3 +107,5 @@ private:
   void* storage = nullptr;
 };
 } // namespace fextl
+
+#endif // ARCHITECTURE_wasm64

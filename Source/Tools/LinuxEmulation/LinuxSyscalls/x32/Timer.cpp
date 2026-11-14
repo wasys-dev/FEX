@@ -12,6 +12,11 @@ $end_info$
 
 #include "LinuxSyscalls/x64/Syscalls.h"
 
+#if defined(ARCHITECTURE_wasm64)
+#include "FEXWasm/GuestIntervalTimer.h"
+#include "FEXWasm/GuestPosixTimer.h"
+#endif
+
 #include <stdint.h>
 #include <syscall.h>
 #include <sys/time.h>
@@ -28,6 +33,12 @@ void RegisterTimer(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_IMPL_X32(timer_settime,
                             [](FEXCore::Core::CpuStateFrame* Frame, kernel_timer_t timerid, int flags,
                                const FEX::HLE::x32::old_itimerspec32* new_value, FEX::HLE::x32::old_itimerspec32* old_value) -> uint64_t {
+#if defined(ARCHITECTURE_wasm64)
+                              return FEXWasmGuestTimerSettime32(
+                                Frame, timerid, flags,
+                                static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(new_value)),
+                                static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(old_value)));
+#else
                               itimerspec new_value_host {};
                               itimerspec old_value_host {};
                               itimerspec* old_value_host_p {};
@@ -43,18 +54,28 @@ void RegisterTimer(FEX::HLE::SyscallHandler* Handler) {
                                 *old_value = old_value_host;
                               }
                               SYSCALL_ERRNO();
+#endif
                             });
 
   REGISTER_SYSCALL_IMPL_X32(
     timer_gettime, [](FEXCore::Core::CpuStateFrame* Frame, kernel_timer_t timerid, FEX::HLE::x32::old_itimerspec32* curr_value) -> uint64_t {
+#if defined(ARCHITECTURE_wasm64)
+      return FEXWasmGuestTimerGettime32(
+        Frame, timerid, static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(curr_value)));
+#else
       itimerspec curr_value_host {};
       uint64_t Result = ::syscall(SYSCALL_DEF(timer_gettime), timerid, &curr_value_host);
       FaultSafeUserMemAccess::VerifyIsWritable(curr_value, sizeof(*curr_value));
       *curr_value = curr_value_host;
       SYSCALL_ERRNO();
+#endif
     });
 
   REGISTER_SYSCALL_IMPL_X32(getitimer, [](FEXCore::Core::CpuStateFrame* Frame, int which, FEX::HLE::x32::itimerval32* curr_value) -> uint64_t {
+#if defined(ARCHITECTURE_wasm64)
+    return FEXWasmGuestGetitimer32(Frame, which,
+                                   static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(curr_value)));
+#else
     itimerval val {};
     itimerval* val_p {};
     if (curr_value) {
@@ -66,11 +87,17 @@ void RegisterTimer(FEX::HLE::SyscallHandler* Handler) {
       *curr_value = val;
     }
     SYSCALL_ERRNO();
+#endif
   });
 
   REGISTER_SYSCALL_IMPL_X32(setitimer,
                             [](FEXCore::Core::CpuStateFrame* Frame, int which, const FEX::HLE::x32::itimerval32* new_value,
                                FEX::HLE::x32::itimerval32* old_value) -> uint64_t {
+#if defined(ARCHITECTURE_wasm64)
+                              return FEXWasmGuestSetitimer32(
+                                Frame, which, static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(new_value)),
+                                static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(old_value)));
+#else
                               itimerval val {};
                               itimerval old {};
                               itimerval* val_p {};
@@ -93,15 +120,22 @@ void RegisterTimer(FEX::HLE::SyscallHandler* Handler) {
                                 *old_value = old;
                               }
                               SYSCALL_ERRNO();
+#endif
                             });
 
   REGISTER_SYSCALL_IMPL_X32(
     timer_create,
     [](FEXCore::Core::CpuStateFrame* Frame, clockid_t clockid, compat_ptr<FEX::HLE::x32::sigevent32> sevp, kernel_timer_t* timerid) -> uint64_t {
+#if defined(ARCHITECTURE_wasm64)
+      return FEXWasmGuestTimerCreate32(
+        Frame, clockid, static_cast<std::uint32_t>(static_cast<std::uintptr_t>(sevp)),
+        static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(timerid)));
+#else
       FaultSafeUserMemAccess::VerifyIsReadable(sevp, sizeof(*sevp));
       sigevent Host = *sevp;
       uint64_t Result = ::syscall(SYSCALL_DEF(timer_create), clockid, &Host, timerid);
       SYSCALL_ERRNO();
+#endif
     });
 }
 } // namespace FEX::HLE::x32

@@ -3,6 +3,10 @@ project(guest-thunks)
 include(${FEX_PROJECT_SOURCE_DIR}/Data/CMake/version_to_variables.cmake)
 
 option(ENABLE_CLANG_THUNKS "Enable building thunks with clang" FALSE)
+option(FEX_THUNK_ERRNO_ABI_V1 "Use the versioned Wasm errno packet profile for annotated APIs" FALSE)
+if (ARCHITECTURE_wasm64)
+  set(FEX_THUNK_ERRNO_ABI_V1 ON)
+endif()
 
 find_package(PkgConfig REQUIRED)
 
@@ -44,7 +48,9 @@ if (CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
   endif()
 
   set(TARGET_TYPE SHARED)
+  set(GUEST_TARGET_EXCLUDE_FROM_ALL FALSE)
   set(GENERATE_GUEST_INSTALL_TARGETS TRUE)
+  set(GENERATOR_DEPENDENCY "${GENERATOR_EXE}")
 
   # uninstall target
   if(NOT TARGET uninstall)
@@ -57,10 +63,24 @@ if (CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
   endif()
 else()
   # We've been included using add_subdirectory, so set up targets for IDE integration using the host toolchain
-  set(GENERATOR_EXE thunkgen)
-  set(TARGET_TYPE OBJECT)
+  set(GENERATOR_EXE "$<TARGET_FILE:thunkgen>")
+  set(GENERATOR_DEPENDENCY thunkgen)
+  if (ARCHITECTURE_wasm64)
+    # These targets exist for IDE integration only. Real guest thunk builds
+    # are the ExternalProjects configured with the x86 toolchains.
+    set(TARGET_TYPE OBJECT)
+    set(GUEST_TARGET_EXCLUDE_FROM_ALL TRUE)
+  else()
+    set(TARGET_TYPE OBJECT)
+    set(GUEST_TARGET_EXCLUDE_FROM_ALL FALSE)
+  endif()
   set(GENERATE_GUEST_INSTALL_TARGETS FALSE)
   set(BITNESS 64)
+endif()
+
+set(THUNKGEN_PROFILE_FLAGS)
+if (FEX_THUNK_ERRNO_ABI_V1)
+  list(APPEND THUNKGEN_PROFILE_FLAGS --wasm-errno-abi-v1)
 endif()
 
 # Syntax: generate(libxyz libxyz-interface.cpp)
@@ -96,9 +116,10 @@ function(generate NAME SOURCE_FILE)
 
   add_custom_command(
     OUTPUT "${OUTFILE}"
-    DEPENDS "${GENERATOR_EXE}"
+    DEPENDS "${GENERATOR_DEPENDENCY}"
     DEPENDS "${SOURCE_FILE}"
-    COMMAND "${GENERATOR_EXE}" "${SOURCE_FILE}" "${NAME}" "-guest" "${OUTFILE}" "${X86_DEV_ROOTFS}" ${BITNESS_FLAGS} -- -std=c++20 ${BITNESS_FLAGS2}
+    COMMAND "${GENERATOR_EXE}" "${SOURCE_FILE}" "${NAME}" "-guest" "${OUTFILE}" "${X86_DEV_ROOTFS}" ${BITNESS_FLAGS}
+      ${THUNKGEN_PROFILE_FLAGS} -- -std=c++20 ${BITNESS_FLAGS2}
       # Expand compile definitions to space-separated list of -D parameters
       "$<$<BOOL:${compile_prop}>:;-D$<JOIN:${compile_prop},;-D>>"
       # Expand include directories to space-separated list of -isystem parameters
@@ -128,7 +149,11 @@ function(add_guest_lib NAME SONAME)
     endif()
   endif()
 
-  add_library(${NAME}-guest ${TARGET_TYPE} ${SOURCE_FILE} ${GEN_lib${NAME}})
+  if (GUEST_TARGET_EXCLUDE_FROM_ALL)
+    add_library(${NAME}-guest ${TARGET_TYPE} EXCLUDE_FROM_ALL ${SOURCE_FILE} ${GEN_lib${NAME}})
+  else()
+    add_library(${NAME}-guest ${TARGET_TYPE} ${SOURCE_FILE} ${GEN_lib${NAME}})
+  endif()
   target_include_directories(${NAME}-guest PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/gen/")
   target_compile_definitions(${NAME}-guest PRIVATE GUEST_THUNK_LIBRARY)
   target_link_libraries(${NAME}-guest PRIVATE lib${NAME}-guest-deps)
@@ -262,7 +287,11 @@ add_guest_lib(EGL "libEGL.so.1")
 target_link_libraries(EGL-guest PRIVATE GL-guest)
 
 # libGL must pull in libX11.so, so generate a placeholder libX11.so to link against
-add_library(PlaceholderX11 SHARED ../libX11/libX11_NativeGuest.cpp)
+if (GUEST_TARGET_EXCLUDE_FROM_ALL)
+  add_library(PlaceholderX11 SHARED EXCLUDE_FROM_ALL ../libX11/libX11_NativeGuest.cpp)
+else()
+  add_library(PlaceholderX11 SHARED ../libX11/libX11_NativeGuest.cpp)
+endif()
 target_link_options(PlaceholderX11 PRIVATE "LINKER:-soname,libX11.so.6")
 set_target_properties(PlaceholderX11 PROPERTIES NO_SONAME ON)
 target_link_libraries(GL-guest PRIVATE PlaceholderX11)

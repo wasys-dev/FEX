@@ -29,6 +29,27 @@ static inline VectorRegPairType MakeVectorRegPair(VectorRegType low, VectorRegTy
   return VectorRegPairType {low, high};
 }
 
+#elif defined(ARCHITECTURE_wasm64)
+#if !defined(__clang__)
+#error "ARCHITECTURE_wasm64 requires Clang vector types"
+#endif
+#if !defined(__wasm_simd128__)
+#error "ARCHITECTURE_wasm64 requires Wasm SIMD128"
+#endif
+using VectorRegType = __attribute__((vector_size(16))) uint8_t;
+struct VectorRegPairType {
+  VectorRegType val[2];
+};
+
+static inline VectorRegPairType MakeVectorRegPair(VectorRegType low, VectorRegType high) {
+  return VectorRegPairType {low, high};
+}
+
+static_assert(sizeof(VectorRegType) == 16);
+static_assert(alignof(VectorRegType) == 16);
+static_assert(sizeof(VectorRegPairType) == 32);
+static_assert(alignof(VectorRegPairType) == 16);
+
 #elif defined(ARCHITECTURE_x86_64)
 using VectorRegType = __m128i;
 using VectorRegPairType = __m256i;

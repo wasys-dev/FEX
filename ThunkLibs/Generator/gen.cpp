@@ -20,7 +20,7 @@
 
 class GenerateThunkLibsAction : public DataLayoutCompareAction {
 public:
-  GenerateThunkLibsAction(const std::string& libname, const OutputFilenames&, const ABI& abi);
+  GenerateThunkLibsAction(const std::string& libname, const OutputFilenames&, const ABI& abi, bool wasm_errno_abi_v1);
 
 private:
   // Generate helper code for thunk libraries and write them to the output file
@@ -32,13 +32,16 @@ private:
   const std::string& libfilename;
   std::string libname; // sanitized filename, usable as part of emitted function names
   const OutputFilenames& output_filenames;
+  bool wasm_errno_abi_v1;
 };
 
-GenerateThunkLibsAction::GenerateThunkLibsAction(const std::string& libname_, const OutputFilenames& output_filenames_, const ABI& abi)
+GenerateThunkLibsAction::GenerateThunkLibsAction(const std::string& libname_, const OutputFilenames& output_filenames_, const ABI& abi,
+                                                 bool wasm_errno_abi_v1_)
   : DataLayoutCompareAction(abi)
   , libfilename(libname_)
   , libname(libname_)
-  , output_filenames(output_filenames_) {
+  , output_filenames(output_filenames_)
+  , wasm_errno_abi_v1(wasm_errno_abi_v1_) {
   for (auto& c : libname) {
     if (c == '-') {
       c = '_';
@@ -332,6 +335,11 @@ void GenerateThunkLibsAction::EmitLayoutWrappers(clang::ASTContext& context, std
 
 void GenerateThunkLibsAction::OnAnalysisComplete(clang::ASTContext& context) {
   ErrorReporter report_error {context};
+  const bool IsWasm64Target = context.getTargetInfo().getTriple().getArchName() == "wasm64";
+  if (wasm_errno_abi_v1 && !output_filenames.host.empty() && !IsWasm64Target) {
+    throw report_error(context.getTranslationUnitDecl()->getBeginLoc(),
+                       "--wasm-errno-abi-v1 host generation requires the wasm64 Linux target");
+  }
 
   // Compute data layout differences between host and guest
   auto type_compat = [&]() {
@@ -396,8 +404,11 @@ void GenerateThunkLibsAction::OnAnalysisComplete(clang::ASTContext& context) {
     return ret;
   };
 
-  auto get_sha256 = [this](const std::string& function_name, bool include_libname) {
+  auto get_sha256 = [this](const std::string& function_name, bool include_libname, bool propagate_errno = false) {
     std::string sha256_message = (include_libname ? libname + ":" : "") + function_name;
+    if (wasm_errno_abi_v1 && propagate_errno) {
+      sha256_message += ":fex-thunk-wasm-errno-v1";
+    }
     std::vector<unsigned char> sha256(SHA256_DIGEST_LENGTH);
     SHA256(reinterpret_cast<const unsigned char*>(sha256_message.data()), sha256_message.size(), sha256.data());
     return sha256;
@@ -407,15 +418,25 @@ void GenerateThunkLibsAction::OnAnalysisComplete(clang::ASTContext& context) {
     return fmt::format("{}CBFN{}", function_name, param_index);
   };
 
+  auto uses_errno_packet = [this](bool annotated) { return wasm_errno_abi_v1 && annotated; };
+
   // Files used guest-side
   if (!output_filenames.guest.empty()) {
     std::ofstream file(output_filenames.guest);
+
+    bool has_guest_errno_packet {};
+    for (const auto& thunk : thunks) {
+      has_guest_errno_packet |= uses_errno_packet(thunk.propagate_errno);
+    }
+    if (has_guest_errno_packet) {
+      file << "#include <errno.h>\n#include <cstdint>\n";
+    }
 
     // Guest->Host transition points for API functions
     file << "extern \"C\" {\n";
     for (auto& thunk : thunks) {
       const auto& function_name = thunk.function_name;
-      auto sha256 = get_sha256(function_name, true);
+      auto sha256 = get_sha256(function_name, true, uses_errno_packet(thunk.propagate_errno));
       fmt::print(file, "MAKE_THUNK({}, {}, \"{:#02x}\")\n", libname, function_name, fmt::join(sha256, ", "));
     }
     file << "}\n";
@@ -446,6 +467,7 @@ void GenerateThunkLibsAction::OnAnalysisComplete(clang::ASTContext& context) {
     for (auto& data : thunks) {
       const auto& function_name = data.function_name;
       bool is_void = data.return_type->isVoidType();
+      const bool errno_packet = uses_errno_packet(data.propagate_errno);
       file << "FEX_PACKFN_LINKAGE auto fexfn_pack_" << function_name << "(";
       for (std::size_t idx = 0; idx < data.param_types.size(); ++idx) {
         auto& type = data.param_types[idx];
@@ -453,10 +475,16 @@ void GenerateThunkLibsAction::OnAnalysisComplete(clang::ASTContext& context) {
       }
       // Using trailing return type as it makes handling function pointer returns much easier
       file << ") -> " << data.return_type.getAsString() << " {\n";
+      if (errno_packet) {
+        file << "  const std::int32_t fex_guest_errno = static_cast<std::int32_t>(errno);\n";
+      }
       file << "  struct __attribute__((packed)) {\n";
       for (std::size_t idx = 0; idx < data.param_types.size(); ++idx) {
         auto& type = data.param_types[idx];
         file << "    " << format_decl(type.getUnqualifiedType(), fmt::format("a_{}", idx)) << ";\n";
+      }
+      if (errno_packet) {
+        file << "    std::int32_t errno_value;\n";
       }
       if (!is_void) {
         file << "    " << format_decl(data.return_type, "rv") << ";\n";
@@ -477,7 +505,13 @@ void GenerateThunkLibsAction::OnAnalysisComplete(clang::ASTContext& context) {
           fmt::print(file, "AllocateHostTrampolineForGuestFunction(a_{});\n", idx);
         }
       }
+      if (errno_packet) {
+        file << "  args.errno_value = fex_guest_errno;\n";
+      }
       file << "  fexthunks_" << libname << "_" << function_name << "(&args);\n";
+      if (errno_packet) {
+        file << "  errno = static_cast<int>(args.errno_value);\n";
+      }
       if (!is_void) {
         file << "  return args.rv;\n";
       }
@@ -520,6 +554,28 @@ void GenerateThunkLibsAction::OnAnalysisComplete(clang::ASTContext& context) {
   if (!output_filenames.host.empty()) {
     std::ofstream file(output_filenames.host);
 
+    bool has_host_errno_packet {};
+    for (const auto& thunk : thunks) {
+      has_host_errno_packet |= uses_errno_packet(thunk.propagate_errno);
+    }
+
+    if (IsWasm64Target) {
+      file << "#if !defined(ARCHITECTURE_wasm64)\n"
+              "#error \"wasm64-generated host thunks require the wasm64 runtime\"\n"
+              "#endif\n"
+              "#include <cstddef>\n"
+              "#include <cstdint>\n"
+              "#include <FEXWasm/ThunkArguments.h>\n";
+      if (has_host_errno_packet) {
+        file << "#include <errno.h>\n"
+                "struct FEXWasmThunkErrnoRestore {\n"
+                "  int Value;\n"
+                "  FEXWasmThunkErrnoRestore() noexcept : Value(errno) {}\n"
+                "  ~FEXWasmThunkErrnoRestore() noexcept { errno = Value; }\n"
+                "};\n";
+      }
+    }
+
     EmitLayoutWrappers(context, file, type_compat);
 
     // Forward declarations for symbols loaded from the native host library
@@ -548,12 +604,23 @@ void GenerateThunkLibsAction::OnAnalysisComplete(clang::ASTContext& context) {
         }
       }
 
-      auto get_guest_type_name = [this](clang::QualType type) {
+      auto get_guest_type_name = [this, IsWasm64Target](clang::QualType type) {
         if (type->isBuiltinType() && type->isIntegerType()) {
           auto size = guest_abi.at(type.getUnqualifiedType().getAsString()).get_if_simple_or_struct()->size_bits;
           return get_fixed_size_int_name(type.getTypePtr(), size);
         } else if (type->isPointerType() && type->getPointeeType()->isBuiltinType() && type->getPointeeType()->isIntegerType() &&
                    !type->getPointeeType()->isVoidType()) {
+          const auto pointee_type = type->getPointeeType();
+          const auto* pointee_builtin = llvm::dyn_cast<clang::BuiltinType>(pointee_type.getTypePtr());
+          if (IsWasm64Target && pointee_builtin && (pointee_builtin->getKind() == clang::BuiltinType::Char_S ||
+                                                    pointee_builtin->getKind() == clang::BuiltinType::Char_U)) {
+            // Keep plain char pointers as char pointers. Mapping them to int8_t*
+            // loses the host return type's exact pointer type and can make a
+            // generated guest_layout<int8_t*> assignment ill-formed. Explicit
+            // signed char and unsigned char still use their fixed-width names.
+            return type.getUnqualifiedType().getAsString();
+          }
+
           auto size = guest_abi.at(type->getPointeeType().getUnqualifiedType().getAsString()).get_if_simple_or_struct()->size_bits;
           return fmt::format("{}{}*", type->getPointeeType().isConstQualified() ? "const " : "",
                              get_fixed_size_int_name(type->getPointeeType().getTypePtr(), size));
@@ -609,6 +676,9 @@ void GenerateThunkLibsAction::OnAnalysisComplete(clang::ASTContext& context) {
         for (std::size_t idx = 0; idx < thunk.param_types.size(); ++idx) {
           fmt::print(file, "  guest_layout<{}> a_{};\n", get_guest_type_name(thunk.param_types[idx]), idx);
         }
+        if (uses_errno_packet(thunk.propagate_errno)) {
+          file << "  std::int32_t errno_value;\n";
+        }
         if (!thunk.return_type->isVoidType()) {
           fmt::print(file, "  guest_layout<{}> rv;\n", get_guest_type_name(thunk.return_type));
         } else if (thunk.param_types.size() == 0) {
@@ -637,6 +707,40 @@ void GenerateThunkLibsAction::OnAnalysisComplete(clang::ASTContext& context) {
 
 
       file << "static void fexfn_unpack_" << libname << "_" << function_name << "(" << struct_name << "* args) {\n";
+      const bool errno_packet = uses_errno_packet(thunk.propagate_errno);
+
+      if (IsWasm64Target) {
+        const bool HasReturnValue = !thunk.return_type->isVoidType();
+        const bool HasArguments = !thunk.param_types.empty();
+        if (errno_packet) {
+          file << "  FEXWasmThunkErrnoRestore fex_wasm_errno_restore;\n";
+        }
+        file << "  const std::uint64_t fex_wasm_guest_args_address = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(args));\n"
+                "  "
+             << struct_name << " fex_wasm_local_args{};\n";
+
+        if (HasReturnValue) {
+          file << "  if (!FEXWasmReadThunkArguments(&fex_wasm_local_args, fex_wasm_guest_args_address, "
+                    "offsetof(" << struct_name << ", rv))) return;\n"
+                    "  std::uint64_t fex_wasm_guest_result_address{};\n";
+          if (errno_packet) {
+            file << "  if (!FEXWasmValidateThunkResultRange(fex_wasm_guest_args_address, offsetof(" << struct_name
+                 << ", errno_value), sizeof(fex_wasm_local_args.errno_value) + sizeof(fex_wasm_local_args.rv), "
+                    "&fex_wasm_guest_result_address)) return;\n";
+          } else {
+            file << "  if (!FEXWasmValidateThunkResultRange(fex_wasm_guest_args_address, offsetof(" << struct_name
+                 << ", rv), sizeof(fex_wasm_local_args.rv), &fex_wasm_guest_result_address)) return;\n";
+          }
+        } else if (errno_packet) {
+          file << "  if (!FEXWasmReadThunkArguments(&fex_wasm_local_args, fex_wasm_guest_args_address, sizeof(fex_wasm_local_args))) return;\n"
+                  "  std::uint64_t fex_wasm_guest_result_address{};\n"
+                  "  if (!FEXWasmValidateThunkResultRange(fex_wasm_guest_args_address, offsetof(" << struct_name
+               << ", errno_value), sizeof(fex_wasm_local_args.errno_value), &fex_wasm_guest_result_address)) return;\n";
+        } else if (HasArguments) {
+          file << "  if (!FEXWasmReadThunkArguments(&fex_wasm_local_args, fex_wasm_guest_args_address, sizeof(fex_wasm_local_args))) return;\n";
+        }
+        file << "  args = &fex_wasm_local_args;\n";
+      }
 
       for (unsigned param_idx = 0; param_idx != thunk.param_types.size(); ++param_idx) {
         if (thunk.callbacks.contains(param_idx) && thunk.callbacks.at(param_idx).is_stub) {
@@ -683,14 +787,53 @@ void GenerateThunkLibsAction::OnAnalysisComplete(clang::ASTContext& context) {
         }
       }
 
-      if (!thunk.return_type->isVoidType()) {
+      if (errno_packet) {
+        auto format_errno_param = [&](std::size_t idx) {
+          if (thunk.param_annotations[idx].is_passthrough) {
+            return fmt::format("args->a_{}", idx);
+          }
+          return fmt::format("unwrap_host(a_{})", idx);
+        };
+
+        // Evaluate every supported argument expression before installing the
+        // guest errno. Keep its value category so lvalue references returned
+        // by unwrap_host remain references, while values are forwarded as
+        // rvalues just as they would be from the original expression.
+        for (std::size_t idx = 0; idx < thunk.param_types.size(); ++idx) {
+          file << "  decltype(auto) fex_wasm_host_arg_" << idx << " = (" << format_errno_param(idx) << ");\n";
+        }
+
+        file << "  errno = static_cast<int>(args->errno_value);\n";
+        if (!thunk.return_type->isVoidType()) {
+          file << "  auto fex_wasm_host_return = ";
+        }
+        fmt::print(file, "{}(", function_to_call);
+        {
+          auto format_param = [&](std::size_t idx) {
+            return fmt::format("static_cast<decltype(fex_wasm_host_arg_{0})&&>(fex_wasm_host_arg_{0})", idx);
+          };
+          fmt::print(file, "{}", format_function_args(thunk, format_param));
+        }
+        file << ");\n"
+                "  args->errno_value = static_cast<std::int32_t>(errno);\n";
+        if (!thunk.return_type->isVoidType()) {
+          file << "  args->rv = ";
+          if (!thunk.return_type->isFunctionPointerType() && !thunk.param_annotations[-1].is_passthrough) {
+            fmt::print(file, "to_guest(to_host_layout<{}>(fex_wasm_host_return))", thunk.return_type.getAsString());
+          } else {
+            file << "fex_wasm_host_return";
+          }
+          file << ";\n";
+        }
+      } else if (!thunk.return_type->isVoidType()) {
         fmt::print(file, "  args->rv = ");
         if (!thunk.return_type->isFunctionPointerType() && !thunk.param_annotations[-1].is_passthrough) {
           fmt::print(file, "to_guest(to_host_layout<{}>(", thunk.return_type.getAsString());
         }
       }
-      fmt::print(file, "{}(", function_to_call);
-      {
+      if (!errno_packet) {
+        fmt::print(file, "{}(", function_to_call);
+        {
         auto format_param = [&](std::size_t idx) {
           auto cb = thunk.callbacks.find(idx);
           if (cb != thunk.callbacks.end() && cb->second.is_stub) {
@@ -715,11 +858,23 @@ void GenerateThunkLibsAction::OnAnalysisComplete(clang::ASTContext& context) {
         };
 
         fmt::print(file, "{}", format_function_args(thunk, format_param));
+        }
+        if (!thunk.return_type->isVoidType() && !thunk.return_type->isFunctionPointerType() && !thunk.param_annotations[-1].is_passthrough) {
+          fmt::print(file, "))");
+        }
+        fmt::print(file, ");\n");
       }
-      if (!thunk.return_type->isVoidType() && !thunk.return_type->isFunctionPointerType() && !thunk.param_annotations[-1].is_passthrough) {
-        fmt::print(file, "))");
+
+      if (IsWasm64Target && errno_packet) {
+        file << "  const auto* fex_wasm_errno_result_bytes = reinterpret_cast<const std::uint8_t*>(&fex_wasm_local_args) + offsetof("
+             << struct_name << ", errno_value);\n"
+             << "  if (!FEXWasmWriteThunkResult(fex_wasm_guest_result_address, fex_wasm_errno_result_bytes, "
+             << "sizeof(fex_wasm_local_args.errno_value)"
+             << (thunk.return_type->isVoidType() ? ")) return;\n" : " + sizeof(fex_wasm_local_args.rv))) return;\n");
+      } else if (IsWasm64Target && !thunk.return_type->isVoidType()) {
+        file << "  const auto fex_wasm_local_result = fex_wasm_local_args.rv;\n"
+                "  if (!FEXWasmWriteThunkResult(fex_wasm_guest_result_address, &fex_wasm_local_result, sizeof(fex_wasm_local_result))) return;\n";
       }
-      fmt::print(file, ");\n");
 
       file << "}\n";
     }
@@ -729,7 +884,7 @@ void GenerateThunkLibsAction::OnAnalysisComplete(clang::ASTContext& context) {
     file << "static ExportEntry exports[] = {\n";
     for (auto& thunk : thunks) {
       const auto& function_name = thunk.function_name;
-      auto sha256 = get_sha256(function_name, true);
+      auto sha256 = get_sha256(function_name, true, uses_errno_packet(thunk.propagate_errno));
       fmt::print(file, "  {{(uint8_t*)\"\\x{:02x}\", (void(*)(void *))&fexfn_unpack_{}_{}}}, // {}:{}\n", fmt::join(sha256, "\\x"), libname,
                  function_name, libname, function_name);
     }
@@ -818,7 +973,7 @@ bool GenerateThunkLibsActionFactory::runInvocation(std::shared_ptr<clang::Compil
 #endif
   Compiler.setFileManager(Files);
 
-  GenerateThunkLibsAction Action(libname, output_filenames, abi);
+  GenerateThunkLibsAction Action(libname, output_filenames, abi, wasm_errno_abi_v1);
 
 #if LLVM_VERSION_MAJOR >= 22
   auto Diags = clang::CompilerInstance::createDiagnostics(Compiler.getVirtualFileSystem(), Compiler.getDiagnosticOpts(), DiagConsumer, false);

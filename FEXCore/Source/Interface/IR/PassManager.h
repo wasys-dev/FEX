@@ -7,6 +7,8 @@ $end_info$
 
 #pragma once
 
+#include "Interface/IR/IR.h"
+
 #include <FEXCore/Config/Config.h>
 #include <FEXCore/fextl/memory.h>
 #include <FEXCore/fextl/string.h>
@@ -23,6 +25,12 @@ class ContextImpl;
 namespace FEXCore::IR {
 class PassManager;
 class IREmitter;
+
+// Invoked by the existing flag pass only after its CFG analysis proves that
+// the outgoing NZCV state is dead. A backend can fold the comparison using
+// its own branch capabilities while retaining the common liveness analysis.
+using DeadFlagBranchFolder = bool (*)(IREmitter*, IRListView&, IROp_CondJump*, Ref);
+using IRNormalizer = void (*)(IREmitter*);
 
 class Pass {
 public:
@@ -50,6 +58,7 @@ public:
   // Inserts a new pass into the manager, optionally also assigning a name to it
   // for use in the lookup functions,
   Pass* InsertPass(fextl::unique_ptr<Pass> Pass, const fextl::string& Name = "");
+  Pass* InsertPassBefore(fextl::unique_ptr<Pass> Pass, const fextl::string& BeforeName);
 
   // Whether or not a pass with the given name is within the manager.
   bool HasPass(const fextl::string& Name) const {
@@ -74,7 +83,21 @@ public:
   // This will reorganize the execution order of the passes if necessary.
   void Finalize();
 
+  void SetDeadFlagBranchFolder(DeadFlagBranchFolder Folder) {
+    BranchFolder = Folder;
+  }
+
+  DeadFlagBranchFolder GetDeadFlagBranchFolder() const {
+    return BranchFolder;
+  }
+
+  void SetIRNormalizer(IRNormalizer Normalizer) {
+    NormalizeIR = Normalizer;
+  }
+
 private:
+  DeadFlagBranchFolder BranchFolder {};
+  IRNormalizer NormalizeIR {};
   void AddDefaultPasses(Context::ContextImpl* ctx);
 
   using PassArrayType = fextl::vector<fextl::unique_ptr<Pass>>;

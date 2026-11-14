@@ -23,6 +23,10 @@ $end_info$
 #include "LinuxSyscalls/x32/Types.h"
 #include "LinuxSyscalls/x64/Types.h"
 #include "Thunks.h"
+#if defined(ARCHITECTURE_wasm64)
+#include "FEXWasm/GuestExecFilename.h"
+#include "FEXWasm/GuestThreadArea.h"
+#endif
 
 #include <FEXCore/Config/Config.h>
 #include <FEXCore/Core/Context.h>
@@ -56,6 +60,8 @@ $end_info$
 #include <string.h>
 #include <string.h>
 #include <signal.h>
+#include <string>
+#include <stdexcept>
 #include <system_error>
 #include <syscall.h>
 #include <sys/mman.h>
@@ -322,27 +328,67 @@ uint64_t ExecveHandler(FEXCore::Core::CpuStateFrame* Frame, const char* pathname
   // Just execve it and let the kernel handle the process
   const bool IsOtherELF = Type == ELFLoader::ELFContainer::ELFType::TYPE_OTHER_ELF;
 
+  // We are trying to execute a shebang handled by a different architecture interpreter (e.g. /usr/bin/python from the host FS).
+  // In this case we just defer to the kernel.
+  const bool IsForeignShebang = (IsShebang && InterpreterType == ELFLoader::ELFContainer::ELFType::TYPE_OTHER_ELF);
+
+#if defined(ARCHITECTURE_wasm64)
+  // FEX reloads the guest image through binfmt_misc or its FD re-exec path.
+  // Carry the original guest exec name separately from a host/rootfs path.
+  const bool NeedsGuestExecFilename = !IsOtherELF && !IsForeignShebang;
+  const bool HasGuestExecFilenameEnv = FEX::HLE::HasWasmGuestExecFilenameEnvironment(envp);
+  std::string GuestExecFilename;
+  std::string GuestExecFilenameEnv;
+  if (NeedsGuestExecFilename) {
+    const int Error = FEX::HLE::BuildWasmGuestExecFilename(Args.dirfd, pathname, GuestExecFilename);
+    if (Error != 0) {
+      return -Error;
+    }
+    try {
+      GuestExecFilenameEnv.assign(FEX::HLE::WasmGuestExecFilenameEnvironment);
+      GuestExecFilenameEnv.push_back('=');
+      GuestExecFilenameEnv.append(GuestExecFilename);
+    } catch (const std::bad_alloc&) {
+      return -ENOMEM;
+    } catch (const std::length_error&) {
+      return -ENOMEM;
+    }
+  }
+#endif
+
   // Need to copy over envp variables if we are appending data.
   // Only situation in which an envp copy needs to occur is if we are doing an FD execveat and binfmt_misc can't handle it.
   // Additional tasks that require envp copying in the future:
   // - seccomp inheritance
   // - FEXServer FD inheritance (unshare(CLONE_NEWNET))
   // - FD_CLOEXEC set on FD on anonymous file FD.
-  const bool NeedsEnvpCopy = (IsFDExec && !(IsBinfmtCompatible || IsOtherELF)) || HasSeccomp || NeedsFDCopy;
-
-  // We are trying to execute a shebang handled by a different architecture interpreter (e.g. /usr/bin/python from the host FS).
-  // In this case we just defer to the kernel.
-  const bool IsForeignShebang = (IsShebang && InterpreterType == ELFLoader::ELFContainer::ELFType::TYPE_OTHER_ELF);
+  const bool NeedsEnvpCopy = (IsFDExec && !(IsBinfmtCompatible || IsOtherELF)) || HasSeccomp || NeedsFDCopy
+#if defined(ARCHITECTURE_wasm64)
+                             || NeedsGuestExecFilename || HasGuestExecFilenameEnv
+#endif
+    ;
 
   if (NeedsEnvpCopy) {
     if (envp) {
       auto OldEnvp = envp;
       while (*OldEnvp) {
+#if defined(ARCHITECTURE_wasm64)
+        if (FEX::HLE::IsWasmGuestExecFilenameEnvironment(*OldEnvp)) {
+          ++OldEnvp;
+          continue;
+        }
+#endif
         ///< Copy the pointers to our own vector of environment variables.
         EnvpArgs.emplace_back(*OldEnvp);
         ++OldEnvp;
       }
     }
+
+#if defined(ARCHITECTURE_wasm64)
+    if (NeedsGuestExecFilename) {
+      EnvpArgs.emplace_back(GuestExecFilenameEnv.c_str());
+    }
+#endif
 
     if (!IsBinfmtCompatible || NeedsFDCopy) {
       if (NeedsFDCopy) {
@@ -425,7 +471,16 @@ uint64_t ExecveHandler(FEXCore::Core::CpuStateFrame* Frame, const char* pathname
     // It is valid to provide nullptr first argument.
     if (*OldArgv) {
       // Skip filename argument
+#if defined(ARCHITECTURE_wasm64)
+      // The FD re-exec path passes an empty Filename placeholder. The loader
+      // removes that placeholder when it reloads the FD, so preserve the
+      // caller's argv[0] here instead of dropping it as well.
+      if (!IsFDExec) {
+        ++OldArgv;
+      }
+#else
       ++OldArgv;
+#endif
       while (*OldArgv) {
         // Append the arguments together
         ExecveArgs.emplace_back(*OldArgv);
@@ -682,6 +737,18 @@ uint64_t CloneHandler(FEXCore::Core::CpuStateFrame* Frame, FEX::HLE::clone3_args
     return -EPERM;
   }
 
+#if defined(ARCHITECTURE_wasm64)
+  // Validate and own the i386 TLS descriptor before allocating or publishing
+  // a CLONE_THREAD child. This is private state on the current clone_args.
+  if (!FEX::HLE::_SyscallHandler->Is64BitMode() && (flags & CLONE_THREAD) && (flags & CLONE_SETTLS)) {
+    const auto TLSResult = FEXWasmGuestSnapshotThreadArea32(Frame, args->args.tls, args->WasmTLSDesc32Snapshot);
+    if (TLSResult != 0) {
+      return TLSResult;
+    }
+    args->WasmTLSDesc32SnapshotValid = true;
+  }
+#endif
+
   auto Thread = Frame->Thread;
 
   if (AnyFlagsSet(flags, CLONE_PTRACE)) {
@@ -800,7 +867,9 @@ SyscallHandler::SyscallHandler(FEXCore::Context::Context* _CTX, FEX::HLE::Signal
 }
 
 SyscallHandler::~SyscallHandler() {
+#if !(defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS)
   FEXCore::Allocator::munmap(reinterpret_cast<void*>(DataSpace), DataSpaceMappedSize);
+#endif
 }
 
 uint32_t SyscallHandler::CalculateGuestKernelVersion() {
@@ -810,7 +879,15 @@ uint32_t SyscallHandler::CalculateGuestKernelVersion() {
 
 template<bool Is64Bit>
 void SyscallHandler::HandleSyscallImpl(FEXCore::Core::CpuStateFrame* Frame, uint64_t JITPC) {
-  auto SetResult = [](FEXCore::Core::CpuStateFrame* Frame, uint64_t Result) {
+#if ARCHITECTURE_wasm64
+  const uint64_t SignalRestoreGeneration = Frame->WasmSignalRestoreGeneration;
+#endif
+  auto SetResult = [=](FEXCore::Core::CpuStateFrame* Frame, uint64_t Result) {
+#if ARCHITECTURE_wasm64
+    if (Frame->WasmSignalRestoreGeneration != SignalRestoreGeneration) {
+      return;
+    }
+#endif
     const auto Mask = Is64Bit ? ~0ULL : ~0U;
     auto Thread = FEX::HLE::ThreadManager::GetStateObjectFromCPUState(Frame);
 
@@ -846,6 +923,22 @@ void SyscallHandler::HandleSyscallImpl(FEXCore::Core::CpuStateFrame* Frame, uint
 
   auto& Def = Definitions[SyscallNum];
   uint64_t Result {};
+#if ARCHITECTURE_wasm64
+  if (Def.NumArgs == 255) {
+    Result = UnimplementedSyscall(Frame, SyscallNum);
+  } else if (Def.NumArgs == 0 && Def.Ptr == reinterpret_cast<void*>(&UnimplementedSyscall)) {
+    // x86-64 reserves this range as an ENOSYS gap.
+    Result = -ENOSYS;
+  } else if (!Def.WasmCallback) {
+    ERROR_AND_DIE_FMT("Registered syscall is missing its Wasm callback: {}", SyscallNum);
+  } else {
+    SyscallAdapter::RawArguments RawArgs {};
+    for (size_t Arg = 0; Arg < RawArgs.size(); ++Arg) {
+      RawArgs[Arg] = GetArg(Is64Bit, Frame, Arg + 1);
+    }
+    Result = Def.WasmCallback(Frame, RawArgs);
+  }
+#else
   switch (Def.NumArgs) {
   case 0: Result = std::invoke(Def.Ptr0, Frame); break;
   case 1: Result = std::invoke(Def.Ptr1, Frame, GetArg(Is64Bit, Frame, 1)); break;
@@ -870,6 +963,12 @@ void SyscallHandler::HandleSyscallImpl(FEXCore::Core::CpuStateFrame* Frame, uint
     Result = -ENOSYS;
     break;
   }
+#endif
+#if ARCHITECTURE_wasm64
+  if (Frame->WasmSignalRestoreGeneration != SignalRestoreGeneration) {
+    return;
+  }
+#endif
 #ifdef DEBUG_STRACE
   Strace(Frame, Result);
 #endif
@@ -877,8 +976,28 @@ void SyscallHandler::HandleSyscallImpl(FEXCore::Core::CpuStateFrame* Frame, uint
 }
 
 void SyscallHandler::HandleSyscall(FEXCore::Core::CpuStateFrame* Frame) {
+#if ARCHITECTURE_wasm64
+  const uint64_t SignalRestoreGeneration = Frame->WasmSignalRestoreGeneration;
+  if (Frame->WasmSyscallDepth == 0xFFFF'FFFFU) {
+    ERROR_AND_DIE_FMT("Wasm syscall nesting depth overflow");
+  }
+  ++Frame->WasmSyscallDepth;
+
+  struct WasmSyscallDepthGuard {
+    FEXCore::Core::CpuStateFrame* Frame;
+    ~WasmSyscallDepthGuard() {
+      LOGMAN_THROW_A_FMT(Frame->WasmSyscallDepth != 0, "Wasm syscall nesting depth underflow");
+      --Frame->WasmSyscallDepth;
+    }
+  } DepthGuard {Frame};
+
+  // The Wasm backend has no native JIT return PC to restore. Preserve the
+  // current guest address of the syscall or int 0x80 instruction for seccomp.
+  const uint64_t JITPC = Frame->State.rip;
+#else
   // Grab the return address which will be inside the JIT.
   const uint64_t JITPC = reinterpret_cast<uint64_t>(__builtin_extract_return_addr(__builtin_return_address(0)));
+#endif
   const auto Is64Bit = Is64BitMode();
 
   // TODO: At some point these will be runtime selectable based on `syscall` versus `int 0x80` entrypoint.
@@ -888,9 +1007,24 @@ void SyscallHandler::HandleSyscall(FEXCore::Core::CpuStateFrame* Frame) {
     HandleSyscallImpl<false>(Frame, JITPC);
   }
 
+#if ARCHITECTURE_wasm64
+  if (Frame->WasmSignalRestoreGeneration != SignalRestoreGeneration) {
+    return;
+  }
+#endif
+
   // Skip past the `syscall` or `int 0x80` instruction. Both of which are 2-bytes.
   auto Thread = FEX::HLE::ThreadManager::GetStateObjectFromCPUState(Frame);
+#if ARCHITECTURE_wasm64
+  auto& RIP = Thread->Thread->CurrentFrame->State.rip;
+  if (Is64Bit) {
+    RIP += 2;
+  } else {
+    RIP = static_cast<uint32_t>(RIP + 2);
+  }
+#else
   Thread->Thread->CurrentFrame->State.rip += 2;
+#endif
 }
 
 #ifdef DEBUG_STRACE

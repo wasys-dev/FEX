@@ -8,6 +8,8 @@ struct FEXServerOptions {
   bool Foreground;
   bool Wait;
   uint32_t PersistentTimeout;
+  int WaitPipe {-1};
+  int WatchFD {-1};
 };
 
 FEXServerOptions Load(int argc, char** argv);

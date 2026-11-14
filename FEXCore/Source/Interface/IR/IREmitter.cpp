@@ -81,6 +81,12 @@ RegClass IREmitter::WalkFindRegClass(Ref Node) const {
     return Op->Class;
     break;
   }
+#if defined(__wasm__)
+  case IROps::OP_WASMLOADMEM:
+    return IROp->C<IROp_WasmLoadMem>()->Class;
+  case IROps::OP_WASMLOADMEMTSO:
+    return IROp->C<IROp_WasmLoadMemTSO>()->Class;
+#endif
   default: LOGMAN_MSG_A_FMT("Unhandled op type: {} {} in argument class validation", ToUnderlying(IROp->Op), GetOpName(Node)); break;
   }
   return RegClass::Invalid;

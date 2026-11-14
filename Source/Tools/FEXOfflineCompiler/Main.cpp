@@ -394,7 +394,7 @@ struct winsize {
 
 // Returns filename of generated cache on success
 static std::optional<std::string> GenerateSingleCache(FEXCore::ExecutableFileInfo& Binary, uint64_t CodeCacheConfigId,
-                                                      fextl::set<uintptr_t> BlockList, std::string_view OutDir) {
+                                                      fextl::set<uint64_t> BlockList, std::string_view OutDir) {
 #ifndef _WIN32
   ELFCodeLoader Loader(Binary.Filename.c_str(), -1, "", fextl::vector<fextl::string> {Binary.Filename.c_str()},
                        fextl::vector<fextl::string> {}, nullptr, nullptr, true /* skip interpreter */);
@@ -527,15 +527,25 @@ static std::optional<std::string> GenerateSingleCache(FEXCore::ExecutableFileInf
     auto Filename = fmt::format("{}{}-{:016x}", OutDir, FEXCore::CodeMap::GetBaseFilename(Binary, false), CodeCacheConfigId);
     auto FilenameNew = Filename + ".new";
     int fd = open(FilenameNew.c_str(), O_CREAT | O_WRONLY | O_BINARY, 0644);
+    bool CacheSaved;
     {
       auto Entry = SyscallHandler->LookupExecutableFileSection(Thread, SyscallHandler->VAFileStart).value();
 #ifndef _WIN32
-      CTX->GetCodeCache().SaveData(*Thread, fd, Entry, 0 /* TODO: Use static base address information if available */);
+      CacheSaved = CTX->GetCodeCache().SaveData(*Thread, fd, Entry, 0 /* TODO: Use static base address information if available */);
 #else
-      CTX->GetCodeCache().SaveData(*Thread, fd, Entry, SyscallHandler->VAFileStart);
+      CacheSaved = CTX->GetCodeCache().SaveData(*Thread, fd, Entry, SyscallHandler->VAFileStart);
 #endif
     }
     close(fd);
+    if (!CacheSaved) {
+      std::error_code RemoveError;
+      std::filesystem::remove(FilenameNew, RemoveError);
+      if (RemoveError) {
+        fmt::print(stderr, "Failed to remove incomplete code cache output {}: {}\n", FilenameNew, RemoveError.message());
+      }
+      fmt::print(stderr, "Failed to generate code cache {}\n", Filename);
+      return std::nullopt;
+    }
     std::filesystem::rename(FilenameNew.c_str(), Filename.c_str());
     return Filename;
   }
@@ -562,7 +572,7 @@ static int GenerateCache(int argc, const char** argv) {
   }
 
   FEXCore::ExecutableFileInfo ProgramName;
-  std::map<FEXCore::ExecutableFileInfo, fextl::set<uintptr_t>> Data;
+  std::map<FEXCore::ExecutableFileInfo, fextl::set<uint64_t>> Data;
   {
     auto Parsed = FEXCore::CodeMap::ParseCodeMap(Codemap);
 
@@ -623,7 +633,7 @@ static int GenerateCache(int argc, const char** argv) {
 /**
  * Writes aggregated code map data into a single code map file that is ready to be used for cache generation
  */
-static void WriteNewCodeMap(const FEXCore::ExecutableFileInfo& File, const std::string& OutputName, const fextl::set<uintptr_t>& Blocks,
+static void WriteNewCodeMap(const FEXCore::ExecutableFileInfo& File, const std::string& OutputName, const fextl::set<uint64_t>& Blocks,
                             std::optional<int> ExecutableBitness, const std::set<FEXCore::ExecutableFileInfo>& Dependencies) {
   fmt::print("Writing {} blocks to {}\n", Blocks.size(), OutputName);
 

@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cctype>
 #include <cerrno>
 #include <charconv>
@@ -103,6 +104,22 @@ void ClearHooks() {
 #pragma GCC diagnostic pop
 
 FEX_DEFAULT_VISIBILITY size_t GetHostVABits() {
+#if defined(ARCHITECTURE_wasm64)
+  // Use the configured memory64 maximum instead of probing mappings: the
+  // bounded Wasm runtime need not have its full maximum currently committed.
+  constexpr uint64_t MaximumPages = FEX_WASM_MAX_MEMORY_PAGES;
+  constexpr uint64_t Memory64PageLimit = uint64_t {1} << 48;
+  static_assert(MaximumPages > 0, "FEX_WASM_MAX_MEMORY_PAGES must be positive");
+  static_assert(MaximumPages <= Memory64PageLimit, "FEX_WASM_MAX_MEMORY_PAGES exceeds memory64");
+
+  // One Wasm page is 2^16 bytes. bit_width(pages - 1) + 16 computes the
+  // address capacity without multiplying pages by 65536 (which could overflow
+  // for the largest memory64 value).
+  constexpr size_t HostVABits = std::bit_width(MaximumPages - 1) + 16;
+  // OSAllocator_64Bit represents its exclusive upper bound with `1ULL << Bits`.
+  static_assert(HostVABits < 64, "The Wasm allocator requires a representable exclusive address bound");
+  return HostVABits;
+#else
   static uint64_t HostVABits = 0;
 
   if (HostVABits) {
@@ -132,6 +149,7 @@ FEX_DEFAULT_VISIBILITY size_t GetHostVABits() {
 
   LOGMAN_MSG_A_FMT("Couldn't determine host VA size");
   FEX_UNREACHABLE;
+#endif
 }
 
 #define STEAL_LOG(...) // fprintf(stderr, __VA_ARGS__)

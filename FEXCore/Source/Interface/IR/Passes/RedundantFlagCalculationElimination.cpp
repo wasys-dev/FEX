@@ -474,6 +474,9 @@ CondClass DeadFlagCalculationEliminination::X86ToArmFloatCond(CondClass X86) {
 }
 
 void DeadFlagCalculationEliminination::FoldBranch(IREmitter* IREmit, IRListView& CurrentIR, IROp_CondJump* Op, Ref CodeNode) {
+  if (auto Folder = Manager->GetDeadFlagBranchFolder(); Folder && Folder(IREmit, CurrentIR, Op, CodeNode)) {
+    return;
+  }
   // Skip past StoreRegisters at the end -- they don't touch flags.
   auto PrevWrap = CodeNode->Header.Previous;
   while (CurrentIR.GetOp<IR::IROp_Header>(PrevWrap)->Op == OP_STOREREGISTER ||

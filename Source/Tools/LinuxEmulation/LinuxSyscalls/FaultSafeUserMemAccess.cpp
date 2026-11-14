@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "LinuxSyscalls/Syscalls.h"
+#if defined(ARCHITECTURE_wasm64)
+#include "FEXWasm/UserMemory.h"
+#endif
 
 namespace FEX::HLE::FaultSafeUserMemAccess {
 #ifdef ARCHITECTURE_arm64
@@ -163,6 +166,20 @@ bool IsFaultLocation(uint64_t PC) {
   IsMemcpyFault |= reinterpret_cast<void*>(PC) == UserStringReadable_FaultLocation;
 #endif
   return IsMemcpyFault;
+}
+
+#elif defined(ARCHITECTURE_wasm64)
+size_t CopyFromUser(void* Dest, const void* Src, size_t Size) {
+  return static_cast<size_t>(FEXWasmCopyFromUser(Dest, Src, Size));
+}
+
+size_t CopyToUser(void* Dest, const void* Src, size_t Size) {
+  return static_cast<size_t>(FEXWasmCopyToUser(Dest, Src, Size));
+}
+
+bool IsFaultLocation(uint64_t PC) {
+  static_cast<void>(PC);
+  return false;
 }
 
 #else

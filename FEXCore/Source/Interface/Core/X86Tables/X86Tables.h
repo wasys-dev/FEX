@@ -226,6 +226,12 @@ struct DecodedOperand {
 
 struct DecodedInst {
   uint64_t PC;
+#if defined(ARCHITECTURE_wasm64)
+  // The first instruction byte that was unavailable while decoding. This is
+  // distinct from PC because an instruction may straddle a mapping boundary.
+  uint64_t InstructionFetchFaultAddress;
+  bool HasInstructionFetchFaultAddress;
+#endif
 
   DecodedOperand Dest;
   DecodedOperand Src[3];

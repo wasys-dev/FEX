@@ -24,6 +24,9 @@ $end_info$
 #include "LinuxSyscalls/SignalDelegator.h"
 #include "Linux/Utils/ELFContainer.h"
 #include "Thunks.h"
+#if defined(ARCHITECTURE_wasm64)
+#include "FEXWasm/GuestExecFilename.h"
+#endif
 
 #include <FEXCore/Config/Config.h>
 #include <FEXCore/Core/Context.h>
@@ -53,8 +56,12 @@ $end_info$
 #include <elf.h>
 #include <fcntl.h>
 #include <mutex>
+#if defined(ARCHITECTURE_wasm64)
+#include <optional>
+#endif
 #include <queue>
 #include <set>
+#include <string>
 #include <sys/auxv.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
@@ -150,6 +157,14 @@ namespace FEX::Allocator {
 
 fextl::vector<FEXCore::Allocator::MemoryRegion> InitMemoryRegions(bool Is64Bit) {
   const auto PageSize = sysconf(_SC_PAGESIZE);
+#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+  // The software guest address space tracks guest ranges independently. The
+  // native x86-32 allocator reservation at 4–8 GiB is not a host VA exclusion
+  // region for the bounded Wasm memory and would attempt native mappings there.
+  if (!Is64Bit) {
+    return {};
+  }
+#endif
   if (Is64Bit) {
     // Destroy the 48th bit if it exists
     return FEXCore::Allocator::Setup48BitAllocatorIfExists(PageSize > 0 ? PageSize : FEXCore::Utils::FEX_PAGE_SIZE);
@@ -165,6 +180,12 @@ fextl::unique_ptr<FEX::HLE::MemAllocator> InitAllocator(bool Is64Bit) {
   if (Is64Bit) {
     return {};
   }
+
+#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+  // Guest address ranges are tracked by the software address space. Do not
+  // reserve native 32-bit guest VA or exhaust the host allocator's reserves.
+  return FEX::HLE::CreatePassthroughAllocator();
+#endif
 
   const auto PageSize = sysconf(_SC_PAGESIZE);
 
@@ -394,6 +415,16 @@ int main(int argc, char** argv, char** const envp) {
   int FEXFD {StealFEXFDFromEnv("FEX_EXECVEFD")};
   int FEXSeccompFD {StealFEXFDFromEnv("FEX_SECCOMPFD")};
 
+#if defined(ARCHITECTURE_wasm64)
+  std::string GuestExecFilenameStorage;
+  bool HasGuestExecFilename {};
+  const int GuestExecFilenameError = FEX::HLE::ConsumeWasmGuestExecFilename(
+    envp, ExecutedWithFD || FEXFD != -1, GuestExecFilenameStorage, HasGuestExecFilename);
+  if (GuestExecFilenameError != 0) {
+    return -GuestExecFilenameError;
+  }
+#endif
+
   // Early init trivial handlers.
   LogMan::Throw::InstallHandler(FEX::Logging::AssertHandler);
   LogMan::Msg::InstallHandler(FEX::Logging::MsgHandler);
@@ -489,7 +520,12 @@ int main(int argc, char** argv, char** const envp) {
     putenv(HostEnv.data());
   }
 
+#if defined(ARCHITECTURE_wasm64)
+  ELFCodeLoader Loader {Program.ProgramPath, FEXFD, LDPath(), Args, ParsedArgs, envp, &Environment, false,
+                        HasGuestExecFilename ? std::optional<std::string_view> {GuestExecFilenameStorage} : std::nullopt};
+#else
   ELFCodeLoader Loader {Program.ProgramPath, FEXFD, LDPath(), Args, ParsedArgs, envp, &Environment};
+#endif
   FEXCore::Config::Set(FEXCore::Config::CONFIG_IS64BIT_MODE, Loader.Is64BitMode() ? "1" : "0");
 
   if (!Loader.ELFWasLoaded()) {

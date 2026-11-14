@@ -24,6 +24,13 @@ GuestToHostMap::GuestToHostMap()
 LookupCache::LookupCache(FEXCore::Context::ContextImpl* CTX)
   : ctx {CTX} {
 
+#if defined(ARCHITECTURE_wasm64)
+  // The Wasm backend has no native executable CodeBuffer. Keep a private
+  // shared map for this thread's typed handle entries, without allocating the
+  // native L1/L2 address space or deriving linear-memory size from config.
+  WasmOwnedShared = fextl::make_unique<GuestToHostMap>();
+  Shared = WasmOwnedShared.get();
+#else
   TotalCacheSize = ctx->Config.VirtualMemSize / FEXCore::Utils::FEX_PAGE_SIZE * 8 + CODE_SIZE + MAX_L1_SIZE;
 
   // Block cache ends up looking like this
@@ -68,31 +75,46 @@ LookupCache::LookupCache(FEXCore::Context::ContextImpl* CTX)
     // Start at maximum instead.
     L1PointerMask = MAX_L1_ENTRIES - 1;
   }
+#endif
 }
 
 LookupCache::~LookupCache() {
+#if !defined(ARCHITECTURE_wasm64)
   FEXCore::Allocator::VirtualFree(reinterpret_cast<void*>(PagePointer), TotalCacheSize);
   ctx->SyscallHandler->UnmarkOvercommitRange(PagePointer, TotalCacheSize);
+#endif
 
   // No need to free BlockLinks map.
   // These will get freed when their memory allocators are deallocated.
 }
 
 void LookupCache::ClearL2Cache(const FEXCore::LookupCacheBaseLockToken& lk) {
+#if defined(ARCHITECTURE_wasm64)
+  (void)lk;
+  CachedCodePages.clear();
+  AllocateOffset = 0;
+#else
   // Clear out the page memory
   // PagePointer and PageMemory are sequential with each other. Clear both at once.
   FEXCore::Allocator::VirtualDontNeed(reinterpret_cast<void*>(PagePointer),
                                       ctx->Config.VirtualMemSize / FEXCore::Utils::FEX_PAGE_SIZE * 8 + CODE_SIZE, false);
   AllocateOffset = 0;
+#endif
 }
 
 void LookupCache::ClearThreadLocalCaches(const LookupCacheWriteLockToken&) {
+#if defined(ARCHITECTURE_wasm64)
+  // Wasm handles live in Shared->BlockList, cleared by the caller's shared
+  // GuestToHostMap::ClearCache. No native pointer pages exist here.
+  CachedCodePages.clear();
+#else
   // TODO: Preserve code cache entries?
   // Clear L1 and L2 by clearing the full cache.
   FEXCore::Allocator::VirtualDontNeed(reinterpret_cast<void*>(PagePointer), TotalCacheSize, false);
 
   // TODO: Rename this member to avoid confusion with code caching
   CachedCodePages.clear();
+#endif
 }
 
 void LookupCache::ClearCache(const LookupCacheWriteLockToken& lk) {
@@ -106,6 +128,9 @@ void GuestToHostMap::ClearCache(const LookupCacheWriteLockToken&) {
   BlockLinks = BlockLinks_pma->new_object<BlockLinksMapType>();
   // All code is gone, clear the block list
   BlockList.clear();
+#if defined(ARCHITECTURE_wasm64)
+  CodePages.clear();
+#endif
 }
 
 } // namespace FEXCore

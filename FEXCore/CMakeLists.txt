@@ -13,6 +13,10 @@ if (CMAKE_SYSTEM_PROCESSOR MATCHES "^aarch64|^arm64|^armv8\.*")
   set(ARCHITECTURE_arm64 1)
 endif()
 
+if (CMAKE_SYSTEM_PROCESSOR MATCHES "^wasm64$")
+  set(ARCHITECTURE_wasm64 1)
+endif()
+
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 cmake_policy(SET CMP0083 NEW) # Follow new PIE policy
 include(CheckPIESupported)

@@ -17,6 +17,7 @@
 
 #include <atomic>
 #include <cassert>
+#include <cerrno>
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
@@ -28,6 +29,11 @@
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <vector>
+
+#if defined(ARCHITECTURE_wasm64)
+#include <spawn.h>
+#include <unistd.h>
+#endif
 
 #include <xxhash.h>
 
@@ -307,7 +313,7 @@ static void SendFDSuccessPacket(fasio::tcp_socket& Socket, int FD) {
 }
 
 // Discovers any pending code maps, parses their contents into a runtime data structure, and deletes them
-static std::map<FEXCore::ExecutableFileInfo, fextl::set<uintptr_t>>
+static std::map<FEXCore::ExecutableFileInfo, fextl::set<uint64_t>>
 ImportPendingCodeMaps(const FEXCore::ExecutableFileInfo& MainFileId, bool HasMultiblock, std::optional<int>& ExecutableBitness) {
   // Detect code maps by checking file name suffixes by counting up an index.
   // Code maps that are ready for reading must be non-empty and flock(FLOCK_EX) must succeed:
@@ -339,7 +345,7 @@ ImportPendingCodeMaps(const FEXCore::ExecutableFileInfo& MainFileId, bool HasMul
   }
 
   // Update merged code map
-  std::map<FEXCore::ExecutableFileInfo, fextl::set<uintptr_t>> ImportedCodeMaps;
+  std::map<FEXCore::ExecutableFileInfo, fextl::set<uint64_t>> ImportedCodeMaps;
   if (!CodeMaps.empty()) {
     fmt::print("Found {} new code maps, updating reference code map\n", CodeMaps.size());
 
@@ -370,7 +376,7 @@ ImportPendingCodeMaps(const FEXCore::ExecutableFileInfo& MainFileId, bool HasMul
 /**
  * Writes aggregated code map data into a single code map file that is ready to be used for cache generation
  */
-static void WriteNewCodeMap(const FEXCore::ExecutableFileInfo& File, const std::string& OutputName, const fextl::set<uintptr_t>& Blocks,
+static void WriteNewCodeMap(const FEXCore::ExecutableFileInfo& File, const std::string& OutputName, const fextl::set<uint64_t>& Blocks,
                             std::optional<int> ExecutableBitness, const auto& Dependencies) {
   fmt::print("Writing {} blocks to {}\n", Blocks.size(), OutputName);
 
@@ -468,17 +474,34 @@ static std::map<FEXCore::ExecutableFileInfo, NeedsCacheRefresh> AggregateCodeMap
 }
 
 static int32_t EmbedSubprocess(const char* path, char* const* args) {
-  pid_t pid = fork();
+  pid_t pid {};
+#if defined(ARCHITECTURE_wasm64)
+  const int SpawnError = posix_spawnp(&pid, path, nullptr, nullptr, args, environ);
+  if (SpawnError != 0) {
+    errno = SpawnError;
+    return -1;
+  }
+#else
+  pid = fork();
+  if (pid == -1) {
+    return -1;
+  }
   if (pid == 0) {
     execvp(path, args);
     _exit(-1);
-  } else {
-    int32_t Status {};
-    while (waitpid(pid, &Status, 0) == -1 && errno == EINTR)
-      ;
-    if (WIFEXITED(Status)) {
-      return (int8_t)WEXITSTATUS(Status);
-    }
+  }
+#endif
+
+  int Status {};
+  pid_t WaitResult;
+  do {
+    WaitResult = waitpid(pid, &Status, 0);
+  } while (WaitResult == -1 && errno == EINTR);
+  if (WaitResult != pid) {
+    return -1;
+  }
+  if (WIFEXITED(Status)) {
+    return static_cast<int8_t>(WEXITSTATUS(Status));
   }
 
   return -1;

@@ -14,6 +14,17 @@ $end_info$
 
 #include "LinuxSyscalls/x64/Syscalls.h"
 
+#if defined(ARCHITECTURE_wasm64)
+#include <FEXWasm/GuestAltStack.h>
+#include <FEXWasm/GuestExec.h>
+#include <FEXWasm/GuestFutex.h>
+#include <FEXWasm/GuestRobustList.h>
+#include <FEXWasm/GuestThreadArea.h>
+#include <FEXWasm/GuestWait.h>
+#include <FEXWasm/GuestWaitID.h>
+#include <atomic>
+#endif
+
 #include <FEXCore/Core/CoreState.h>
 #include <FEXCore/Debug/InternalThreadState.h>
 #include <FEXCore/fextl/vector.h>
@@ -44,10 +55,15 @@ namespace FEX::HLE::x32 {
 // 6/12 = glibc
 // 7/13 = wine fs
 // 8/14 = etc
+#if !defined(ARCHITECTURE_wasm64)
 constexpr uint32_t TLS_NextEntry = 12;
 constexpr uint32_t TLS_MaxEntry = TLS_NextEntry + 3;
+#endif
 
 uint64_t SetThreadArea(FEXCore::Core::CpuStateFrame* Frame, void* tls) {
+#if defined(ARCHITECTURE_wasm64)
+  return FEXWasmGuestSetThreadArea32(Frame, reinterpret_cast<std::uintptr_t>(tls));
+#else
   struct x32::user_desc* u_info = reinterpret_cast<struct x32::user_desc*>(tls);
   FaultSafeUserMemAccess::VerifyIsReadable(u_info, sizeof(*u_info));
 
@@ -95,6 +111,7 @@ uint64_t SetThreadArea(FEXCore::Core::CpuStateFrame* Frame, void* tls) {
     Frame->State.ss_cached = Frame->State.CalculateGDTBase(*GDT);
   }
   return 0;
+#endif
 }
 
 void AdjustRipForNewThread(FEXCore::Core::CpuStateFrame* Frame) {
@@ -138,9 +155,13 @@ void RegisterThread(FEX::HLE::SyscallHandler* Handler) {
     }));
 
   REGISTER_SYSCALL_IMPL_X32(waitpid, [](FEXCore::Core::CpuStateFrame* Frame, pid_t pid, int32_t* status, int32_t options) -> uint64_t {
+#if defined(ARCHITECTURE_wasm64)
+    return FEXWasmGuestWait4_32(Frame, pid, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(status)), options, 0);
+#else
     FaultSafeUserMemAccess::VerifyIsWritableOrNull(status, sizeof(*status));
     uint64_t Result = ::waitpid(pid, status, options);
     SYSCALL_ERRNO();
+#endif
   });
 
   REGISTER_SYSCALL_IMPL_X32(nice, [](FEXCore::Core::CpuStateFrame* Frame, int inc) -> uint64_t {
@@ -152,6 +173,9 @@ void RegisterThread(FEX::HLE::SyscallHandler* Handler) {
     set_thread_area, [](FEXCore::Core::CpuStateFrame* Frame, struct user_desc* u_info) -> uint64_t { return SetThreadArea(Frame, u_info); });
 
   REGISTER_SYSCALL_IMPL_X32(get_thread_area, [](FEXCore::Core::CpuStateFrame* Frame, struct user_desc* u_info) -> uint64_t {
+#if defined(ARCHITECTURE_wasm64)
+    return FEXWasmGuestGetThreadArea32(Frame, reinterpret_cast<std::uintptr_t>(u_info));
+#else
     // Index to fetch comes from the user_desc
     uint32_t Entry = u_info->entry_number;
     if (Entry < TLS_NextEntry || Entry >= TLS_MaxEntry) {
@@ -178,9 +202,13 @@ void RegisterThread(FEX::HLE::SyscallHandler* Handler) {
       u_info->seg_not_present = 1;
     }
     return 0;
+#endif
   });
 
   REGISTER_SYSCALL_IMPL_X32(set_robust_list, [](FEXCore::Core::CpuStateFrame* Frame, struct robust_list_head* head, size_t len) -> uint64_t {
+#if defined(ARCHITECTURE_wasm64)
+    return FEXWasmGuestSetRobustList32(Frame, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(head)), static_cast<uint32_t>(len));
+#else
     if (len != 12) {
       // Return invalid if the passed in length doesn't match what's expected.
       return -EINVAL;
@@ -189,25 +217,45 @@ void RegisterThread(FEX::HLE::SyscallHandler* Handler) {
     auto ThreadObject = FEX::HLE::ThreadManager::GetStateObjectFromCPUState(Frame);
     // Retain the robust list head but don't give it to the kernel
     // The kernel would break if it tried parsing a 32bit robust list from a 64bit process
+#if defined(ARCHITECTURE_wasm64)
+    std::atomic_ref<uint64_t>(ThreadObject->ThreadInfo.robust_list_head).store(reinterpret_cast<uint64_t>(head), std::memory_order_release);
+#else
     ThreadObject->ThreadInfo.robust_list_head = reinterpret_cast<uint64_t>(head);
+#endif
     return 0;
+#endif
   });
 
   REGISTER_SYSCALL_IMPL_X32(
     get_robust_list, [](FEXCore::Core::CpuStateFrame* Frame, int pid, struct robust_list_head** head, uint32_t* len_ptr) -> uint64_t {
+#if defined(ARCHITECTURE_wasm64)
+      return FEXWasmGuestGetRobustList32(Frame, pid, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(head)),
+                                         static_cast<uint32_t>(reinterpret_cast<uintptr_t>(len_ptr)));
+#else
       FaultSafeUserMemAccess::VerifyIsWritable(head, sizeof(uint32_t));
       FaultSafeUserMemAccess::VerifyIsWritable(len_ptr, sizeof(*len_ptr));
 
       auto ThreadObject = FEX::HLE::ThreadManager::GetStateObjectFromCPUState(Frame);
       // Give the robust list back to the application
+#if defined(ARCHITECTURE_wasm64)
+      const uint64_t RobustListHead = std::atomic_ref<uint64_t>(ThreadObject->ThreadInfo.robust_list_head).load(std::memory_order_acquire);
+#else
+      const uint64_t RobustListHead = ThreadObject->ThreadInfo.robust_list_head;
+#endif
       // Steam specifically checks to make sure the robust list is set
-      *(uint32_t*)head = (uint32_t)ThreadObject->ThreadInfo.robust_list_head;
+      *(uint32_t*)head = (uint32_t)RobustListHead;
       *len_ptr = 12;
       return 0;
+#endif
     });
 
   REGISTER_SYSCALL_IMPL_X32(
     futex, [](FEXCore::Core::CpuStateFrame* Frame, int* uaddr, int futex_op, int val, const timespec32* timeout, int* uaddr2, uint32_t val3) -> uint64_t {
+#if defined(ARCHITECTURE_wasm64)
+      return FEXWasmGuestFutex32(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(uaddr)), static_cast<uint32_t>(futex_op),
+                                 static_cast<uint32_t>(val), static_cast<uint64_t>(reinterpret_cast<uintptr_t>(timeout)),
+                                 static_cast<uint64_t>(reinterpret_cast<uintptr_t>(uaddr2)), val3);
+#else
       const void* timeout_ptr = (const void*)timeout;
       struct timespec tp64 {};
       int cmd = futex_op & FUTEX_CMD_MASK;
@@ -221,10 +269,14 @@ void RegisterThread(FEX::HLE::SyscallHandler* Handler) {
 
       uint64_t Result = syscall(SYSCALL_DEF(futex), uaddr, futex_op, val, timeout_ptr, uaddr2, val3);
       SYSCALL_ERRNO();
+#endif
     });
 
   REGISTER_SYSCALL_IMPL_X32(
     sigaltstack, [](FEXCore::Core::CpuStateFrame* Frame, const compat_ptr<stack_t32> ss, compat_ptr<stack_t32> old_ss) -> uint64_t {
+#if defined(ARCHITECTURE_wasm64)
+      return FEXWasmGuestSigaltstack(Frame, static_cast<uintptr_t>(ss), static_cast<uintptr_t>(old_ss), 32);
+#else
       stack_t ss64 {};
       stack_t old64 {};
 
@@ -250,11 +302,16 @@ void RegisterThread(FEX::HLE::SyscallHandler* Handler) {
         *old_ss = old64;
       }
       return Result;
+#endif
     });
 
   // launch a new process under fex
   // currently does not propagate argv[0] correctly
   REGISTER_SYSCALL_IMPL_X32(execve, [](FEXCore::Core::CpuStateFrame* Frame, const char* pathname, uint32_t* argv, uint32_t* envp) -> uint64_t {
+#if defined(ARCHITECTURE_wasm64)
+    return FEXWasmGuestExecve32(Frame, reinterpret_cast<uintptr_t>(pathname), reinterpret_cast<uintptr_t>(argv),
+                                reinterpret_cast<uintptr_t>(envp), AT_FDCWD, 0);
+#else
     fextl::vector<const char*> Args;
     fextl::vector<const char*> Envp;
 
@@ -279,10 +336,15 @@ void RegisterThread(FEX::HLE::SyscallHandler* Handler) {
     FEX::HLE::ExecveAtArgs AtArgs = FEX::HLE::ExecveAtArgs::Empty();
 
     return FEX::HLE::ExecveHandler(Frame, pathname, ArgsPtr, EnvpPtr, AtArgs);
+#endif
   });
 
   REGISTER_SYSCALL_IMPL_X32(
     execveat, ([](FEXCore::Core::CpuStateFrame* Frame, int dirfd, const char* pathname, uint32_t* argv, uint32_t* envp, int flags) -> uint64_t {
+#if defined(ARCHITECTURE_wasm64)
+      return FEXWasmGuestExecve32(Frame, reinterpret_cast<uintptr_t>(pathname), reinterpret_cast<uintptr_t>(argv),
+                                  reinterpret_cast<uintptr_t>(envp), dirfd, flags);
+#else
       fextl::vector<const char*> Args;
       fextl::vector<const char*> Envp;
 
@@ -309,9 +371,14 @@ void RegisterThread(FEX::HLE::SyscallHandler* Handler) {
       auto* const* ArgsPtr = argv ? const_cast<char* const*>(Args.data()) : nullptr;
       auto* const* EnvpPtr = envp ? const_cast<char* const*>(Envp.data()) : nullptr;
       return FEX::HLE::ExecveHandler(Frame, pathname, ArgsPtr, EnvpPtr, AtArgs);
+#endif
     }));
 
   REGISTER_SYSCALL_IMPL_X32(wait4, [](FEXCore::Core::CpuStateFrame* Frame, pid_t pid, int* wstatus, int options, struct rusage_32* rusage) -> uint64_t {
+#if defined(ARCHITECTURE_wasm64)
+    return FEXWasmGuestWait4_32(Frame, pid, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(wstatus)), options,
+                                static_cast<uint64_t>(reinterpret_cast<uintptr_t>(rusage)));
+#else
     struct rusage usage64 {};
     struct rusage* usage64_p {};
 
@@ -326,11 +393,18 @@ void RegisterThread(FEX::HLE::SyscallHandler* Handler) {
       *rusage = usage64;
     }
     SYSCALL_ERRNO();
+#endif
   });
 
   REGISTER_SYSCALL_IMPL_X32(waitid,
                             [](FEXCore::Core::CpuStateFrame* Frame, int which, pid_t upid, compat_ptr<FEXCore::x86::siginfo_t> info,
                                int options, struct rusage_32* rusage) -> uint64_t {
+#if defined(ARCHITECTURE_wasm64)
+                              return FEXWasmGuestWaitID32(Frame, static_cast<int32_t>(which), static_cast<int32_t>(upid),
+                                                          static_cast<uint64_t>(static_cast<uintptr_t>(info)),
+                                                          static_cast<int32_t>(options),
+                                                          static_cast<uint64_t>(reinterpret_cast<uintptr_t>(rusage)));
+#else
                               struct rusage usage64 {};
                               struct rusage* usage64_p {};
 
@@ -362,6 +436,7 @@ void RegisterThread(FEX::HLE::SyscallHandler* Handler) {
                               }
 
                               SYSCALL_ERRNO();
+#endif
                             });
 }
 } // namespace FEX::HLE::x32

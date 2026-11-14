@@ -28,6 +28,11 @@ $end_info$
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <limits>
+
+#if defined(ARCHITECTURE_wasm64)
+#include <FEXWasm/InstructionFetch.h>
+#endif
 
 namespace FEXCore::IR {
 
@@ -62,15 +67,41 @@ void OpDispatchBuilder::SyscallOp(OpcodeArgs, bool IsSyscallInst) {
 }
 
 void OpDispatchBuilder::ThunkOp(OpcodeArgs) {
+  FEXCore::IR::SHA256Sum ThunkHash {};
+#if defined(ARCHITECTURE_wasm64)
+  uint64_t HashAddress {};
+  // If adding the hash offset wraps, report the instruction start as the
+  // closest representable fetch-fault address.
+  uint64_t FaultAddress = Op->PC;
+  bool HashReadable = false;
+  if (Op->PC <= std::numeric_limits<uint64_t>::max() - 2) {
+    HashAddress = Op->PC + 2;
+    FaultAddress = HashAddress;
+    HashReadable = FEXCore::CPU::FEXWasmReadGuestInstructionBytes(Thread, HashAddress, &ThunkHash, sizeof(ThunkHash), &FaultAddress);
+  }
+
+  if (!HashReadable) {
+    auto FaultingOp = *Op;
+    FaultingOp.InstructionFetchFaultAddress = FaultAddress;
+    FaultingOp.HasInstructionFetchFaultAddress = true;
+    NoExecOp(&FaultingOp);
+    return;
+  }
+#else
+  const uint8_t* sha256 = reinterpret_cast<const uint8_t*>(Op->PC + 2);
+  ThunkHash = *reinterpret_cast<const FEXCore::IR::SHA256Sum*>(sha256);
+#endif
+
   const auto GPRSize = GetGPROpSize();
-  uint8_t* sha256 = (uint8_t*)(Op->PC + 2);
+  const auto ThunkRIP = GetRelocatedPC(Op, -Op->InstSize);
+  _StoreContextGPR(GPRSize, ThunkRIP, offsetof(FEXCore::Core::CPUState, rip));
 
   if (Is64BitMode) {
     // x86-64 ABI puts the function argument in RDI
-    Thunk(LoadGPRRegister(X86State::REG_RDI), *reinterpret_cast<SHA256Sum*>(sha256));
+    Thunk(LoadGPRRegister(X86State::REG_RDI), ThunkHash);
   } else {
     // x86 fastcall ABI puts the function argument in ECX
-    Thunk(LoadGPRRegister(X86State::REG_RCX), *reinterpret_cast<SHA256Sum*>(sha256));
+    Thunk(LoadGPRRegister(X86State::REG_RCX), ThunkHash);
   }
 
   auto NewRIP = Pop(GPRSize);
@@ -138,6 +169,50 @@ void OpDispatchBuilder::IRETOp(OpcodeArgs) {
 
   const auto GPRSize = GetGPROpSize();
 
+#if defined(ARCHITECTURE_wasm64)
+  // Read the complete return frame without updating the architectural stack
+  // pointer. Segment descriptor imports below can raise a synchronous guest
+  // fault, so none of the IRET destinations may be committed before they pass.
+  const auto OldSP = LoadGPRRegister(X86State::REG_RSP);
+  const auto StackElementBytes = Is64BitMode ? 8U : 4U;
+  auto StackAddress = [&](uint32_t Index) {
+    const auto Offset = Index * StackElementBytes;
+    return Offset == 0 ? OldSP : Add(GPRSize, OldSP, _Constant(Offset));
+  };
+  auto LoadStackValue = [&](uint32_t Index) {
+    return _LoadMemGPRAutoTSO(GPRSize, StackAddress(Index), OpSize::i8Bit);
+  };
+
+  auto NewRIP = LoadStackValue(0);
+  auto NewSegmentCS = LoadStackValue(1);
+  auto NewFlags = LoadStackValue(2);
+  Ref NewSegmentSS {};
+  Ref NewStackPointer = StackAddress(3);
+  if (Is64BitMode) {
+    NewStackPointer = LoadStackValue(3);
+    NewSegmentSS = LoadStackValue(4);
+  }
+
+  // Both descriptor checks complete before selectors, caches, flags or RSP
+  // are changed. The imports' normal fault checks leave the old context intact.
+  auto NewDescriptorCS = _WasmLoadSegmentDescriptor(NewSegmentCS, FEXCore::X86Tables::DecodeFlags::FLAG_CS_PREFIX);
+  Ref NewDescriptorSS {};
+  if (Is64BitMode) {
+    NewDescriptorSS = _WasmLoadSegmentDescriptor(NewSegmentSS, FEXCore::X86Tables::DecodeFlags::FLAG_SS_PREFIX);
+  }
+
+  _StoreContextGPR(OpSize::i16Bit, NewSegmentCS, offsetof(FEXCore::Core::CPUState, cs_idx));
+  UpdatePrefixFromDescriptor(NewDescriptorCS, FEXCore::X86Tables::DecodeFlags::FLAG_CS_PREFIX);
+  if (Is64BitMode) {
+    _StoreContextGPR(OpSize::i16Bit, NewSegmentSS, offsetof(FEXCore::Core::CPUState, ss_idx));
+    UpdatePrefixFromDescriptor(NewDescriptorSS, FEXCore::X86Tables::DecodeFlags::FLAG_SS_PREFIX);
+  }
+  SetPackedRFLAG(false, NewFlags);
+  StoreGPRRegister(X86State::REG_RSP, NewStackPointer);
+  ExitFunction(NewRIP);
+  BlockSetRIP = true;
+  return;
+#else
   Ref SP = _RMWHandle(LoadGPRRegister(X86State::REG_RSP));
 
   // RIP (64/32/16 bits)
@@ -166,6 +241,7 @@ void OpDispatchBuilder::IRETOp(OpcodeArgs) {
 
   ExitFunction(NewRIP);
   BlockSetRIP = true;
+#endif
 }
 
 void OpDispatchBuilder::CallbackReturnOp(OpcodeArgs) {
@@ -426,6 +502,58 @@ void OpDispatchBuilder::POPSegmentOp(OpcodeArgs, uint32_t SegmentReg) {
   const auto SrcSize = OpSizeFromSrc(Op);
   const auto DstSize = OpSizeFromDst(Op);
 
+#if defined(ARCHITECTURE_wasm64)
+  const auto GPRSize = GetGPROpSize();
+  // Keep RSP immutable while loading the selector. A segment-descriptor fault
+  // must not materialize an already-advanced RSP into the guest context.
+  const Ref OldSP = LoadGPRRegister(X86State::REG_RSP);
+  const Ref NewSegment = _LoadMemGPRAutoTSO(SrcSize, OldSP, OpSize::i8Bit);
+
+  std::size_t SegmentIndexOffset = 0;
+  bool HasSegmentIndexOffset = true;
+  bool IsStackSegment = false;
+
+  switch (SegmentReg) {
+  case FEXCore::X86Tables::DecodeFlags::FLAG_ES_PREFIX:
+    SegmentIndexOffset = offsetof(FEXCore::Core::CPUState, es_idx);
+    break;
+  case FEXCore::X86Tables::DecodeFlags::FLAG_CS_PREFIX:
+    SegmentIndexOffset = offsetof(FEXCore::Core::CPUState, cs_idx);
+    break;
+  case FEXCore::X86Tables::DecodeFlags::FLAG_SS_PREFIX:
+    SegmentIndexOffset = offsetof(FEXCore::Core::CPUState, ss_idx);
+    IsStackSegment = true;
+    break;
+  case FEXCore::X86Tables::DecodeFlags::FLAG_DS_PREFIX:
+    SegmentIndexOffset = offsetof(FEXCore::Core::CPUState, ds_idx);
+    break;
+  case FEXCore::X86Tables::DecodeFlags::FLAG_FS_PREFIX:
+    SegmentIndexOffset = offsetof(FEXCore::Core::CPUState, fs_idx);
+    break;
+  case FEXCore::X86Tables::DecodeFlags::FLAG_GS_PREFIX:
+    SegmentIndexOffset = offsetof(FEXCore::Core::CPUState, gs_idx);
+    break;
+  default:
+    HasSegmentIndexOffset = false;
+    break; // Do nothing
+  }
+
+  // This validates the selector before changing its index, cached descriptor,
+  // stack pointer, or SS single-step state.
+  const Ref NewDescriptor = _WasmLoadSegmentDescriptor(NewSegment, SegmentReg);
+  // Post-RA can assign this Add back to the physical RSP local. Create it only
+  // after descriptor validation so the fault path materializes the old RSP.
+  const Ref NewSP = Add(GPRSize, OldSP, IR::OpSizeToSize(SrcSize));
+  UpdatePrefixFromDescriptor(NewDescriptor, SegmentReg);
+  if (IsStackSegment) {
+    // Unset the 'active' bit in packed TF only after a successful segment update.
+    SetRFLAG<FEXCore::X86State::RFLAG_TF_RAW_LOC>(_And(OpSize::i32Bit, GetRFLAG(FEXCore::X86State::RFLAG_TF_RAW_LOC), Constant(1)));
+  }
+  if (HasSegmentIndexOffset) {
+    _StoreContextGPR(DstSize, NewSegment, SegmentIndexOffset);
+  }
+  StoreGPRRegister(X86State::REG_RSP, NewSP);
+#else
   auto NewSegment = Pop(SrcSize);
 
   switch (SegmentReg) {
@@ -453,6 +581,7 @@ void OpDispatchBuilder::POPSegmentOp(OpcodeArgs, uint32_t SegmentReg) {
   }
 
   UpdatePrefixFromSegment(NewSegment, SegmentReg);
+#endif
 }
 
 void OpDispatchBuilder::LEAVEOp(OpcodeArgs) {
@@ -903,8 +1032,13 @@ void OpDispatchBuilder::JUMPFARIndirectOp(OpcodeArgs) {
   auto NewSegmentCS = _LoadMemGPRAutoTSO(OpSize::i16Bit, SrcCS, OpSize::i8Bit);
 
   // Set up the new CSSegment.
+#if defined(ARCHITECTURE_wasm64)
+  UpdatePrefixFromSegment(NewSegmentCS, FEXCore::X86Tables::DecodeFlags::FLAG_CS_PREFIX);
+  _StoreContextGPR(OpSize::i16Bit, NewSegmentCS, offsetof(FEXCore::Core::CPUState, cs_idx));
+#else
   _StoreContextGPR(OpSize::i16Bit, NewSegmentCS, offsetof(FEXCore::Core::CPUState, cs_idx));
   UpdatePrefixFromSegment(NewSegmentCS, FEXCore::X86Tables::DecodeFlags::FLAG_CS_PREFIX);
+#endif
 
   // Store the new RIP
   ExitFunction(RIPOffset);
@@ -926,6 +1060,21 @@ void OpDispatchBuilder::CALLFARIndirectOp(OpcodeArgs) {
 
   auto NewRIP = GetRelocatedPC(Op);
 
+#if defined(ARCHITECTURE_wasm64)
+  // Validate the new selector before writing either return-address stack
+  // slot. Keep the updated SP in SSA until both stores complete so a fault
+  // cannot expose a partially advanced architectural RSP.
+  auto NewDescriptorCS = _WasmLoadSegmentDescriptor(NewSegmentCS, FEXCore::X86Tables::DecodeFlags::FLAG_CS_PREFIX);
+  Ref OldSP = LoadGPRRegister(X86State::REG_RSP);
+  auto SPAfterCS = _Push(GetGPROpSize(), SrcSize, CurrentCS, OldSP);
+  auto SPAfterRIP = _Push(GetGPROpSize(), SrcSize, NewRIP, SPAfterCS);
+
+  _StoreContextGPR(OpSize::i16Bit, NewSegmentCS, offsetof(FEXCore::Core::CPUState, cs_idx));
+  UpdatePrefixFromDescriptor(NewDescriptorCS, FEXCore::X86Tables::DecodeFlags::FLAG_CS_PREFIX);
+  StoreGPRRegister(X86State::REG_RSP, SPAfterRIP);
+  FlushRegisterCache();
+  ExitFunction(RIPOffset);
+#else
   // Push the current CS
   Push(SrcSize, CurrentCS);
 
@@ -938,12 +1087,36 @@ void OpDispatchBuilder::CALLFARIndirectOp(OpcodeArgs) {
 
   // Store the new RIP
   ExitFunction(RIPOffset);
+#endif
 }
 
 void OpDispatchBuilder::RETFARIndirectOp(OpcodeArgs) {
   const auto GPRSize = GetGPROpSize();
   const auto SrcSize = Op->Flags & FEXCore::X86Tables::DecodeFlags::FLAG_REX_WIDENING ? OpSize::i64Bit : OpSize::i32Bit;
 
+#if defined(ARCHITECTURE_wasm64)
+  // Keep RSP immutable while reading the return frame. Pop uses an RMW SP
+  // local that a descriptor helper would materialize into CpuState before
+  // the selector has been validated.
+  const Ref OldSP = LoadGPRRegister(X86State::REG_RSP);
+  const auto SrcBytes = SrcSize == OpSize::i64Bit ? 8U : 4U;
+  auto NewRIP = _LoadMemGPRAutoTSO(SrcSize, OldSP, OpSize::i8Bit);
+  const Ref CSAddress = Add(GPRSize, OldSP, SrcBytes);
+  auto NewSegmentCS = _LoadMemGPRAutoTSO(SrcSize, CSAddress, OpSize::i8Bit);
+  auto NewDescriptorCS = _WasmLoadSegmentDescriptor(NewSegmentCS, FEXCore::X86Tables::DecodeFlags::FLAG_CS_PREFIX);
+
+  // Do not create the stack adjustment until after descriptor validation.
+  // Post-RA may assign the Add result back to the physical RSP local; doing
+  // so before the helper would expose an advanced RSP if it raises #GP.
+  Ref NewStackPointer = Add(GPRSize, OldSP, 2 * SrcBytes);
+  if (Op->Src[0].IsLiteral()) {
+    NewStackPointer = Add(GPRSize, NewStackPointer, Op->Src[0].Literal());
+  }
+
+  _StoreContextGPR(OpSize::i16Bit, NewSegmentCS, offsetof(FEXCore::Core::CPUState, cs_idx));
+  UpdatePrefixFromDescriptor(NewDescriptorCS, FEXCore::X86Tables::DecodeFlags::FLAG_CS_PREFIX);
+  StoreGPRRegister(X86State::REG_RSP, NewStackPointer);
+#else
   Ref SP = _RMWHandle(LoadGPRRegister(X86State::REG_RSP));
   Ref NewRIP = Pop(SrcSize, SP);
   Ref NewSegmentCS = Pop(SrcSize, SP);
@@ -955,9 +1128,9 @@ void OpDispatchBuilder::RETFARIndirectOp(OpcodeArgs) {
 
   // Store the new stack pointer
   StoreGPRRegister(X86State::REG_RSP, SP);
-
   _StoreContextGPR(OpSize::i16Bit, NewSegmentCS, offsetof(FEXCore::Core::CPUState, cs_idx));
   UpdatePrefixFromSegment(NewSegmentCS, FEXCore::X86Tables::DecodeFlags::FLAG_CS_PREFIX);
+#endif
 
   // Store the new RIP
   ExitFunction(NewRIP);
@@ -1246,13 +1419,23 @@ void OpDispatchBuilder::MOVSegOp(OpcodeArgs, bool ToSeg) {
     switch (Op->Dest.Data.GPR.GPR) {
     case FEXCore::X86State::REG_RAX: // ES
     case FEXCore::X86State::REG_R8:  // ES
+#if defined(ARCHITECTURE_wasm64)
+      UpdatePrefixFromSegment(Src, FEXCore::X86Tables::DecodeFlags::FLAG_ES_PREFIX);
+      _StoreContextGPR(OpSize::i16Bit, Src, offsetof(FEXCore::Core::CPUState, es_idx));
+#else
       _StoreContextGPR(OpSize::i16Bit, Src, offsetof(FEXCore::Core::CPUState, es_idx));
       UpdatePrefixFromSegment(Src, FEXCore::X86Tables::DecodeFlags::FLAG_ES_PREFIX);
+#endif
       break;
     case FEXCore::X86State::REG_RBX: // DS
     case FEXCore::X86State::REG_R11: // DS
+#if defined(ARCHITECTURE_wasm64)
+      UpdatePrefixFromSegment(Src, FEXCore::X86Tables::DecodeFlags::FLAG_DS_PREFIX);
+      _StoreContextGPR(OpSize::i16Bit, Src, offsetof(FEXCore::Core::CPUState, ds_idx));
+#else
       _StoreContextGPR(OpSize::i16Bit, Src, offsetof(FEXCore::Core::CPUState, ds_idx));
       UpdatePrefixFromSegment(Src, FEXCore::X86Tables::DecodeFlags::FLAG_DS_PREFIX);
+#endif
       break;
     case FEXCore::X86State::REG_RCX: // CS
     case FEXCore::X86State::REG_R9:  // CS
@@ -1266,11 +1449,20 @@ void OpDispatchBuilder::MOVSegOp(OpcodeArgs, bool ToSeg) {
       break;
     case FEXCore::X86State::REG_RDX: // SS
     case FEXCore::X86State::REG_R10: // SS
+#if defined(ARCHITECTURE_wasm64)
+      UpdatePrefixFromSegment(Src, FEXCore::X86Tables::DecodeFlags::FLAG_SS_PREFIX);
+      _StoreContextGPR(OpSize::i16Bit, Src, offsetof(FEXCore::Core::CPUState, ss_idx));
+#else
       _StoreContextGPR(OpSize::i16Bit, Src, offsetof(FEXCore::Core::CPUState, ss_idx));
       UpdatePrefixFromSegment(Src, FEXCore::X86Tables::DecodeFlags::FLAG_SS_PREFIX);
+#endif
       break;
     case FEXCore::X86State::REG_RBP: // GS
     case FEXCore::X86State::REG_R13: // GS
+#if defined(ARCHITECTURE_wasm64)
+      UpdatePrefixFromSegment(Src, FEXCore::X86Tables::DecodeFlags::FLAG_GS_PREFIX);
+      _StoreContextGPR(OpSize::i16Bit, Src, offsetof(FEXCore::Core::CPUState, gs_idx));
+#else
       if (!Is64BitMode) {
         _StoreContextGPR(OpSize::i16Bit, Src, offsetof(FEXCore::Core::CPUState, gs_idx));
         UpdatePrefixFromSegment(Src, FEXCore::X86Tables::DecodeFlags::FLAG_GS_PREFIX);
@@ -1278,9 +1470,14 @@ void OpDispatchBuilder::MOVSegOp(OpcodeArgs, bool ToSeg) {
         LogMan::Msg::EFmt("We don't support modifying GS selector in 64bit mode!");
         DecodeFailure = true;
       }
+#endif
       break;
     case FEXCore::X86State::REG_RSP: // FS
     case FEXCore::X86State::REG_R12: // FS
+#if defined(ARCHITECTURE_wasm64)
+      UpdatePrefixFromSegment(Src, FEXCore::X86Tables::DecodeFlags::FLAG_FS_PREFIX);
+      _StoreContextGPR(OpSize::i16Bit, Src, offsetof(FEXCore::Core::CPUState, fs_idx));
+#else
       if (!Is64BitMode) {
         _StoreContextGPR(OpSize::i16Bit, Src, offsetof(FEXCore::Core::CPUState, fs_idx));
         UpdatePrefixFromSegment(Src, FEXCore::X86Tables::DecodeFlags::FLAG_FS_PREFIX);
@@ -1288,6 +1485,7 @@ void OpDispatchBuilder::MOVSegOp(OpcodeArgs, bool ToSeg) {
         LogMan::Msg::EFmt("We don't support modifying FS selector in 64bit mode!");
         DecodeFailure = true;
       }
+#endif
       break;
     default: UnimplementedOp(Op); return;
     }
@@ -1314,7 +1512,11 @@ void OpDispatchBuilder::MOVSegOp(OpcodeArgs, bool ToSeg) {
     case FEXCore::X86State::REG_RBP: // GS
     case FEXCore::X86State::REG_R13: // GS
       if (Is64BitMode) {
+#if defined(ARCHITECTURE_wasm64)
+        Segment = _LoadContextGPR(OpSize::i16Bit, offsetof(FEXCore::Core::CPUState, gs_idx));
+#else
         Segment = Constant(0);
+#endif
       } else {
         Segment = _LoadContextGPR(OpSize::i16Bit, offsetof(FEXCore::Core::CPUState, gs_idx));
       }
@@ -1322,7 +1524,11 @@ void OpDispatchBuilder::MOVSegOp(OpcodeArgs, bool ToSeg) {
     case FEXCore::X86State::REG_RSP: // FS
     case FEXCore::X86State::REG_R12: // FS
       if (Is64BitMode) {
+#if defined(ARCHITECTURE_wasm64)
+        Segment = _LoadContextGPR(OpSize::i16Bit, offsetof(FEXCore::Core::CPUState, fs_idx));
+#else
         Segment = Constant(0);
+#endif
       } else {
         Segment = _LoadContextGPR(OpSize::i16Bit, offsetof(FEXCore::Core::CPUState, fs_idx));
       }
@@ -3991,6 +4197,7 @@ void OpDispatchBuilder::CreateJumpBlocks(const fextl::vector<FEXCore::Frontend::
   Ref PrevCodeBlock {};
   for (auto& Target : *Blocks) {
     auto CodeNode = CreateCodeNode(Target.IsEntryPoint, Target.Entry - Entry);
+    CodeNode.first->GuestBlockBoundary = true;
 
     JumpTargets.try_emplace(Target.Entry, JumpTargetInfo {CodeNode, false, Target.IsEntryPoint});
 
@@ -4208,12 +4415,40 @@ void OpDispatchBuilder::CheckLegacySegmentWrite(Ref NewNode, uint32_t SegmentReg
 void OpDispatchBuilder::UpdatePrefixFromSegment(Ref Segment, uint32_t SegmentReg) {
   // Use BFE to extract the selector index in bits [15,3] of the segment register.
   // In some cases the upper 16-bits of the 32-bit GPR contain garbage to ignore.
+#if defined(ARCHITECTURE_wasm64)
+  Ref NewSegment = _WasmLoadSegmentDescriptor(Segment, SegmentReg);
+#else
   auto GDT = _Bfe(OpSize::i32Bit, 1, 2, Segment);
   // Fun quirk, if we mask the selector then it is premultiplied by 8 which we need to do for accessing anyway.
   auto SegmentOffset = _And(OpSize::i32Bit, Segment, _Constant(0xfff8));
   Ref SegmentBase = _LoadContextGPRIndexed(GDT, OpSize::i64Bit, offsetof(FEXCore::Core::CPUState, segment_arrays[0]), 8);
   Ref NewSegment = _LoadMemGPR(OpSize::i64Bit, SegmentBase, SegmentOffset, OpSize::i8Bit, MemOffsetType::UXTW, 1);
+#endif
+
+  UpdatePrefixFromDescriptor(NewSegment, SegmentReg);
+}
+
+void OpDispatchBuilder::UpdatePrefixFromDescriptor(Ref NewSegment, uint32_t SegmentReg) {
   CheckLegacySegmentWrite(NewSegment, SegmentReg);
+
+  Ref LongModeFSSegmentBase {};
+#if defined(ARCHITECTURE_wasm64)
+  // In long mode, FS/GS cache fields are 64-bit. Descriptor loads replace the
+  // whole cached base, so explicitly rebuild all 32 base bits into a zeroed
+  // i64 instead of leaving an old arch_prctl upper half behind.
+  if (Is64BitMode && (SegmentReg == FEXCore::X86Tables::DecodeFlags::FLAG_FS_PREFIX ||
+                      SegmentReg == FEXCore::X86Tables::DecodeFlags::FLAG_GS_PREFIX)) {
+    const Ref RawDescriptor = NewSegment;
+    auto BaseLow = _And(OpSize::i64Bit, _Lshr(OpSize::i64Bit, RawDescriptor, _InlineConstant(16)), _InlineConstant(0xffff));
+    auto BaseMiddle = _Lshl(OpSize::i64Bit,
+                            _And(OpSize::i64Bit, _Lshr(OpSize::i64Bit, RawDescriptor, _InlineConstant(32)), _InlineConstant(0xff)),
+                            _InlineConstant(16));
+    auto BaseHigh = _Lshl(OpSize::i64Bit,
+                          _And(OpSize::i64Bit, _Lshr(OpSize::i64Bit, RawDescriptor, _InlineConstant(56)), _InlineConstant(0xff)),
+                          _InlineConstant(24));
+    LongModeFSSegmentBase = _Or(OpSize::i64Bit, _Or(OpSize::i64Bit, BaseLow, BaseMiddle), BaseHigh);
+  }
+#endif
 
   // Extract the 32-bit base from the GDT segment.
   auto Upper32 = _Lshr(OpSize::i64Bit, NewSegment, _Constant(32));
@@ -4235,10 +4470,26 @@ void OpDispatchBuilder::UpdatePrefixFromSegment(Ref Segment, uint32_t SegmentReg
     _StoreContextGPR(OpSize::i32Bit, NewSegment, offsetof(FEXCore::Core::CPUState, ds_cached));
     break;
   case FEXCore::X86Tables::DecodeFlags::FLAG_FS_PREFIX:
+#if defined(ARCHITECTURE_wasm64)
+    if (Is64BitMode) {
+      _StoreContextGPR(OpSize::i64Bit, LongModeFSSegmentBase, offsetof(FEXCore::Core::CPUState, fs_cached));
+    } else {
+      _StoreContextGPR(OpSize::i32Bit, NewSegment, offsetof(FEXCore::Core::CPUState, fs_cached));
+    }
+#else
     _StoreContextGPR(OpSize::i32Bit, NewSegment, offsetof(FEXCore::Core::CPUState, fs_cached));
+#endif
     break;
   case FEXCore::X86Tables::DecodeFlags::FLAG_GS_PREFIX:
+#if defined(ARCHITECTURE_wasm64)
+    if (Is64BitMode) {
+      _StoreContextGPR(OpSize::i64Bit, LongModeFSSegmentBase, offsetof(FEXCore::Core::CPUState, gs_cached));
+    } else {
+      _StoreContextGPR(OpSize::i32Bit, NewSegment, offsetof(FEXCore::Core::CPUState, gs_cached));
+    }
+#else
     _StoreContextGPR(OpSize::i32Bit, NewSegment, offsetof(FEXCore::Core::CPUState, gs_cached));
+#endif
     break;
   default: break; // Do nothing
   }
@@ -4657,7 +4908,7 @@ OpDispatchBuilder::OpDispatchBuilder(FEXCore::Context::ContextImpl* ctx, FEXCore
     SaveAVXStateFunc = &OpDispatchBuilder::SaveAVXState;
     RestoreAVXStateFunc = &OpDispatchBuilder::RestoreAVXState;
     DefaultAVXStateFunc = &OpDispatchBuilder::DefaultAVXState;
-  } else if (CTX->HostFeatures.SupportsAVX) {
+  } else if (CTX->HostFeatures.SupportsAVX || CTX->HostFeatures.SupportsWasmSplitVEX) {
     SaveAVXStateFunc = &OpDispatchBuilder::AVX128_SaveAVXState;
     RestoreAVXStateFunc = &OpDispatchBuilder::AVX128_RestoreAVXState;
     DefaultAVXStateFunc = &OpDispatchBuilder::AVX128_DefaultAVXState;
@@ -4807,7 +5058,11 @@ void OpDispatchBuilder::LSLOp(OpcodeArgs) {
 }
 
 void OpDispatchBuilder::INTOp(OpcodeArgs) {
+#if defined(ARCHITECTURE_wasm64)
+  IR::BreakDefinition Reason {};
+#else
   IR::BreakDefinition Reason;
+#endif
   bool SetRIPToNext = false;
 
   switch (Op->OP) {
@@ -5194,6 +5449,10 @@ void OpDispatchBuilder::NoExecOp(OpcodeArgs) {
                 .Signal = Core::FAULT_SIGSEGV,
                 .TrapNumber = X86State::X86_TRAPNO_PF,
                 .si_code = 2, // SEGV_ACCERR
+#if defined(ARCHITECTURE_wasm64)
+                .FaultAddress = Op->InstructionFetchFaultAddress,
+                .HasFaultAddress = Op->HasInstructionFetchFaultAddress,
+#endif
               });
 }
 

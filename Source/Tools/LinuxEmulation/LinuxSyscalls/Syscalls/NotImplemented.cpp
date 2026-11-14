@@ -9,6 +9,9 @@ $end_info$
 #include "LinuxSyscalls/Syscalls.h"
 #include "LinuxSyscalls/x64/Syscalls.h"
 #include "LinuxSyscalls/x32/Syscalls.h"
+#if ARCHITECTURE_wasm64
+#include "FEXWasm/GuestBpf.h"
+#endif
 
 #include <stdint.h>
 #include <sys/epoll.h>
@@ -47,7 +50,12 @@ void RegisterNotImplemented(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_NO_PERM(setdomainname);
   REGISTER_SYSCALL_NO_PERM(kexec_load);
   REGISTER_SYSCALL_NO_PERM(finit_module);
+#if ARCHITECTURE_wasm64
+  REGISTER_SYSCALL_IMPL_X64(bpf, FEXWasmGuestBpf64);
+  REGISTER_SYSCALL_IMPL_X32(bpf, FEXWasmGuestBpf32);
+#else
   REGISTER_SYSCALL_NO_PERM(bpf);
+#endif
   REGISTER_SYSCALL_NO_PERM(lookup_dcookie);
   REGISTER_SYSCALL_NO_PERM(init_module)
   REGISTER_SYSCALL_NO_PERM(delete_module);

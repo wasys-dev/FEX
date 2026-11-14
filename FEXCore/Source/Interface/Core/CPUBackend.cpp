@@ -9,10 +9,19 @@
 #include <FEXCore/Utils/AllocatorHooks.h>
 #include <FEXCore/Utils/PrctlUtils.h>
 
+#include <array>
 #include <cstdint>
+#include <span>
 
 namespace FEXCore {
 namespace CPU {
+  namespace {
+    template<typename Element, size_t Count>
+    std::span<const uint8_t> AsByteSpan(const std::array<Element, Count>& Table) {
+      return {reinterpret_cast<const uint8_t*>(Table.data()), Table.size() * sizeof(Element)};
+    }
+  } // namespace
+
   constexpr static uint64_t NamedVectorConstants[FEXCore::IR::NamedVectorConstant::NAMED_VECTOR_CONST_POOL_MAX][2] = {
     {0x0003'0002'0001'0000ULL, 0x0007'0006'0005'0004ULL}, // NAMED_VECTOR_INCREMENTAL_U16_INDEX
     {0x000B'000A'0009'0008ULL, 0x000F'000E'000D'000CULL}, // NAMED_VECTOR_INCREMENTAL_U16_INDEX_UPPER
@@ -266,6 +275,19 @@ namespace CPU {
     }
     return TotalLUT;
   }()};
+
+  std::span<const uint8_t> CPUBackend::GetIndexedVectorConstantData(IR::IndexNamedVectorConstant Constant) {
+    switch (Constant) {
+    case IR::IndexNamedVectorConstant::INDEXED_NAMED_VECTOR_PSHUFLW: return AsByteSpan(PSHUFLW_LUT);
+    case IR::IndexNamedVectorConstant::INDEXED_NAMED_VECTOR_PSHUFHW: return AsByteSpan(PSHUFHW_LUT);
+    case IR::IndexNamedVectorConstant::INDEXED_NAMED_VECTOR_PSHUFD: return AsByteSpan(PSHUFD_LUT);
+    case IR::IndexNamedVectorConstant::INDEXED_NAMED_VECTOR_SHUFPS: return AsByteSpan(SHUFPS_LUT);
+    case IR::IndexNamedVectorConstant::INDEXED_NAMED_VECTOR_DPPS_MASK: return AsByteSpan(DPPS_MASK);
+    case IR::IndexNamedVectorConstant::INDEXED_NAMED_VECTOR_DPPD_MASK: return AsByteSpan(DPPD_MASK);
+    case IR::IndexNamedVectorConstant::INDEXED_NAMED_VECTOR_PBLENDW: return AsByteSpan(PBLENDW_LUT);
+    default: return {};
+    }
+  }
 
   CPUBackend::CPUBackend(SharedCodeBufferManager& SharedCodeBuffers, FEXCore::Core::InternalThreadState* ThreadState)
     : ThreadState(ThreadState)

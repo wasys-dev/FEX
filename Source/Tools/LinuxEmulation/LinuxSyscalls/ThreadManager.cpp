@@ -5,6 +5,9 @@
 #include "LinuxSyscalls/Syscalls.h"
 #include "LinuxSyscalls/SignalDelegator.h"
 #include "LinuxSyscalls/Seccomp/SeccompEmulator.h"
+#if defined(ARCHITECTURE_wasm64)
+#include "FEXWasm/GuestThreadSegments.h"
+#endif
 
 #include <FEXHeaderUtils/Syscalls.h>
 #include <FEXCore/Utils/Allocator.h>
@@ -167,7 +170,38 @@ void ThreadManager::SetThreadName(const char* name) {
   pthread_setname_np(pthread_self(), name);
 }
 
+#if ARCHITECTURE_wasm64
+bool ThreadManager::GetWasmThreadMetadata(uint32_t TID, WasmThreadMetadata& Metadata) {
+  std::lock_guard lk(ThreadCreationMutex);
+  for (auto* Thread : Threads) {
+    if (Thread == nullptr || Thread->Thread == nullptr) {
+      continue;
+    }
+
+    const uint32_t CurrentTID = Thread->ThreadInfo.TID.load(std::memory_order_acquire);
+    if (CurrentTID != TID) {
+      continue;
+    }
+
+    // robust_list_head may be updated by another guest thread while this
+    // metadata query is in progress. Keep its existing storage/layout and
+    // make all Wasm readers/writers use atomic_ref for this slot.
+    const uint64_t RobustListHead = std::atomic_ref<uint64_t>(Thread->ThreadInfo.robust_list_head).load(std::memory_order_acquire);
+    Metadata = {
+      .TID = CurrentTID,
+      .PID = Thread->ThreadInfo.PID,
+      .ContextIdentity = Thread->Thread->CTX,
+      .RobustListHead = RobustListHead,
+    };
+    return true;
+  }
+  return false;
+}
+#endif
+
+#if !ARCHITECTURE_wasm64
 constexpr size_t CALLRET_STACK_ALLOC_SIZE = FEXCore::Core::InternalThreadState::CALLRET_STACK_SIZE + 2 * FEXCore::Utils::FEX_PAGE_SIZE;
+#endif
 
 FEX::HLE::ThreadStateObject*
 ThreadManager::CreateThread(const FEXCore::Core::CPUState* NewThreadState, uint64_t ParentTID, FEX::HLE::ThreadStateObject* InheritThread) {
@@ -181,6 +215,12 @@ ThreadManager::CreateThread(const FEXCore::Core::CPUState* NewThreadState, uint6
   ThreadStateObject->Thread = CTX->CreateThread(NewThreadState);
   auto Frame = ThreadStateObject->Thread->CurrentFrame;
 
+#if ARCHITECTURE_wasm64
+  // The Wasm backend uses the guest stack for x86 CALL/RET. The native call-ret shadow stack is
+  // only an optimization for native backends and is not available in the Wasm host environment.
+  ThreadStateObject->Thread->CallRetStackBase = nullptr;
+  Frame->State.callret_sp = 0;
+#else
   // Allocate the call-ret stack with guard pages on both sides
   auto AllocBase =
     reinterpret_cast<uint64_t>(FEXCore::Allocator::mmap(nullptr, CALLRET_STACK_ALLOC_SIZE, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
@@ -194,6 +234,7 @@ ThreadManager::CreateThread(const FEXCore::Core::CPUState* NewThreadState, uint6
   ThreadStateObject->Thread->CallRetStackBase = reinterpret_cast<void*>(AllocBase + FEXCore::Utils::FEX_PAGE_SIZE);
   ::mprotect(ThreadStateObject->Thread->CallRetStackBase, FEXCore::Core::InternalThreadState::CALLRET_STACK_SIZE, PROT_READ | PROT_WRITE);
   Frame->State.callret_sp = ThreadStateObject->GetCallRetStackInfo().DefaultLocation;
+#endif
 
   ThreadStateObject->Thread->FrontendPtr = ThreadStateObject;
   if (ProfileStats()) {
@@ -237,6 +278,10 @@ ThreadManager::CreateThread(const FEXCore::Core::CPUState* NewThreadState, uint6
       GDT->D = 1; // D = Default Operand Size = 32-bit
     }
   }
+
+#if defined(ARCHITECTURE_wasm64)
+  FEXWasmInitializeThreadSegments(Frame, ThreadStateObject, InheritThread != nullptr, Is64BitMode());
+#endif
 
   if (InheritThread) {
     FEX::HLE::_SyscallHandler->SeccompEmulator.InheritSeccompFilters(InheritThread, ThreadStateObject);
@@ -292,8 +337,12 @@ void ThreadManager::HandleThreadDeletion(FEX::HLE::ThreadStateObject* Thread, bo
     FEXCore::Allocator::UninstallTLSData(Thread->Thread);
   }
 
-  // Free the call-ret stack
-  FEXCore::Allocator::munmap(reinterpret_cast<void*>(Thread->GetCallRetStackInfo().AllocationBase), CALLRET_STACK_ALLOC_SIZE);
+#if !ARCHITECTURE_wasm64
+  // Free the call-ret stack when this backend allocated one.
+  if (Thread->Thread->CallRetStackBase) {
+    FEXCore::Allocator::munmap(reinterpret_cast<void*>(Thread->GetCallRetStackInfo().AllocationBase), CALLRET_STACK_ALLOC_SIZE);
+  }
+#endif
 
   // If the LDT segment exists then deallocate it.
   if (Thread->ldt_entry_count) {
@@ -337,7 +386,11 @@ void ThreadManager::Run() {
   // Spin up all the threads
   std::lock_guard lk(ThreadCreationMutex);
   for (auto& Thread : Threads) {
+#if defined(ARCHITECTURE_wasm64)
+    UnpauseThread(Thread);
+#else
     Thread->SignalReason.store(SignalEvent::Return);
+#endif
   }
 }
 
@@ -442,6 +495,12 @@ void ThreadManager::SleepThread(FEXCore::Context::Context* CTX, FEXCore::Core::C
 }
 
 void ThreadManager::UnpauseThread(FEX::HLE::ThreadStateObject* Thread) {
+#if defined(ARCHITECTURE_wasm64)
+  auto Expected = SignalEvent::Pause;
+  if (!Thread->SignalReason.compare_exchange_strong(Expected, SignalEvent::Nothing) && Expected != SignalEvent::Stop) {
+    return;
+  }
+#endif
   Thread->ThreadPaused.NotifyOne();
 }
 

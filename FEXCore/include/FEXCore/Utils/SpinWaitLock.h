@@ -3,11 +3,15 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <mutex>
 #include <type_traits>
 
 #include <FEXCore/fextl/functional.h>
 #include <FEXCore/Utils/EnumUtils.h>
+#ifdef ARCHITECTURE_wasm64
+#include <thread>
+#endif
 
 namespace FEXCore::Utils::SpinWaitLock {
 /**
@@ -27,7 +31,8 @@ namespace FEXCore::Utils::SpinWaitLock {
  * It should be noted that this implementation has a few dozen cycles of start-up time. Which means the overhead for invoking this
  * implementation is slightly higher than a true spin-loop. The hot loop body itself is only three instructions so it is quite efficient.
  *
- * On non-ARM platforms it is truly a spin-loop, which is okay for debugging only.
+ * WebAssembly periodically yields to the Linux scheduler while polling. Other
+ * non-ARM platforms use a pure spin-loop, which is okay for debugging only.
  */
 #ifdef ARCHITECTURE_arm64
 
@@ -218,13 +223,30 @@ static inline T OneShotWFEBitComparison(T* Futex, T Mask, T Comp) {
 
 #else
 
+#ifdef ARCHITECTURE_wasm64
+static inline void YieldAfterPolls(uint32_t& Polls) {
+  // Give another wasm thread a scheduling opportunity without making every
+  // atomic poll a syscall or treating wasm atomics as an ARM wait instruction.
+  if (++Polls == 64) {
+    Polls = 0;
+    std::this_thread::yield();
+  }
+}
+#endif
+
 template<typename Pred, typename T>
 static inline void WaitPred(T* Futex, T ComparisonValue) {
   auto AtomicFutex = std::atomic_ref<T>(*Futex);
   T Result = AtomicFutex.load();
+#ifdef ARCHITECTURE_wasm64
+  uint32_t Polls {};
+#endif
 
   while (!Pred {}(Result, ComparisonValue)) {
     Result = AtomicFutex.load();
+#ifdef ARCHITECTURE_wasm64
+    YieldAfterPolls(Polls);
+#endif
   }
 }
 
@@ -232,9 +254,15 @@ template<typename T, typename Pred>
 static inline void WaitBitMaskPred(T* Futex, T BitMask, T ComparisonValue, Pred Predicate) {
   auto AtomicFutex = std::atomic_ref<T>(*Futex);
   T Result = AtomicFutex.load();
+#ifdef ARCHITECTURE_wasm64
+  uint32_t Polls {};
+#endif
 
   while (!Predicate(Result & BitMask, ComparisonValue)) {
     Result = AtomicFutex.load();
+#ifdef ARCHITECTURE_wasm64
+    YieldAfterPolls(Polls);
+#endif
   }
 }
 
@@ -249,16 +277,27 @@ static inline bool Wait(T* Futex, TT ExpectedValue, const std::chrono::nanosecon
     return true;
   }
 
-  const auto Begin = std::chrono::high_resolution_clock::now();
+#ifdef ARCHITECTURE_wasm64
+  using WaitClock = std::chrono::steady_clock;
+#else
+  using WaitClock = std::chrono::high_resolution_clock;
+#endif
+  const auto Begin = WaitClock::now();
+#ifdef ARCHITECTURE_wasm64
+  uint32_t Polls {};
+#endif
 
   do {
     Result = AtomicFutex.load();
 
-    const auto CurrentCycleCounter = std::chrono::high_resolution_clock::now();
+    const auto CurrentCycleCounter = WaitClock::now();
     if ((CurrentCycleCounter - Begin) >= Timeout) {
       // Couldn't get value before timeout.
       return false;
     }
+#ifdef ARCHITECTURE_wasm64
+    YieldAfterPolls(Polls);
+#endif
   } while (Result != ExpectedValue);
 
   // We got our result.

@@ -9,6 +9,14 @@
 #include <FEXHeaderUtils/Syscalls.h>
 #include <sys/resource.h>
 
+#ifdef ARCHITECTURE_wasm64
+#include <FEXWasm/Stack.h>
+#include <cerrno>
+#include <signal.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
+
 namespace FEX::LinuxEmulation::Threads {
 void* StackTracker::AllocateStackObject() {
   std::lock_guard lk {DeadStackPoolMutex};
@@ -112,16 +120,39 @@ void StackTracker::DeallocateStackObjectImmediately(void* Ptr) {
   if (Ptr) {
     RemoveStackFromLivePool(Ptr);
     auto ReadyToBeReaped = AddStackToDeadPool(Ptr);
-    *ReadyToBeReaped = true;
+    std::atomic_ref<bool>(*ReadyToBeReaped).store(true);
   }
 }
 
 [[noreturn]]
 void StackTracker::DeallocateStackObjectAndExit(void* Ptr, int Status) {
+#ifdef ARCHITECTURE_wasm64
+  bool* ReadyToBeReaped {};
+  if (Ptr) {
+    RemoveStackFromLivePool(Ptr);
+    ReadyToBeReaped = AddStackToDeadPool(Ptr);
+  }
+
+  // Keep the stack unavailable until signal handlers are blocked. If the
+  // syscall fails, the assembly exit path deliberately leaves the item unready.
+  uint64_t SignalMask = ~uint64_t {0};
+  const long SignalMaskAddress = static_cast<long>(reinterpret_cast<uintptr_t>(&SignalMask));
+  if (::syscall(static_cast<long>(SYS_rt_sigprocmask), static_cast<long>(SIG_BLOCK), SignalMaskAddress, 0L, 8L, 0L, 0L) != 0) {
+    const int MaskErrno = errno;
+    LogMan::Msg::EFmt("Failed to block signals before retiring a Wasm thread stack; leaving it unavailable (errno {})", MaskErrno);
+    ReadyToBeReaped = nullptr;
+  }
+
+  // This assembly routine publishes Ready before making a raw syscall. It does
+  // not touch the linear C stack after publication because another thread may
+  // immediately reuse it.
+  FEXWasmPublishStackAndExit(ReadyToBeReaped, SYS_exit, Status);
+  FEX_UNREACHABLE;
+#else
   if (Ptr) {
     RemoveStackFromLivePool(Ptr);
     auto ReadyToBeReaped = AddStackToDeadPool(Ptr);
-    *ReadyToBeReaped = true;
+    std::atomic_ref<bool>(*ReadyToBeReaped).store(true);
   }
 
 #ifdef ARCHITECTURE_arm64
@@ -137,9 +168,15 @@ void StackTracker::DeallocateStackObjectAndExit(void* Ptr, int Status) {
                  : "memory", "rdi");
 #endif
   FEX_UNREACHABLE;
+#endif
 }
 
-#ifdef ARCHITECTURE_arm64
+#if defined(ARCHITECTURE_wasm64)
+static void StackPivotAndCall(void* Arg, FEXCore::Threads::ThreadFunc Func, uint64_t StackPivot) {
+  // The SDK helper restores the previous linear C stack after Func returns.
+  (void)FEXWasmStackPivotAndCall(Arg, Func, StackPivot);
+}
+#elif defined(ARCHITECTURE_arm64)
 __attribute__((naked)) static void StackPivotAndCall(void* Arg, FEXCore::Threads::ThreadFunc Func, uint64_t StackPivot) {
   // x0: Arg
   // x1: Function to call
@@ -328,7 +365,7 @@ namespace PThreads {
       setpriority(PRIO_PROCESS, FHU::Syscalls::gettid(), 19);
     }
 
-    if (FEXCore::UncheckedLongJump::SetJump(exit_resolver) == 0) {
+    if (FEX_UNCHECKED_SETJUMP(exit_resolver) == 0) {
       Thread->SetupLongJump(&exit_resolver);
       // Run the user function.
       // `Thread` object is dead after this function returns.

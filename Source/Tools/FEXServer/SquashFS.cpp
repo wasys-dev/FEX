@@ -9,12 +9,17 @@
 #include <FEXCore/fextl/string.h>
 #include <FEXHeaderUtils/Syscalls.h>
 
+#include <cerrno>
 #include <fcntl.h>
 #include <filesystem>
 #include <poll.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <thread>
+#if defined(ARCHITECTURE_wasm64)
+#include <spawn.h>
+#include <unistd.h>
+#endif
 
 namespace SquashFS {
 
@@ -24,10 +29,40 @@ static int FuseMountPID {};
 static fextl::string MountFolder {};
 
 static void ShutdownImagePID() {
+#if defined(ARCHITECTURE_wasm64)
+  if (FuseMountPID > 0) {
+#else
   if (FuseMountPID) {
+#endif
     FHU::Syscalls::tgkill(FuseMountPID, FuseMountPID, SIGINT);
   }
 }
+
+#if defined(ARCHITECTURE_wasm64)
+static bool WaitForSpawnedCommand(pid_t PID, const char* Command) {
+  int Status {};
+  pid_t WaitResult;
+  do {
+    WaitResult = waitpid(PID, &Status, 0);
+  } while (WaitResult == -1 && errno == EINTR);
+
+  if (WaitResult != PID) {
+    LogMan::Msg::EFmt("[FEXServer] Couldn't wait for '{}' child {}: {} {}", Command, PID, errno, strerror(errno));
+    return false;
+  }
+
+  if (!WIFEXITED(Status) || WEXITSTATUS(Status) != 0) {
+    LogMan::Msg::EFmt("[FEXServer] '{}' child {} failed with wait status {}", Command, PID, Status);
+    return false;
+  }
+
+  return true;
+}
+
+static bool ShouldTryFallbackUnmount(int SpawnError) {
+  return SpawnError == ENOENT || SpawnError == EACCES || SpawnError == ENOEXEC;
+}
+#endif
 
 static bool InitializeSquashFSPipe() {
   auto RootFSLockFile = FEXServerClient::GetServerRootFSLockFile();
@@ -124,6 +159,37 @@ static bool MountRootFSImagePath(const fextl::string& SquashFS, bool EroFS) {
     return false;
   }
 
+#if defined(ARCHITECTURE_wasm64)
+  const char* Program = EroFS ? "erofsfuse" : "squashfuse";
+  char* Args[] = {
+    const_cast<char*>(Program),
+    const_cast<char*>(SquashFS.c_str()),
+    MountFolderStr,
+    nullptr,
+  };
+
+  pid_t PID {};
+  const int SpawnError = posix_spawnp(&PID, Program, nullptr, nullptr, Args, environ);
+  if (SpawnError != 0) {
+    FuseMountPID = -1;
+    rmdir(MountFolderStr);
+    LogMan::Msg::EFmt("[FEXServer] '{}' Couldn't execute for some reason: {} {}", Program, SpawnError, strerror(SpawnError));
+    LogMan::Msg::EFmt("[FEXServer] To mount squashfs rootfs files you need {} installed", Program);
+    LogMan::Msg::EFmt("[FEXServer] Check your FUSE setup.");
+    LogMan::Msg::EFmt("[FEXServer] Couldn't mount squashfs");
+    return false;
+  }
+
+  // posix_spawnp gives us only the launcher PID. The FUSE daemon may have
+  // detached under its own PID, so do not retain the launcher as the mount PID.
+  const bool MountCommandSucceeded = WaitForSpawnedCommand(PID, Program);
+  FuseMountPID = -1;
+  if (!MountCommandSucceeded) {
+    rmdir(MountFolderStr);
+    LogMan::Msg::EFmt("[FEXServer] Couldn't mount squashfs");
+    return false;
+  }
+#else
   // Create local FDs so our internal forks can communicate
   int fds[2];
   pipe2(fds, 0);
@@ -182,6 +248,7 @@ static bool MountRootFSImagePath(const fextl::string& SquashFS, bool EroFS) {
     // Close the pipe now
     close(fds[0]);
   }
+#endif
 
   // Write to the lock file where we are mounted
   write(ServerRootFSLockFD, MountFolder.c_str(), MountFolder.size());
@@ -200,6 +267,38 @@ void UnmountRootFS() {
 
   // Handle final mount removal
   // fusermount for unmounting the mountpoint, then the {erfsfuse, squashfuse} will exit automatically
+#if defined(ARCHITECTURE_wasm64)
+  const char* Program = "fusermount3";
+  char* Args[] = {
+    const_cast<char*>(Program), const_cast<char*>("-u"), const_cast<char*>("-q"), MountFolder.data(), nullptr,
+  };
+
+  pid_t PID {};
+  int SpawnError = posix_spawnp(&PID, Program, nullptr, nullptr, Args, environ);
+  if (SpawnError != 0 && ShouldTryFallbackUnmount(SpawnError)) {
+    Program = "fusermount";
+    Args[0] = const_cast<char*>(Program);
+    SpawnError = posix_spawnp(&PID, Program, nullptr, nullptr, Args, environ);
+  }
+
+  FuseMountPID = -1;
+  bool UnmountSucceeded {};
+  if (SpawnError != 0) {
+    LogMan::Msg::EFmt("[FEXServer] '{}' couldn't execute to unmount '{}': {} {}", Program, MountFolder, SpawnError, strerror(SpawnError));
+  } else {
+    UnmountSucceeded = WaitForSpawnedCommand(PID, Program);
+  }
+
+  if (UnmountSucceeded) {
+    rmdir(MountFolder.c_str());
+
+    // Remove the rootfs lock file
+    auto RootFSLockFile = FEXServerClient::GetServerRootFSLockFile();
+    unlink(RootFSLockFile.c_str());
+  } else {
+    LogMan::Msg::EFmt("[FEXServer] Couldn't unmount squashfs at '{}'; the mount and rootfs lock were left in place", MountFolder);
+  }
+#else
   int pid = fork();
 
   if (pid == 0) {
@@ -231,6 +330,7 @@ void UnmountRootFS() {
     auto RootFSLockFile = FEXServerClient::GetServerRootFSLockFile();
     unlink(RootFSLockFile.c_str());
   }
+#endif
 }
 
 bool InitializeSquashFS() {

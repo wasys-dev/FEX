@@ -37,11 +37,12 @@ FEXServerOptions Load(int argc, char** argv) {
   }
   FEXOptions.PersistentTimeout = Options.get("persistent");
 
-  int WaitPipe = Options.get("wait_pipe");
-  if (WaitPipe != -1) {
-    PipeScanner::SetWaitPipe(WaitPipe);
+  FEXOptions.WaitPipe = Options.get("wait_pipe");
+  FEXOptions.WatchFD = Options.get("watch_fd");
+  if (FEXOptions.WaitPipe != -1) {
+    PipeScanner::SetWaitPipe(FEXOptions.WaitPipe);
   }
-  ProcessPipe::SetWatchFD(Options.get("watch_fd"));
+  ProcessPipe::SetWatchFD(FEXOptions.WatchFD);
   return FEXOptions;
 }
 } // namespace FEXServer::Config

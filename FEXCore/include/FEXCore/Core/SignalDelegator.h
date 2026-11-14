@@ -71,6 +71,15 @@ public:
     return 0;
   }
 
+#if defined(ARCHITECTURE_wasm64)
+  virtual bool CheckWasmPendingSignals(Core::InternalThreadState*) {
+    return true;
+  }
+  virtual bool HandleWasmGuestFault(Core::InternalThreadState*) {
+    return false;
+  }
+#endif
+
 protected:
   SignalDelegatorConfig Config;
 };

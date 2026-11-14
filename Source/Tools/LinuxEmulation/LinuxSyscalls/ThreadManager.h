@@ -62,10 +62,18 @@ struct ThreadStateObject : public FEXCore::Allocator::FEXAllocOperators {
     int32_t* set_child_tid {0};
     int32_t* clear_child_tid {0};
     uint64_t robust_list_head {0};
+#if defined(ARCHITECTURE_wasm64)
+    // The Wasm exit hook emulates one guest ABI's robust-list registration.
+    // New threads start with no head, so the default width is immaterial until
+    // set_robust_list succeeds.
+    uint32_t WasmRobustListWordSize {8};
+#endif
   } ThreadInfo {};
 
   struct {
     SignalDelegator* Delegator {};
+    // Scoped by Wasm signal routing, including nested synchronous callbacks.
+    bool WasmKernelSignalFrameAvailable {};
 
     void* AltStackPtr {};
     stack_t GuestAltStack {
@@ -117,6 +125,10 @@ struct ThreadStateObject : public FEXCore::Allocator::FEXAllocOperators {
 
   CallRetStackInfo GetCallRetStackInfo() {
     uint64_t Base = reinterpret_cast<uint64_t>(Thread->CallRetStackBase);
+    if (!Base) {
+      return {};
+    }
+
     // Leave some room from the base for the default location to allow for underflows without constant exceptions
     return {Base - FEXCore::Utils::FEX_PAGE_SIZE, Base + FEXCore::Core::InternalThreadState::CALLRET_STACK_SIZE + FEXCore::Utils::FEX_PAGE_SIZE,
             Base + FEXCore::Core::InternalThreadState::CALLRET_STACK_SIZE / 4};
@@ -130,6 +142,18 @@ struct ThreadStateObject : public FEXCore::Allocator::FEXAllocOperators {
   // 32-bit FD cache for DRM handlers.
   fextl::unique_ptr<x32::DRMLRUCacheFDCache> DRMLRUCache {};
 };
+
+#if ARCHITECTURE_wasm64
+// A value-only view of a live guest thread. Callers may retain this snapshot
+// after ThreadCreationMutex is released, so it deliberately contains no
+// ThreadStateObject, InternalThreadState, or CpuStateFrame pointer.
+struct WasmThreadMetadata {
+  uint32_t TID {};
+  uint32_t PID {};
+  const void* ContextIdentity {};
+  uint64_t RobustListHead {};
+};
+#endif
 
 class ThreadManager final {
 public:
@@ -192,6 +216,12 @@ public:
     std::lock_guard lk(ThreadCreationMutex);
     Threads.emplace_back(Thread);
   }
+
+#if ARCHITECTURE_wasm64
+  // Copies stable metadata for a currently tracked guest TID. The returned
+  // snapshot can be used after the thread list lock is released.
+  bool GetWasmThreadMetadata(uint32_t TID, WasmThreadMetadata& Metadata);
+#endif
 
   void DestroyThread(FEX::HLE::ThreadStateObject* Thread, bool NeedsTLSUninstall = false);
   void StopThread(FEX::HLE::ThreadStateObject* Thread);

@@ -30,6 +30,20 @@ void OpDispatchBuilder::MOVVectorAlignedOp(OpcodeArgs) {
     // Nop
     return;
   }
+#if defined(ARCHITECTURE_wasm64)
+  // This dispatcher is also used by legacy MMX MOVQ encodings. Only the
+  // 128-bit MOVAPS/MOVAPD/MOVDQA forms require the architectural alignment
+  // check; VEX and wider forms have separate dispatchers.
+  if (OpSizeFromSrc(Op) == OpSize::i128Bit) {
+    if (IsOperandMem(Op->Src[0], true)) {
+      const Ref Address = MakeSegmentAddress(Op, Op->Src[0]);
+      _WasmCheckAlignment(Address, 16);
+    } else if (IsOperandMem(Op->Dest, false)) {
+      const Ref Address = MakeSegmentAddress(Op, Op->Dest);
+      _WasmCheckAlignment(Address, 16);
+    }
+  }
+#endif
   Ref Src = LoadSourceFPR(Op, Op->Src[0], Op->Flags);
   StoreResult_WithAVXInsert(VectorOpType::SSE, RegClass::FPR, Op, Src);
 }
@@ -493,7 +507,8 @@ Ref OpDispatchBuilder::InsertScalarRoundImpl(OpcodeArgs, IR::OpSize DstSize, IR:
   Ref Src2 = LoadSourceFPR_WithOpSize(Op, Src2Op, SrcSize, Op->Flags, {.AllowUpperGarbage = true});
 
   const auto SourceMode = TranslateRoundType(Mode);
-  auto ALUOp = _VFToIScalarInsert(DstSize, ElementSize, Src1, Src2, SourceMode, ZeroUpperBits);
+  const bool SuppressPrecision = (Mode & (1U << 3)) != 0;
+  auto ALUOp = _VFToIScalarInsert(DstSize, ElementSize, Src1, Src2, SourceMode, ZeroUpperBits, SuppressPrecision);
 
   return ALUOp;
 }
@@ -517,60 +532,104 @@ void OpDispatchBuilder::AVXInsertScalarRound(OpcodeArgs, IR::OpSize ElementSize)
 Ref OpDispatchBuilder::InsertScalarFCMPOpImpl(OpSize Size, IR::OpSize OpDstSize, IR::OpSize ElementSize, Ref Src1, Ref Src2,
                                               uint8_t CompType, bool ZeroUpperBits) {
   switch (static_cast<VectorCompareType>(CompType)) {
-  case VectorCompareType::EQ_OQ:
-  case VectorCompareType::EQ_OS: return _VFCMPScalarInsert(Size, ElementSize, Src1, Src2, FloatCompareOp::EQ, ZeroUpperBits);
+  case VectorCompareType::EQ_OQ: return _VFCMPScalarInsert(Size, ElementSize, Src1, Src2, FloatCompareOp::EQ, ZeroUpperBits, false);
+  case VectorCompareType::EQ_OS: return _VFCMPScalarInsert(Size, ElementSize, Src1, Src2, FloatCompareOp::EQ, ZeroUpperBits, true);
   case VectorCompareType::LT_OS: // GT(Swapped operand)
-  case VectorCompareType::LT_OQ: return _VFCMPScalarInsert(Size, ElementSize, Src1, Src2, FloatCompareOp::LT, ZeroUpperBits);
+    return _VFCMPScalarInsert(Size, ElementSize, Src1, Src2, FloatCompareOp::LT, ZeroUpperBits, true);
+  case VectorCompareType::LT_OQ: return _VFCMPScalarInsert(Size, ElementSize, Src1, Src2, FloatCompareOp::LT, ZeroUpperBits, false);
   case VectorCompareType::LE_OS: // GE(Swapped operand)
-  case VectorCompareType::LE_OQ: return _VFCMPScalarInsert(Size, ElementSize, Src1, Src2, FloatCompareOp::LE, ZeroUpperBits);
-  case VectorCompareType::UNORD_Q:
-  case VectorCompareType::UNORD_S: return _VFCMPScalarInsert(Size, ElementSize, Src1, Src2, FloatCompareOp::UNO, ZeroUpperBits);
-  case VectorCompareType::NEQ_UQ:
-  case VectorCompareType::NEQ_US: return _VFCMPScalarInsert(Size, ElementSize, Src1, Src2, FloatCompareOp::NEQ, ZeroUpperBits);
+    return _VFCMPScalarInsert(Size, ElementSize, Src1, Src2, FloatCompareOp::LE, ZeroUpperBits, true);
+  case VectorCompareType::LE_OQ: return _VFCMPScalarInsert(Size, ElementSize, Src1, Src2, FloatCompareOp::LE, ZeroUpperBits, false);
+  case VectorCompareType::UNORD_Q: return _VFCMPScalarInsert(Size, ElementSize, Src1, Src2, FloatCompareOp::UNO, ZeroUpperBits, false);
+  case VectorCompareType::UNORD_S: return _VFCMPScalarInsert(Size, ElementSize, Src1, Src2, FloatCompareOp::UNO, ZeroUpperBits, true);
+  case VectorCompareType::NEQ_UQ: return _VFCMPScalarInsert(Size, ElementSize, Src1, Src2, FloatCompareOp::NEQ, ZeroUpperBits, false);
+  case VectorCompareType::NEQ_US: return _VFCMPScalarInsert(Size, ElementSize, Src1, Src2, FloatCompareOp::NEQ, ZeroUpperBits, true);
   case VectorCompareType::NLT_US: // NGT(Swapped operand)
   case VectorCompareType::NLT_UQ: {
+#if ARCHITECTURE_wasm64
+    const bool Signaling = static_cast<VectorCompareType>(CompType) == VectorCompareType::NLT_US;
+    Ref Result = _VFCMPLT(ElementSize, ElementSize, Src1, Src2, true, Signaling);
+#else
     Ref Result = _VFCMPLT(ElementSize, ElementSize, Src1, Src2);
+#endif
     Result = _VNot(ElementSize, Result);
     // Insert the lower bits
     return _VInsElement(OpDstSize, ElementSize, 0, 0, Src1, Result);
   }
   case VectorCompareType::NLE_US: // NGE(Swapped operand)
   case VectorCompareType::NLE_UQ: {
+#if ARCHITECTURE_wasm64
+    const bool Signaling = static_cast<VectorCompareType>(CompType) == VectorCompareType::NLE_US;
+    Ref Result = _VFCMPLE(ElementSize, ElementSize, Src1, Src2, true, Signaling);
+#else
     Ref Result = _VFCMPLE(ElementSize, ElementSize, Src1, Src2);
+#endif
     Result = _VNot(ElementSize, Result);
     // Insert the lower bits
     return _VInsElement(OpDstSize, ElementSize, 0, 0, Src1, Result);
   }
-  case VectorCompareType::ORD_Q:
-  case VectorCompareType::ORD_S: return _VFCMPScalarInsert(Size, ElementSize, Src1, Src2, FloatCompareOp::ORD, ZeroUpperBits);
+  case VectorCompareType::ORD_Q: return _VFCMPScalarInsert(Size, ElementSize, Src1, Src2, FloatCompareOp::ORD, ZeroUpperBits, false);
+  case VectorCompareType::ORD_S: return _VFCMPScalarInsert(Size, ElementSize, Src1, Src2, FloatCompareOp::ORD, ZeroUpperBits, true);
   case VectorCompareType::NGT_UQ:
   case VectorCompareType::NGT_US: {
+#if ARCHITECTURE_wasm64
+    const bool Signaling = static_cast<VectorCompareType>(CompType) == VectorCompareType::NGT_US;
+    Ref Result = _VFCMPLT(ElementSize, ElementSize, Src2, Src1, true, Signaling);
+#else
     Ref Result = _VFCMPLT(ElementSize, ElementSize, Src2, Src1);
+#endif
     Result = _VNot(ElementSize, Result);
     // Insert the lower bits
     return _VInsElement(OpDstSize, ElementSize, 0, 0, Src1, Result);
   }
   case VectorCompareType::NGE_UQ:
   case VectorCompareType::NGE_US: {
+#if ARCHITECTURE_wasm64
+    const bool Signaling = static_cast<VectorCompareType>(CompType) == VectorCompareType::NGE_US;
+    Ref Result = _VFCMPLE(ElementSize, ElementSize, Src2, Src1, true, Signaling);
+#else
     Ref Result = _VFCMPLE(ElementSize, ElementSize, Src2, Src1);
+#endif
     Result = _VNot(ElementSize, Result);
     // Insert the lower bits
     return _VInsElement(OpDstSize, ElementSize, 0, 0, Src1, Result);
   }
   case VectorCompareType::GT_OQ:
   case VectorCompareType::GT_OS: {
+#if ARCHITECTURE_wasm64
+    const bool Signaling = static_cast<VectorCompareType>(CompType) == VectorCompareType::GT_OS;
+    Ref Result = _VFCMPLT(ElementSize, ElementSize, Src2, Src1, true, Signaling);
+#else
     Ref Result = _VFCMPLT(ElementSize, ElementSize, Src2, Src1);
+#endif
     // Insert the lower bits
     return _VInsElement(OpDstSize, ElementSize, 0, 0, Src1, Result);
   }
   case VectorCompareType::GE_OQ:
   case VectorCompareType::GE_OS: {
+#if ARCHITECTURE_wasm64
+    const bool Signaling = static_cast<VectorCompareType>(CompType) == VectorCompareType::GE_OS;
+    Ref Result = _VFCMPLE(ElementSize, ElementSize, Src2, Src1, true, Signaling);
+#else
     Ref Result = _VFCMPLE(ElementSize, ElementSize, Src2, Src1);
+#endif
     // Insert the lower bits
     return _VInsElement(OpDstSize, ElementSize, 0, 0, Src1, Result);
   }
   case VectorCompareType::EQ_UQ:
   case VectorCompareType::EQ_US: {
+#if ARCHITECTURE_wasm64
+    const bool Signaling = static_cast<VectorCompareType>(CompType) == VectorCompareType::EQ_US;
+    Ref CompareEqual = _VFCMPEQ(ElementSize, ElementSize, Src1, Src2, true, Signaling);
+    Ref Unordered = _VFCMPUNO(ElementSize, ElementSize, Src1, Src2, true, Signaling);
+
+    // The comparisons are scalar-width for x86 MXCSR behavior. Widen only
+    // their low-lane masks before combining them with the ordinary vector op.
+    CompareEqual = _VInsElement(OpSize::i128Bit, ElementSize, 0, 0, LoadZeroVector(OpSize::i128Bit), CompareEqual);
+    Unordered = _VInsElement(OpSize::i128Bit, ElementSize, 0, 0, LoadZeroVector(OpSize::i128Bit), Unordered);
+    Ref Result = _VOr(OpSize::i128Bit, CompareEqual, Unordered);
+    return _VInsElement(OpDstSize, ElementSize, 0, 0, Src1, Result);
+#else
     // If either of the sources are unordered, then returns true.
     Ref Src1_U = _VFCMPEQ(Size, ElementSize, Src1, Src1);
     Ref Src2_U = _VFCMPEQ(Size, ElementSize, Src2, Src2);
@@ -581,9 +640,22 @@ Ref OpDispatchBuilder::InsertScalarFCMPOpImpl(OpSize Size, IR::OpSize OpDstSize,
 
     // Insert the lower bits
     return _VInsElement(OpDstSize, ElementSize, 0, 0, Src1, Result);
+#endif
   }
   case VectorCompareType::NEQ_OQ:
   case VectorCompareType::NEQ_OS: {
+#if ARCHITECTURE_wasm64
+    const bool Signaling = static_cast<VectorCompareType>(CompType) == VectorCompareType::NEQ_OS;
+    Ref CompareNotEqual = _VFCMPNEQ(ElementSize, ElementSize, Src1, Src2, true, Signaling);
+    Ref Ordered = _VFCMPORD(ElementSize, ElementSize, Src1, Src2, true, Signaling);
+
+    // Compose ordered-not-equal from scalar predicates without comparing any
+    // inactive source lanes for MXCSR exceptions.
+    CompareNotEqual = _VInsElement(OpSize::i128Bit, ElementSize, 0, 0, LoadZeroVector(OpSize::i128Bit), CompareNotEqual);
+    Ordered = _VInsElement(OpSize::i128Bit, ElementSize, 0, 0, LoadZeroVector(OpSize::i128Bit), Ordered);
+    Ref Result = _VAnd(OpSize::i128Bit, CompareNotEqual, Ordered);
+    return _VInsElement(OpDstSize, ElementSize, 0, 0, Src1, Result);
+#else
     // If either of the sources are unordered, then returns false.
     Ref Src1_U = _VFCMPEQ(Size, ElementSize, Src1, Src1);
     Ref Src2_U = _VFCMPEQ(Size, ElementSize, Src2, Src2);
@@ -594,12 +666,28 @@ Ref OpDispatchBuilder::InsertScalarFCMPOpImpl(OpSize Size, IR::OpSize OpDstSize,
 
     // Insert the lower bits
     return _VInsElement(OpDstSize, ElementSize, 0, 0, Src1, Result);
+#endif
   }
   case VectorCompareType::FALSE_OQ:
-  case VectorCompareType::FALSE_OS: return _VInsElement(OpDstSize, ElementSize, 0, 0, Src1, LoadZeroVector(OpSize::i128Bit));
+  case VectorCompareType::FALSE_OS: {
+#if ARCHITECTURE_wasm64
+    const bool Signaling = static_cast<VectorCompareType>(CompType) == VectorCompareType::FALSE_OS;
+    (void)_VFCMPORD(ElementSize, ElementSize, Src1, Src2, true, Signaling);
+    return _VInsElement(OpDstSize, ElementSize, 0, 0, Src1, LoadZeroVector(OpSize::i128Bit));
+#else
+    return _VInsElement(OpDstSize, ElementSize, 0, 0, Src1, LoadZeroVector(OpSize::i128Bit));
+#endif
+  }
   case VectorCompareType::TRUE_UQ:
-  case VectorCompareType::TRUE_US:
+  case VectorCompareType::TRUE_US: {
+#if ARCHITECTURE_wasm64
+    const bool Signaling = static_cast<VectorCompareType>(CompType) == VectorCompareType::TRUE_US;
+    (void)_VFCMPORD(ElementSize, ElementSize, Src1, Src2, true, Signaling);
     return _VInsElement(OpDstSize, ElementSize, 0, 0, Src1, _VectorImm(OpSize::i128Bit, OpSize::i8Bit, -1, 0));
+#else
+    return _VInsElement(OpDstSize, ElementSize, 0, 0, Src1, _VectorImm(OpSize::i128Bit, OpSize::i8Bit, -1, 0));
+#endif
+  }
   }
   FEX_UNREACHABLE;
 }
@@ -741,6 +829,12 @@ void OpDispatchBuilder::MOVMSKOp(OpcodeArgs, IR::OpSize ElementSize) {
   const auto Size = OpSizeFromSrc(Op);
   Ref Src = LoadSourceFPR(Op, Op->Src[0], Op->Flags);
 
+  if (CTX->HostFeatures.SupportsVectorBitMask && (Size == OpSize::i64Bit || Size == OpSize::i128Bit)) {
+    Ref GPR = _VSignBitMask(Size, ElementSize, Src);
+    StoreResultGPR_WithOpSize(Op, Op->Dest, GPR, GetGPROpSize());
+    return;
+  }
+
   const auto F32Handler = [this](Ref Input, OpSize VecSize) {
     // Shift all the sign bits to the bottom of their respective elements.
     Input = _VUShrI(VecSize, OpSize::i32Bit, Input, 31);
@@ -793,6 +887,13 @@ void OpDispatchBuilder::MOVMSKOpOne(OpcodeArgs) {
   const auto ExtractSize = Is256Bit ? OpSize::i32Bit : OpSize::i16Bit;
 
   Ref Src = LoadSourceFPR(Op, Op->Src[0], Op->Flags);
+
+  if (CTX->HostFeatures.SupportsVectorBitMask && (SrcSize == OpSize::i64Bit || SrcSize == OpSize::i128Bit)) {
+    Ref Result = _VSignBitMask(SrcSize, OpSize::i8Bit, Src);
+    StoreResultGPR(Op, Result);
+    return;
+  }
+
   Ref VMask = LoadAndCacheNamedVectorConstant(SrcSize, NAMED_VECTOR_MOVMASKB);
 
   auto VCMP = _VCMPLTZ(SrcSize, OpSize::i8Bit, Src);
@@ -2195,6 +2296,14 @@ void OpDispatchBuilder::VEXTRACT128Op(OpcodeArgs) {
 Ref OpDispatchBuilder::PSIGNImpl(OpcodeArgs, IR::OpSize ElementSize, Ref Src1, Ref Src2) {
   const auto Size = OpSizeFromSrc(Op);
 
+  if (CTX->HostFeatures.PreferVectorSignSelect) {
+    const Ref IsNegative = _VCMPLTZ(Size, ElementSize, Src2);
+    const Ref IsZero = _VCMPEQZ(Size, ElementSize, Src2);
+    const Ref Negated = _VNeg(Size, ElementSize, Src1);
+    const Ref SignedValue = _VBSL(Size, IsNegative, Negated, Src1);
+    return _VBSL(Size, IsZero, LoadZeroVector(Size), SignedValue);
+  }
+
   Ref Control = _VSQSHL(Size, ElementSize, Src2, IR::OpSizeAsBits(ElementSize) - 1);
   Control = _VSRSHR(Size, ElementSize, Control, IR::OpSizeAsBits(ElementSize) - 1);
   return _VMul(Size, ElementSize, Src1, Control);
@@ -2593,20 +2702,29 @@ Ref OpDispatchBuilder::CVTFPR_To_GPRImpl(OpcodeArgs, Ref Src, IR::OpSize SrcElem
   // But instruction does not support 16bit register operands
   const auto GPRSize = std::max(OpSize::i32Bit, OpSizeFromDst(Op));
 
+  if (CTX->HostFeatures.SupportsX86FloatToGPR) {
+    // The Wasm lowering provides the masked x86 integer-result conversion. Do
+    // not emit the ARM-only out-of-range fixup sequence after conversion.
+    if (HostRoundingMode) {
+      return _Float_ToGPR_S(GPRSize, SrcElementSize, Src, CTX->HostFeatures.HasVirtualMXCSR);
+    }
+    return _Float_ToGPR_ZS(GPRSize, SrcElementSize, Src, CTX->HostFeatures.HasVirtualMXCSR);
+  }
+
   if (CTX->HostFeatures.SupportsFRINTTS) {
     // When we have FRINTTS, this is a two-step process. First, we round to the
     // right integer (where _Vector_FToISized matches x86 semantics), then just
     // convert that to a GPR.
     Src = _Vector_FToISized(SrcElementSize, SrcElementSize, Src, HostRoundingMode, GPRSize);
-    return _Float_ToGPR_ZS(GPRSize, SrcElementSize, Src);
+    return _Float_ToGPR_ZS(GPRSize, SrcElementSize, Src, CTX->HostFeatures.HasVirtualMXCSR);
   } else {
     // When we lack hardware support, we need a bit of a convoluted sequence of
     // fixups before before and after conversion to emulate x86 semantics.
     if (HostRoundingMode) {
-      Src = _Vector_FToI(SrcElementSize, SrcElementSize, Src, RoundMode::Host);
+      Src = _Vector_FToI(SrcElementSize, SrcElementSize, Src, RoundMode::Host, false, false);
     }
 
-    Ref Converted = _Float_ToGPR_ZS(GPRSize, SrcElementSize, Src);
+    Ref Converted = _Float_ToGPR_ZS(GPRSize, SrcElementSize, Src, CTX->HostFeatures.HasVirtualMXCSR);
 
     bool Dst32 = GPRSize == OpSize::i32Bit;
     Ref MaxI = Dst32 ? Constant(0x80000000) : Constant(0x8000000000000000);
@@ -2665,6 +2783,13 @@ void OpDispatchBuilder::Vector_CVT_Int_To_Float(OpcodeArgs, IR::OpSize SrcElemen
 
 Ref OpDispatchBuilder::Vector_CVT_Float_To_Int32Impl(OpcodeArgs, IR::OpSize DstSize, Ref Src, IR::OpSize SrcSize, IR::OpSize SrcElementSize,
                                                      bool HostRoundingMode, bool ZeroUpperHalf) {
+  if (CTX->HostFeatures.SupportsX86FloatToGPR) {
+    if (SrcElementSize == OpSize::i64Bit) {
+      return _Vector_F64ToI32(DstSize, Src, HostRoundingMode ? RoundMode::Host : RoundMode::TowardsZero, ZeroUpperHalf);
+    }
+    return HostRoundingMode ? _Vector_FToS(DstSize, SrcElementSize, Src) : _Vector_FToZS(DstSize, SrcElementSize, Src);
+  }
+
   if (CTX->HostFeatures.SupportsFRINTTS && SrcSize != OpSize::i256Bit) {
     // If we have FRINTS, this is the usual 2-step
     Src = _Vector_FToISized(SrcSize, SrcElementSize, Src, HostRoundingMode, OpSize::i32Bit);
@@ -2679,7 +2804,7 @@ Ref OpDispatchBuilder::Vector_CVT_Float_To_Int32Impl(OpcodeArgs, IR::OpSize DstS
   } else {
     // Otherwise, we have to do all the fixups, but vectorized.
     if (HostRoundingMode) {
-      Src = _Vector_FToI(SrcSize, SrcElementSize, Src, RoundMode::Host);
+      Src = _Vector_FToI(SrcSize, SrcElementSize, Src, RoundMode::Host, false, false);
     }
 
     OpSize OverflowConstSize = ZeroUpperHalf && SrcElementSize == OpSize::i64Bit ? DstSize / 2 : DstSize;
@@ -2723,7 +2848,7 @@ Ref OpDispatchBuilder::Scalar_CVT_Float_To_FloatImpl(OpcodeArgs, IR::OpSize DstE
   Ref Src1 = LoadSourceFPR_WithOpSize(Op, Src1Op, OpSize::i128Bit, Op->Flags);
   Ref Src2 = LoadSourceFPR_WithOpSize(Op, Src2Op, Src2Size, Op->Flags);
 
-  Ref Converted = _Float_FToF(DstElementSize, SrcElementSize, Src2);
+  Ref Converted = _Float_FToF(DstElementSize, SrcElementSize, Src2, true);
 
   return _VInsElement(OpSize::i128Bit, DstElementSize, 0, 0, Src1, Converted);
 }
@@ -2826,7 +2951,11 @@ void OpDispatchBuilder::VMASKMOVOpImpl(OpcodeArgs, IR::OpSize ElementSize, IR::O
     const auto Is128Bit = GetDstSize(Op) == Core::CPUState::XMM_SSE_REG_SIZE;
 
     Ref Address = MakeAddress(DataOp);
+#if defined(ARCHITECTURE_wasm64)
+    Ref Result = _WasmLoadVectorMasked(DataSize, ElementSize, Mask, Address, Invalid(), MemOffsetType::SXTX, 1);
+#else
     Ref Result = _VLoadVectorMasked(DataSize, ElementSize, Mask, Address, Invalid(), MemOffsetType::SXTX, 1);
+#endif
 
     if (Is128Bit) {
       Result = _VMov(OpSize::i128Bit, Result);
@@ -2882,68 +3011,101 @@ void OpDispatchBuilder::MOVBetweenGPR_FPR(OpcodeArgs, VectorOpType VectorType) {
   }
 }
 
+namespace {
+bool IsVectorCompareSignaling(uint8_t CompType) {
+  switch (static_cast<VectorCompareType>(CompType)) {
+  case VectorCompareType::LT_OS:
+  case VectorCompareType::LE_OS:
+  case VectorCompareType::NLT_US:
+  case VectorCompareType::NLE_US:
+  case VectorCompareType::NGE_US:
+  case VectorCompareType::NGT_US:
+  case VectorCompareType::EQ_OS:
+  case VectorCompareType::UNORD_S:
+  case VectorCompareType::NEQ_US:
+  case VectorCompareType::ORD_S:
+  case VectorCompareType::EQ_US:
+  case VectorCompareType::FALSE_OS:
+  case VectorCompareType::NEQ_OS:
+  case VectorCompareType::GE_OS:
+  case VectorCompareType::GT_OS:
+  case VectorCompareType::TRUE_US: return true;
+  default: return false;
+  }
+}
+} // namespace
+
 Ref OpDispatchBuilder::VFCMPOpImpl(OpSize Size, IR::OpSize ElementSize, Ref Src1, Ref Src2, uint8_t CompType) {
+  // One VFCMP node per x86 packed compare carries exception semantics. Complex
+  // predicates below keep their auxiliary comparisons numeric-only.
+  const bool Signaling = IsVectorCompareSignaling(CompType);
   switch (static_cast<VectorCompareType>(CompType)) {
   case VectorCompareType::EQ_OQ:
-  case VectorCompareType::EQ_OS: return _VFCMPEQ(Size, ElementSize, Src1, Src2);
+  case VectorCompareType::EQ_OS: return _VFCMPEQ(Size, ElementSize, Src1, Src2, true, Signaling);
   case VectorCompareType::LT_OS: // GT(Swapped operand)
-  case VectorCompareType::LT_OQ: return _VFCMPLT(Size, ElementSize, Src1, Src2);
+  case VectorCompareType::LT_OQ: return _VFCMPLT(Size, ElementSize, Src1, Src2, true, Signaling);
   case VectorCompareType::LE_OS: // GE(Swapped operand)
-  case VectorCompareType::LE_OQ: return _VFCMPLE(Size, ElementSize, Src1, Src2);
+  case VectorCompareType::LE_OQ: return _VFCMPLE(Size, ElementSize, Src1, Src2, true, Signaling);
   case VectorCompareType::UNORD_Q:
-  case VectorCompareType::UNORD_S: return _VFCMPUNO(Size, ElementSize, Src1, Src2);
+  case VectorCompareType::UNORD_S: return _VFCMPUNO(Size, ElementSize, Src1, Src2, true, Signaling);
   case VectorCompareType::NEQ_UQ:
-  case VectorCompareType::NEQ_US: return _VFCMPNEQ(Size, ElementSize, Src1, Src2);
+  case VectorCompareType::NEQ_US: return _VFCMPNEQ(Size, ElementSize, Src1, Src2, true, Signaling);
   case VectorCompareType::NLT_US: // NGT(Swapped operand)
   case VectorCompareType::NLT_UQ: {
-    Ref Result = _VFCMPLT(Size, ElementSize, Src1, Src2);
+    Ref Result = _VFCMPLT(Size, ElementSize, Src1, Src2, true, Signaling);
     return _VNot(Size, Result);
   }
   case VectorCompareType::NLE_US: // NGE(Swapped operand)
   case VectorCompareType::NLE_UQ: {
-    Ref Result = _VFCMPLE(Size, ElementSize, Src1, Src2);
+    Ref Result = _VFCMPLE(Size, ElementSize, Src1, Src2, true, Signaling);
     return _VNot(Size, Result);
   }
   case VectorCompareType::ORD_Q:
-  case VectorCompareType::ORD_S: return _VFCMPORD(Size, ElementSize, Src1, Src2);
+  case VectorCompareType::ORD_S: return _VFCMPORD(Size, ElementSize, Src1, Src2, true, Signaling);
   case VectorCompareType::NGT_UQ:
   case VectorCompareType::NGT_US: {
-    Ref Result = _VFCMPLT(Size, ElementSize, Src2, Src1);
+    Ref Result = _VFCMPLT(Size, ElementSize, Src2, Src1, true, Signaling);
     return _VNot(Size, Result);
   }
   case VectorCompareType::NGE_UQ:
   case VectorCompareType::NGE_US: {
-    Ref Result = _VFCMPLE(Size, ElementSize, Src2, Src1);
+    Ref Result = _VFCMPLE(Size, ElementSize, Src2, Src1, true, Signaling);
     return _VNot(Size, Result);
   }
   case VectorCompareType::GT_OQ:
-  case VectorCompareType::GT_OS: return _VFCMPLT(Size, ElementSize, Src2, Src1);
+  case VectorCompareType::GT_OS: return _VFCMPLT(Size, ElementSize, Src2, Src1, true, Signaling);
   case VectorCompareType::GE_OQ:
-  case VectorCompareType::GE_OS: return _VFCMPLE(Size, ElementSize, Src2, Src1);
+  case VectorCompareType::GE_OS: return _VFCMPLE(Size, ElementSize, Src2, Src1, true, Signaling);
   case VectorCompareType::EQ_UQ:
   case VectorCompareType::EQ_US: {
     // If either of the sources are unordered, then returns true.
-    Ref Src1_U = _VFCMPEQ(Size, ElementSize, Src1, Src1);
-    Ref Src2_U = _VFCMPEQ(Size, ElementSize, Src2, Src2);
+    Ref Src1_U = _VFCMPEQ(Size, ElementSize, Src1, Src1, false, false);
+    Ref Src2_U = _VFCMPEQ(Size, ElementSize, Src2, Src2, false, false);
     auto Ordered = _VAnd(Size, Src1_U, Src2_U);
 
-    Ref Compare_Ordered = _VFCMPEQ(Size, ElementSize, Src1, Src2);
+    Ref Compare_Ordered = _VFCMPEQ(Size, ElementSize, Src1, Src2, true, Signaling);
     return _VOrn(Size, Compare_Ordered, Ordered);
   }
   case VectorCompareType::NEQ_OQ:
   case VectorCompareType::NEQ_OS: {
     // If either of the sources are unordered, then returns false.
-    Ref Src1_U = _VFCMPEQ(Size, ElementSize, Src1, Src1);
-    Ref Src2_U = _VFCMPEQ(Size, ElementSize, Src2, Src2);
+    Ref Src1_U = _VFCMPEQ(Size, ElementSize, Src1, Src1, false, false);
+    Ref Src2_U = _VFCMPEQ(Size, ElementSize, Src2, Src2, false, false);
 
-    Ref Compare_Ordered = _VFCMPEQ(Size, ElementSize, Src1, Src2);
+    Ref Compare_Ordered = _VFCMPEQ(Size, ElementSize, Src1, Src2, true, Signaling);
     Ref Result = _VAndn(Size, Src1_U, Compare_Ordered);
     return _VAnd(Size, Result, Src2_U);
   }
   case VectorCompareType::FALSE_OQ:
-  case VectorCompareType::FALSE_OS: return LoadZeroVector(Size);
+  case VectorCompareType::FALSE_OS:
+    // The instruction still raises invalid on the appropriate NaN classes,
+    // even though its predicate result is a constant.
+    (void)_VFCMPORD(Size, ElementSize, Src1, Src2, true, Signaling);
+    return LoadZeroVector(Size);
   case VectorCompareType::TRUE_UQ:
-  case VectorCompareType::TRUE_US: return _VectorImm(Size, OpSize::i8Bit, -1, 0);
+  case VectorCompareType::TRUE_US:
+    (void)_VFCMPORD(Size, ElementSize, Src1, Src2, true, Signaling);
+    return _VectorImm(Size, OpSize::i8Bit, -1, 0);
   }
   FEX_UNREACHABLE;
 }
@@ -2979,6 +3141,11 @@ void OpDispatchBuilder::AVXVFCMPOp(OpcodeArgs, IR::OpSize ElementSize) {
 
 void OpDispatchBuilder::FXSaveOp(OpcodeArgs) {
   Ref Mem = MakeSegmentAddress(Op, Op->Dest);
+#if defined(ARCHITECTURE_wasm64)
+  // FXSAVE requires 16-byte alignment. Check before SaveX87State commits its
+  // stack synchronization or any component is written to memory.
+  _WasmCheckAlignment(Mem, 16);
+#endif
 
   SaveX87State(Op, Mem);
   SaveSSEState(Mem);
@@ -2994,6 +3161,12 @@ Ref OpDispatchBuilder::XSaveBase(X86Tables::DecodedOp Op) {
 }
 
 void OpDispatchBuilder::XSaveOpImpl(OpcodeArgs) {
+#if defined(ARCHITECTURE_wasm64)
+  // XSAVE and XSAVEOPT require 64-byte alignment even when the requested
+  // feature mask selects no state components. Check before any component is
+  // written.
+  _WasmCheckAlignment(XSaveBase(Op), 64);
+#endif
   // NOTE: Mask should be EAX and EDX concatenated, but we only need to test
   //       for features that are in the lower 32 bits, so EAX only is sufficient.
   const auto OpSize = GetGPROpSize();
@@ -3148,7 +3321,8 @@ void OpDispatchBuilder::SaveSSEState(Ref MemBase) {
 
 void OpDispatchBuilder::SaveMXCSRState(Ref MemBase) {
   // Store MXCSR and the mask for all bits.
-  _StoreMemPairGPR(OpSize::i32Bit, GetMXCSR(), Constant(0xFFC0), MemBase, 24);
+  const uint32_t Mask = CTX->HostFeatures.HasVirtualMXCSR ? 0xFFFF : 0xFFC0;
+  _StoreMemPairGPR(OpSize::i32Bit, GetMXCSR(), Constant(Mask), MemBase, 24);
 }
 
 void OpDispatchBuilder::SaveAVXState(Ref MemBase) {
@@ -3166,27 +3340,72 @@ Ref OpDispatchBuilder::GetMXCSR() {
   Ref MXCSR = _LoadContextGPR(OpSize::i32Bit, offsetof(FEXCore::Core::CPUState, mxcsr));
   // Mask out unsupported bits
   // Keeps FZ, RC, exception masks, and DAZ
-  MXCSR = _And(OpSize::i32Bit, MXCSR, Constant(0xFFC0));
+  const uint32_t Mask = CTX->HostFeatures.HasVirtualMXCSR ? 0xFFFF : 0xFFC0;
+  MXCSR = _And(OpSize::i32Bit, MXCSR, Constant(Mask));
   return MXCSR;
 }
 
 void OpDispatchBuilder::FXRStoreOp(OpcodeArgs) {
   Ref Mem = MakeSegmentAddress(Op, Op->Src[0]);
+#if defined(ARCHITECTURE_wasm64)
+  // FXRSTOR must fault before any guest x87/SSE state is restored.
+  _WasmCheckAlignment(Mem, 16);
+  // FXRSTOR's memory operand spans 512 bytes and crosses at most one 4K
+  // boundary. Touch both ends first so a missing page later in the operand
+  // faults before an invalid MXCSR can raise #GP.
+  (void)_WasmLoadMem(IR::RegClass::GPR, OpSize::i8Bit, Mem, Constant(0), OpSize::i8Bit, MemOffsetType::SXTX, 1);
+  (void)_WasmLoadMem(IR::RegClass::GPR, OpSize::i8Bit, Mem, Constant(511), OpSize::i8Bit, MemOffsetType::SXTX, 1);
+  // Read and validate MXCSR before committing any restored component. Keep
+  // this value for the final restore so the same guest bytes are consumed.
+  Ref MXCSR = _LoadMemGPR(OpSize::i32Bit, Mem, Constant(24), OpSize::i32Bit, MemOffsetType::SXTX, 1);
+  _WasmCheckMXCSR(MXCSR);
+#endif
 
   RestoreX87State(Mem);
   RestoreSSEState(Mem);
 
+#if defined(ARCHITECTURE_wasm64)
+  RestoreMXCSRState(MXCSR);
+#else
   Ref MXCSR = _LoadMemGPR(OpSize::i32Bit, Mem, Constant(24), OpSize::i32Bit, MemOffsetType::SXTX, 1);
   RestoreMXCSRState(MXCSR);
+#endif
 }
 
 void OpDispatchBuilder::XRstorOpImpl(OpcodeArgs) {
+#if defined(ARCHITECTURE_wasm64)
+  // XRSTOR must reject misaligned state before restoring any guest state.
+  _WasmCheckAlignment(XSaveBase(Op), 64);
+  Ref XSaveArea = XSaveBase(Op);
+  // Native XRSTOR observes XCOMP_BV first when the extended header is
+  // inaccessible, so preserve that first-fault address in the Wasm path.
+  Ref CompBits = _LoadMemGPR(OpSize::i64Bit, XSaveArea, Constant(520), OpSize::i64Bit, MemOffsetType::SXTX, 1);
+  Ref HeaderBits = _LoadMemGPR(OpSize::i64Bit, XSaveArea, Constant(512), OpSize::i64Bit, MemOffsetType::SXTX, 1);
+  Ref ReservedBits = _LoadMemGPR(OpSize::i64Bit, XSaveArea, Constant(528), OpSize::i64Bit, MemOffsetType::SXTX, 1);
+  for (uint32_t Offset = 536; Offset <= 568; Offset += 8) {
+    Ref ReservedWord = _LoadMemGPR(OpSize::i64Bit, XSaveArea, Constant(Offset), OpSize::i64Bit, MemOffsetType::SXTX, 1);
+    ReservedBits = _Or(OpSize::i64Bit, ReservedBits, ReservedWord);
+  }
+  _WasmCheckXState(HeaderBits, CompBits, ReservedBits, CTX->HostFeatures.SupportsAVX ? 7 : 3);
+#endif
   const auto OpSize = GetGPROpSize();
 
   // If a bit in our XSTATE_BV is set, then we restore from that region of the XSAVE area,
   // otherwise, if not set, then we need to set the relevant data the bit corresponds to
   // to it's defined initial configuration.
   const auto RestoreIfFlagSetOrDefault = [this, Op, OpSize](uint32_t BitIndex, auto restore_fn, auto default_fn, uint32_t FieldSize = 1) {
+#if defined(ARCHITECTURE_wasm64)
+    // XRSTOR leaves components outside EDX:EAX untouched. Only enter the
+    // restore/default path for requested components; native keeps its existing
+    // behavior below.
+    Ref RequestedMask = LoadGPRRegister(X86State::REG_RAX);
+    Ref RequestedFlag = _Bfe(OpSize, FieldSize, BitIndex, RequestedMask);
+    auto RequestedJump = CondJump(RequestedFlag, CondClass::NEQ);
+    auto RequestedBlock = CreateNewCodeBlockAfter(GetCurrentBlock());
+    SetTrueJumpTarget(RequestedJump, RequestedBlock);
+    SetCurrentCodeBlock(RequestedBlock);
+    StartNewBlock();
+#endif
     // Set up base address for the XSAVE region to restore from, and also read
     // the XSTATE_BV bit flags out of the XSTATE header.
     //
@@ -3213,6 +3432,9 @@ void OpDispatchBuilder::XRstorOpImpl(OpcodeArgs) {
     { default_fn(); }
     auto DefaultExitJump = Jump();
     SetJumpTarget(DefaultExitJump, ExitBlock);
+#if defined(ARCHITECTURE_wasm64)
+    SetFalseJumpTarget(RequestedJump, ExitBlock);
+#endif
     SetCurrentCodeBlock(ExitBlock);
     StartNewBlock();
   };
@@ -3221,6 +3443,31 @@ void OpDispatchBuilder::XRstorOpImpl(OpcodeArgs) {
   {
     RestoreIfFlagSetOrDefault(0, [this, Op] { RestoreX87State(XSaveBase(Op)); }, [this, Op] { DefaultX87State(Op); });
   }
+#if defined(ARCHITECTURE_wasm64)
+  {
+    // XRSTOR handles x87 before checking a requested MXCSR restore. Validate
+    // MXCSR after that component, but before any SSE/AVX state is committed.
+    const uint32_t RequestFieldSize = CTX->HostFeatures.SupportsAVX ? 2 : 1;
+    Ref RequestMask = LoadGPRRegister(X86State::REG_RAX);
+    Ref RequestedComponents = _Bfe(OpSize, RequestFieldSize, 1, RequestMask);
+    auto RequestedJump = CondJump(RequestedComponents, CondClass::NEQ);
+    auto CheckBlock = CreateNewCodeBlockAfter(GetCurrentBlock());
+    SetTrueJumpTarget(RequestedJump, CheckBlock);
+    SetCurrentCodeBlock(CheckBlock);
+    StartNewBlock();
+
+    Ref Base = XSaveBase(Op);
+    Ref MXCSR = _LoadMemGPR(OpSize::i32Bit, Base, Constant(24), OpSize::i32Bit, MemOffsetType::SXTX, 1);
+    _WasmCheckMXCSR(MXCSR);
+
+    auto CheckExitJump = Jump();
+    auto ExitBlock = CreateNewCodeBlockAfter(CheckBlock);
+    SetJumpTarget(CheckExitJump, ExitBlock);
+    SetFalseJumpTarget(RequestedJump, ExitBlock);
+    SetCurrentCodeBlock(ExitBlock);
+    StartNewBlock();
+  }
+#endif
   // SSE
   {
     RestoreIfFlagSetOrDefault(1, [this, Op] { RestoreSSEState(XSaveBase(Op)); }, [this] { DefaultSSEState(); });
@@ -3231,6 +3478,31 @@ void OpDispatchBuilder::XRstorOpImpl(OpcodeArgs) {
       2, [this, Op] { std::invoke(RestoreAVXStateFunc, this, XSaveBase(Op)); }, [this] { std::invoke(DefaultAVXStateFunc, this); });
   }
 
+#if defined(ARCHITECTURE_wasm64)
+  {
+    // MXCSR is requested with either the SSE or (when available) AVX bit. Its
+    // legacy-area value is independent of the XSTATE_BV component bits.
+    const uint32_t RequestFieldSize = CTX->HostFeatures.SupportsAVX ? 2 : 1;
+    Ref RequestMask = LoadGPRRegister(X86State::REG_RAX);
+    Ref RequestedComponents = _Bfe(OpSize, RequestFieldSize, 1, RequestMask);
+    auto RequestedJump = CondJump(RequestedComponents, CondClass::NEQ);
+    auto RestoreBlock = CreateNewCodeBlockAfter(GetCurrentBlock());
+    SetTrueJumpTarget(RequestedJump, RestoreBlock);
+    SetCurrentCodeBlock(RestoreBlock);
+    StartNewBlock();
+
+    Ref Base = XSaveBase(Op);
+    Ref MXCSR = _LoadMemGPR(OpSize::i32Bit, Base, Constant(24), OpSize::i32Bit, MemOffsetType::SXTX, 1);
+    RestoreMXCSRState(MXCSR);
+
+    auto RestoreExitJump = Jump();
+    auto ExitBlock = CreateNewCodeBlockAfter(RestoreBlock);
+    SetJumpTarget(RestoreExitJump, ExitBlock);
+    SetFalseJumpTarget(RequestedJump, ExitBlock);
+    SetCurrentCodeBlock(ExitBlock);
+    StartNewBlock();
+  }
+#else
   {
     // We need to restore the MXCSR if either SSE or AVX are requested to be saved
     RestoreIfFlagSetOrDefault(
@@ -3240,8 +3512,14 @@ void OpDispatchBuilder::XRstorOpImpl(OpcodeArgs) {
         Ref MXCSR = _LoadMemGPR(OpSize::i32Bit, Base, Constant(24), OpSize::i32Bit, MemOffsetType::SXTX, 1);
         RestoreMXCSRState(MXCSR);
       },
-      [] { /* Intentionally do nothing*/ }, 2);
+      [] { /* Intentionally do nothing*/ },
+#if defined(ARCHITECTURE_wasm64)
+      CTX->HostFeatures.SupportsAVX ? 2 : 1);
+#else
+      2);
+#endif
   }
+#endif
 }
 
 void OpDispatchBuilder::RestoreX87State(Ref MemBase) {
@@ -3293,7 +3571,8 @@ void OpDispatchBuilder::RestoreSSEState(Ref MemBase) {
 
 void OpDispatchBuilder::RestoreMXCSRState(Ref MXCSR) {
   // Mask out unsupported bits
-  MXCSR = _And(OpSize::i32Bit, MXCSR, Constant(0xFFC0));
+  const uint32_t Mask = CTX->HostFeatures.HasVirtualMXCSR ? 0xFFFF : 0xFFC0;
+  MXCSR = _And(OpSize::i32Bit, MXCSR, Constant(Mask));
 
   _StoreContextGPR(OpSize::i32Bit, MXCSR, offsetof(FEXCore::Core::CPUState, mxcsr));
   // We only support the rounding mode and FTZ bit being set
@@ -3396,11 +3675,16 @@ void OpDispatchBuilder::UCOMISxOp(OpcodeArgs, IR::OpSize ElementSize) {
   Ref Src1 = LoadSourceFPR_WithOpSize(Op, Op->Dest, OpSize::i128Bit, Op->Flags);
   Ref Src2 = LoadSourceFPR_WithOpSize(Op, Op->Src[0], SrcSize, Op->Flags);
 
-  Comiss(ElementSize, Src1, Src2);
+  Comiss(ElementSize, Src1, Src2, Op->OPRaw == 0x2f);
 }
 
 void OpDispatchBuilder::LDMXCSR(OpcodeArgs) {
   Ref Dest = LoadSourceGPR_WithOpSize(Op, Op->Dest, OpSize::i32Bit, Op->Flags);
+#if defined(ARCHITECTURE_wasm64)
+  // Preserve the x86 #GP for reserved bits before RestoreMXCSRState masks the
+  // input and commits it to guest state.
+  _WasmCheckMXCSR(Dest);
+#endif
   RestoreMXCSRState(Dest);
 }
 
@@ -3678,10 +3962,11 @@ Ref OpDispatchBuilder::PMADDWDOpImpl(IR::OpSize Size, Ref Src1, Ref Src2) {
   //              etc.. for larger registers
 
   if (Size == OpSize::i64Bit) {
-    // MMX implementation can be slightly more optimal
-    Size = Size >> 1;
-    auto MullResult = _VSMull(Size, OpSize::i16Bit, Src1, Src2);
-    return _VAddP(Size, OpSize::i32Bit, MullResult, MullResult);
+    // MMX has four 16-bit source lanes. Widen all four products to i32 in an
+    // i128 temporary before pairwise addition; the MMX destination store later
+    // consumes only the low 64 bits (the two architectural result lanes).
+    auto MullResult = _VSMull(OpSize::i128Bit, OpSize::i16Bit, Src1, Src2);
+    return _VAddP(OpSize::i128Bit, OpSize::i32Bit, MullResult, MullResult);
   }
 
   auto Lower = _VSMull(Size, OpSize::i16Bit, Src1, Src2);
@@ -3776,12 +4061,15 @@ void OpDispatchBuilder::VPMADDUBSWOp(OpcodeArgs) {
 Ref OpDispatchBuilder::VPDPBUSDOpImpl(IR::OpSize Size, Ref Acc, Ref Src1, Ref Src2, bool Saturating) {
   // Does four 8-bit unsigned * signed byte multiplies per 32-bit element, sums them and accumulates in to the destination
 
-  if (CTX->HostFeatures.SupportsI8MM) {
-    // The I8MM extension maps onto VPDP* almost directly.
+  // The portable Wasm byte-dot capability and native I8MM both implement the
+  // architectural unsigned-by-signed dot operation directly.
+  if (CTX->HostFeatures.SupportsVectorByteDot || CTX->HostFeatures.SupportsI8MM) {
     if (!Saturating) {
       return _VUSDot(Size, Acc, Src1, Src2);
     }
 
+    // Each four-byte dot product fits in signed i32; apply the instruction's
+    // signed saturating accumulation only after the complete group is summed.
     auto DotProduct = _VUSDot(Size, LoadZeroVector(Size), Src1, Src2);
     return _VSQAdd(Size, OpSize::i32Bit, Acc, DotProduct);
   }
@@ -4139,7 +4427,8 @@ void OpDispatchBuilder::ExtendVectorElements(OpcodeArgs, IR::OpSize ElementSize,
 }
 
 Ref OpDispatchBuilder::VectorRoundImpl(OpSize Size, IR::OpSize ElementSize, Ref Src, uint64_t Mode) {
-  return _Vector_FToI(Size, ElementSize, Src, TranslateRoundType(Mode));
+  const bool SuppressPrecision = (Mode & (1U << 3)) != 0;
+  return _Vector_FToI(Size, ElementSize, Src, TranslateRoundType(Mode), true, SuppressPrecision);
 }
 
 void OpDispatchBuilder::VectorRound(OpcodeArgs, IR::OpSize ElementSize) {
@@ -4961,6 +5250,12 @@ void OpDispatchBuilder::VCVTPS2PHOp(OpcodeArgs) {
   Ref Src = LoadSourceFPR(Op, Op->Src[0], Op->Flags);
 
   Ref Result = nullptr;
+#if defined(ARCHITECTURE_wasm64)
+  // This dispatcher handles the XMM-width form. The AVX dispatcher supplies
+  // both halves for the eight-lane YMM form.
+  LOGMAN_THROW_A_FMT(SrcSize == OpSize::i128Bit, "Wasm VCVTPS2PH vector path expects a 128-bit source");
+  Result = _WasmFToHalf(Src, LoadZeroVector(OpSize::i128Bit), 4, UseMXCSR ? 4 : (Imm8 & 0b11));
+#else
   if (UseMXCSR) {
     Result = _Vector_FToF(SrcSize, OpSize::i16Bit, Src, OpSize::i32Bit);
   } else {
@@ -4974,6 +5269,7 @@ void OpDispatchBuilder::VCVTPS2PHOp(OpcodeArgs) {
     Result = _Vector_FToF(SrcSize, OpSize::i16Bit, Src, OpSize::i32Bit);
     _PopRoundingMode(SavedFPCR);
   }
+#endif
 
   // We need to eliminate upper junk if we're storing into a register with
   // a 256-bit source (VCVTPS2PH's destination for registers is an XMM).
@@ -5869,6 +6165,12 @@ OpDispatchBuilder::RefVSIB OpDispatchBuilder::LoadVSIB(const X86Tables::DecodedO
 }
 
 void OpDispatchBuilder::VPGATHER(OpcodeArgs, OpSize AddrElementSize) {
+#if defined(ARCHITECTURE_wasm64)
+  // Wasm keeps one instruction-wide restart record and lowers the 256-bit
+  // operation through the 128-bit split path in AVX128_VPGATHER.
+  AVX128_VPGATHER(Op, AddrElementSize);
+  return;
+#endif
   LOGMAN_THROW_A_FMT(AddrElementSize == OpSize::i32Bit || AddrElementSize == OpSize::i64Bit, "Unknown address element size");
 
   const auto Size = OpSizeFromDst(Op);

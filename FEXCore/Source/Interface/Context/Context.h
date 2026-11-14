@@ -24,8 +24,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
+#include <memory>
 #include <optional>
 #include <shared_mutex>
+#include <unordered_map>
 
 namespace FEXCore {
 class SignalDelegator;
@@ -39,6 +41,10 @@ namespace Core {
 
 namespace CPU {
   class Dispatcher;
+#if defined(ARCHITECTURE_wasm64)
+  class CodeManager;
+  class WasmGuestAddressSpace;
+#endif
 } // namespace CPU
 
 namespace HLE {
@@ -137,6 +143,19 @@ public:
 
 class ContextImpl final : public FEXCore::Context::Context, public CPU::SharedCodeBufferManager {
 public:
+#if defined(ARCHITECTURE_wasm64)
+  FEX_DEFAULT_VISIBILITY CPU::WasmGuestAddressSpace& GetWasmAddressSpace();
+  CPU::CodeManager& GetWasmCodeManager(Core::InternalThreadState* Thread);
+  std::optional<CPU::CodeHandle> CompileWasmBlock(Core::CpuStateFrame* Frame, uint64_t GuestRIP, uint64_t MaxInst = 0);
+  uint64_t RunWasmSignalHandler(FEXCore::Core::InternalThreadState* Thread) override;
+
+private:
+  struct WasmThreadRuntime;
+  std::unordered_map<Core::InternalThreadState*, std::shared_ptr<WasmThreadRuntime>> WasmRuntimes;
+  std::shared_ptr<CPU::WasmGuestAddressSpace> WasmAddressSpace;
+
+public:
+#endif
   // Context base class implementation.
   bool InitCore() override;
 

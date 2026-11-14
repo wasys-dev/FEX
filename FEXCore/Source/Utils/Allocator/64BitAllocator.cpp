@@ -3,6 +3,7 @@
 #include "Utils/Allocator/HostAllocator.h"
 #include "Utils/Allocator/IntrusiveArenaAllocator.h"
 #include <FEXCore/Utils/Allocator.h>
+#include <FEXCore/Utils/AllocatorHooks.h>
 #include <FEXCore/Utils/LogManager.h>
 #include <FEXCore/Utils/MathUtils.h>
 #include <FEXCore/Utils/SignalScopeGuards.h>
@@ -161,7 +162,9 @@ private:
     const size_t SizeOfLiveRegion =
       FEXCore::AlignUp(LiveVMARegion::GetFEXManagedVMARegionSize(ReservedRegion->RegionSize), FEXCore::Utils::FEX_PAGE_SIZE);
 
-    auto Res = mprotect(reinterpret_cast<void*>(ReservedRegion->Base), SizeOfLiveRegion, PROT_READ | PROT_WRITE);
+    auto Res = FEXCore::Allocator::Internal::ProtectMemory(
+      reinterpret_cast<void*>(ReservedRegion->Base), SizeOfLiveRegion,
+      PROT_READ | PROT_WRITE);
     LOGMAN_THROW_A_FMT(Res != -1, "Couldn't mprotect region: {} '{}' Likely occurs when running out of memory or Maximum VMAs", errno,
                        strerror(errno));
 
@@ -502,7 +505,11 @@ void OSAllocator_64Bit::AllocateMemoryRegions(fextl::vector<FEXCore::Allocator::
     }
 
     // Allocate up to 64 MiB the first allocation for an intrusive allocator
-    mprotect(it.Ptr, ObjectAllocSize, PROT_READ | PROT_WRITE);
+    const auto ProtectResult = FEXCore::Allocator::Internal::ProtectMemory(
+      it.Ptr, ObjectAllocSize, PROT_READ | PROT_WRITE);
+    LOGMAN_THROW_A_FMT(ProtectResult != -1,
+                       "Couldn't mprotect region: {} Likely occurs when running out of memory or Maximum VMAs",
+                       errno);
 
     // This enables the kernel to use transparent large pages in the allocator which can reduce memory pressure
     ::madvise(it.Ptr, ObjectAllocSize, MADV_HUGEPAGE);

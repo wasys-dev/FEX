@@ -9,6 +9,10 @@ $end_info$
 #include "LinuxSyscalls/x64/Syscalls.h"
 #include "LinuxSyscalls/x32/Syscalls.h"
 
+#if defined(ARCHITECTURE_wasm64)
+#include "FEXWasm/UserMemory.h"
+#endif
+
 #include <FEXCore/Utils/LogManager.h>
 
 #include <cstring>
@@ -37,35 +41,47 @@ void RegisterInfo(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_IMPL(uname, [](FEXCore::Core::CpuStateFrame* Frame, struct utsname* buf) -> uint64_t {
     auto Thread = FEX::HLE::ThreadManager::GetStateObjectFromCPUState(Frame);
 
-    struct utsname Local {};
-    if (::uname(&Local) == 0) {
-      memcpy(buf->nodename, Local.nodename, sizeof(Local.nodename));
-      static_assert(sizeof(Local.nodename) <= sizeof(buf->nodename));
-      memcpy(buf->domainname, Local.domainname, sizeof(Local.domainname));
-      static_assert(sizeof(Local.domainname) <= sizeof(buf->domainname));
+#if defined(ARCHITECTURE_wasm64)
+    struct utsname GuestBuffer {};
+    struct utsname* Output = &GuestBuffer;
+#else
+    struct utsname* Output = buf;
+#endif
+
+    struct utsname HostUname {};
+    if (::uname(&HostUname) == 0) {
+      memcpy(Output->nodename, HostUname.nodename, sizeof(HostUname.nodename));
+      static_assert(sizeof(HostUname.nodename) <= sizeof(Output->nodename));
+      memcpy(Output->domainname, HostUname.domainname, sizeof(HostUname.domainname));
+      static_assert(sizeof(HostUname.domainname) <= sizeof(Output->domainname));
     } else {
-      strcpy(buf->nodename, "FEXCore");
-      LogMan::Msg::EFmt("Couldn't determine host nodename. Defaulting to '{}'", buf->nodename);
+      strcpy(Output->nodename, "FEXCore");
+      LogMan::Msg::EFmt("Couldn't determine host nodename. Defaulting to '{}'", Output->nodename);
     }
-    strcpy(buf->sysname, "Linux");
+    strcpy(Output->sysname, "Linux");
     uint32_t GuestVersion = FEX::HLE::_SyscallHandler->GetGuestKernelVersion();
     if (Thread->persona & UNAME26) {
       // Kernel version converts from 6.x.y to 2.6.60+x.
       GuestVersion = FEX::LinuxVersion::KernelVersion(2, 6, 60 + FEX::LinuxVersion::KernelMinor(GuestVersion));
     }
-    snprintf(buf->release, sizeof(buf->release), "%d.%d.%d", FEX::LinuxVersion::KernelMajor(GuestVersion),
+    snprintf(Output->release, sizeof(Output->release), "%d.%d.%d", FEX::LinuxVersion::KernelMajor(GuestVersion),
              FEX::LinuxVersion::KernelMinor(GuestVersion), FEX::LinuxVersion::KernelPatch(GuestVersion));
 
     const char version[] = "#" GIT_DESCRIBE_STRING " SMP " __DATE__ " " __TIME__;
-    strcpy(buf->version, version);
-    static_assert(sizeof(version) <= sizeof(buf->version), "uname version define became too large!");
+    strcpy(Output->version, version);
+    static_assert(sizeof(version) <= sizeof(Output->version), "uname version define became too large!");
     if (Thread->persona & PER_LINUX32) {
       // Tell the guest that we are a 32bit kernel
-      strcpy(buf->machine, "i686");
+      strcpy(Output->machine, "i686");
     } else {
       // Tell the guest that we are a 64bit kernel
-      strcpy(buf->machine, "x86_64");
+      strcpy(Output->machine, "x86_64");
     }
+#if defined(ARCHITECTURE_wasm64)
+    if (FEXWasmCopyToUser(buf, Output, sizeof(*Output)) != 0) {
+      return -EFAULT;
+    }
+#endif
     return 0;
   });
 

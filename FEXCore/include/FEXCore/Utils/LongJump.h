@@ -3,13 +3,20 @@
 #include <FEXCore/Utils/CompilerDefs.h>
 
 #include <cstdint>
+#if defined(ARCHITECTURE_wasm64)
+#include <csetjmp>
+#endif
 
 // Reimplementation of longjmp without glibc fortification checks.
 // This is useful when false positives need to be avoided or when using
 // a libc implementation that does not implement std::longjmp.
 namespace FEXCore::UncheckedLongJump {
 // JumpBuf definition needs to be public because the frontend needs to understand it.
-#if defined(ARCHITECTURE_arm64)
+#if defined(ARCHITECTURE_wasm64)
+struct JumpBuf {
+  std::jmp_buf Native;
+};
+#elif defined(ARCHITECTURE_arm64)
 struct JumpBuf {
   // All the registers that are required by AAPCS64 to save.
   // GPRs
@@ -33,7 +40,17 @@ struct JumpBuf {
 };
 #endif
 
+#if !defined(ARCHITECTURE_wasm64)
 [[nodiscard]] FEX_DEFAULT_VISIBILITY uint64_t SetJump(JumpBuf& Buffer);
 [[noreturn]] FEX_DEFAULT_VISIBILITY void LongJump(const JumpBuf& Buffer, uint64_t Value);
 FEX_DEFAULT_VISIBILITY void ManuallyLoadJumpBuf(const JumpBuf& Buffer, uint64_t Value, uint64_t* GPRs, __uint128_t* FPRs, uint64_t* PC);
+#else
+[[noreturn]] FEX_DEFAULT_VISIBILITY void LongJump(JumpBuf& Buffer, uint64_t Value);
+#endif
 } // namespace FEXCore::UncheckedLongJump
+
+#if defined(ARCHITECTURE_wasm64)
+#define FEX_UNCHECKED_SETJUMP(Buffer) setjmp((Buffer).Native)
+#else
+#define FEX_UNCHECKED_SETJUMP(Buffer) FEXCore::UncheckedLongJump::SetJump(Buffer)
+#endif

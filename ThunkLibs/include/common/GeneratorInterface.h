@@ -2,6 +2,9 @@ namespace fexgen {
 struct returns_guest_pointer {};
 struct custom_host_impl {};
 struct custom_guest_entrypoint {};
+// Opt-in packet extension that carries the guest errno value across this thunk.
+// It is active only when thunkgen is invoked with --wasm-errno-abi-v1.
+struct propagate_errno {};
 
 struct generate_guest_symtable {};
 struct indirect_guest_calls {};

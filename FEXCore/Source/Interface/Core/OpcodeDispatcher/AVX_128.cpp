@@ -12,6 +12,7 @@ $end_info$
 #include "Interface/Core/OpcodeDispatcher.h"
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <tuple>
 #include <utility>
@@ -131,6 +132,20 @@ void OpDispatchBuilder::AVX128_VMOVAPS(OpcodeArgs) {
   // Reg <- Mem or Reg <- Reg
   const auto SrcSize = GetSrcSize(Op);
   const auto Is128Bit = SrcSize == Core::CPUState::XMM_SSE_REG_SIZE;
+
+#if defined(ARCHITECTURE_wasm64)
+  // The VEX aligned move encodings require alignment matching the vector
+  // width. Keep register-to-register moves free of address checks and check a
+  // memory operand before any part of a load/store is emitted.
+  const auto Alignment = Is128Bit ? 16 : 32;
+  if (IsOperandMem(Op->Src[0], true)) {
+    const Ref Address = MakeSegmentAddress(Op, Op->Src[0]);
+    _WasmCheckAlignment(Address, Alignment);
+  } else if (IsOperandMem(Op->Dest, false)) {
+    const Ref Address = MakeSegmentAddress(Op, Op->Dest);
+    _WasmCheckAlignment(Address, Alignment);
+  }
+#endif
 
   if (Is128Bit) {
     // Zero upper 128-bits
@@ -357,12 +372,20 @@ void OpDispatchBuilder::AVX128_MOVVectorNT(OpcodeArgs) {
     ///< MOVNTDQA load non-temporal comes from SSE4.1 and is extended by AVX/AVX2.
     RefPair Src {};
     Ref SrcAddr = LoadSourceGPR(Op, Op->Src[0], Op->Flags, {.LoadData = false});
+#if defined(__wasm__)
+    Src.Low = _WasmVLoadNonTemporal(OpSize::i128Bit, SrcAddr, 0, Is128Bit ? 16 : 32);
+#else
     Src.Low = _VLoadNonTemporal(OpSize::i128Bit, SrcAddr, 0);
+#endif
 
     if (Is128Bit) {
       Src.High = LoadZeroVector(OpSize::i128Bit);
     } else {
+#if defined(__wasm__)
+      Src.High = _WasmVLoadNonTemporal(OpSize::i128Bit, SrcAddr, 16, 16);
+#else
       Src.High = _VLoadNonTemporal(OpSize::i128Bit, SrcAddr, 16);
+#endif
     }
     AVX128_StoreResult_WithOpSize(Op, Op->Dest, Src);
   } else {
@@ -644,7 +667,9 @@ void OpDispatchBuilder::AVX128_UCOMISx(OpcodeArgs, IR::OpSize ElementSize) {
     Src2.Low = LoadSourceFPR_WithOpSize(Op, Op->Src[0], SrcSize, Op->Flags);
   }
 
-  Comiss(ElementSize, Src1.Low, Src2.Low);
+  // The VEX dispatch index packs map/prefix above the original opcode byte;
+  // OPRaw is not populated by this decoder path.
+  Comiss(ElementSize, Src1.Low, Src2.Low, (Op->OP & 0xff) == 0x2f);
 }
 
 void OpDispatchBuilder::AVX128_VectorScalarInsertALU(OpcodeArgs, FEXCore::IR::IROps IROp, IR::OpSize ElementSize) {
@@ -1314,9 +1339,11 @@ void OpDispatchBuilder::AVX128_InsertScalarRound(OpcodeArgs, IR::OpSize ElementS
   }
 
   // If OpSize == ElementSize then it only does the lower scalar op
-  const auto SourceMode = TranslateRoundType(Op->Src[2].Literal());
+  const auto Mode = Op->Src[2].Literal();
+  const auto SourceMode = TranslateRoundType(Mode);
+  const bool SuppressPrecision = (Mode & (1U << 3)) != 0;
 
-  Ref Result = _VFToIScalarInsert(OpSize::i128Bit, ElementSize, Src1.Low, Src2.Low, SourceMode, false);
+  Ref Result = _VFToIScalarInsert(OpSize::i128Bit, ElementSize, Src1.Low, Src2.Low, SourceMode, false, SuppressPrecision);
   AVX128_StoreResult_WithOpSize(Op, Op->Dest, AVX128_Zext(Result));
 }
 
@@ -1616,12 +1643,20 @@ void OpDispatchBuilder::AVX128_VMASKMOVImpl(OpcodeArgs, IR::OpSize ElementSize, 
     auto Address = MakeAddress(DataOp);
 
     RefPair Result {};
+#if defined(ARCHITECTURE_wasm64)
+    Result.Low = _WasmLoadVectorMasked(OpSize::i128Bit, ElementSize, Mask.Low, Address, Invalid(), MemOffsetType::SXTX, 1);
+#else
     Result.Low = _VLoadVectorMasked(OpSize::i128Bit, ElementSize, Mask.Low, Address, Invalid(), MemOffsetType::SXTX, 1);
+#endif
 
     if (Is128Bit) {
       Result.High = LoadZeroVector(OpSize::i128Bit);
     } else {
+#if defined(ARCHITECTURE_wasm64)
+      Result.High = _WasmLoadVectorMasked(OpSize::i128Bit, ElementSize, Mask.High, Address, _InlineConstant(16), MemOffsetType::SXTX, 1);
+#else
       Result.High = _VLoadVectorMasked(OpSize::i128Bit, ElementSize, Mask.High, Address, _InlineConstant(16), MemOffsetType::SXTX, 1);
+#endif
     }
     AVX128_StoreResult_WithOpSize(Op, Op->Dest, Result);
   }
@@ -2213,12 +2248,15 @@ void OpDispatchBuilder::AVX128_VPGATHER(OpcodeArgs, OpSize AddrElementSize) {
   auto VSIB = AVX128_LoadVSIB(Op, Op->Src[0], Op->Flags, NeedsHighAddrBytes);
   auto Mask = AVX128_LoadSource_WithOpSize(Op, Op->Src[1], Op->Flags, !Is128Bit);
 
+  RefPair Result {};
+#if defined(ARCHITECTURE_wasm64)
+  Result = WasmVPGather(Op, Size, ElementLoadSize, AddrElementSize, Dest, Mask, VSIB);
+#else
   bool NeedsSVEScale = (VSIB.Scale == 2 || VSIB.Scale == 8) || (VSIB.BaseAddr == Invalid() && VSIB.Scale != 1);
 
   const bool NeedsExplicitSVEPath =
     CTX->HostFeatures.SupportsSVE128 && AddrElementSize == OpSize::i32Bit && ElementLoadSize == OpSize::i32Bit && NeedsSVEScale;
 
-  RefPair Result {};
   if (NeedsExplicitSVEPath) {
     // Special case for VGATHERDPS/VPGATHERDD (32-bit addresses loading 32-bit elements) that can't use the SVE codepath.
     // The problem is due to the scale not matching SVE limitations, we need to prescale the addresses to be 64-bit.
@@ -2253,6 +2291,7 @@ void OpDispatchBuilder::AVX128_VPGATHER(OpcodeArgs, OpSize AddrElementSize) {
   } else {
     Result = AVX128_VPGatherImpl(Op, Size, ElementLoadSize, AddrElementSize, Dest, Mask, VSIB);
   }
+#endif
   AVX128_StoreResult_WithOpSize(Op, Op->Dest, Result);
 
   ///< Assume non-faulting behaviour and clear the mask register.
@@ -2304,6 +2343,10 @@ void OpDispatchBuilder::AVX128_VCVTPS2PH(OpcodeArgs) {
 
   RefPair Result {};
 
+#if defined(ARCHITECTURE_wasm64)
+  Result.Low = _WasmFToHalf(Src.Low, Is128BitSrc ? LoadZeroVector(OpSize::i128Bit) : Src.High, Is128BitSrc ? 4 : 8,
+                            UseMXCSR ? 4 : (Imm8 & 0b11));
+#else
   Ref OldFPCR {};
   if (!UseMXCSR) {
     // No ARM float conversion instructions allow passing in
@@ -2322,6 +2365,7 @@ void OpDispatchBuilder::AVX128_VCVTPS2PH(OpcodeArgs) {
   if (!UseMXCSR) {
     _PopRoundingMode(OldFPCR);
   }
+#endif
 
   // We need to zero the upper 128 bits if we're storing into a register
   if (Op->Dest.IsGPR()) {

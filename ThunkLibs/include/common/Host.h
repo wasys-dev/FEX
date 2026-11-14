@@ -11,9 +11,15 @@ $end_info$
 #include <cstdlib>
 #include <cstring>
 #include <dlfcn.h>
+#include <limits>
 #include <optional>
 
 #include "PackedArguments.h"
+
+#if defined(__wasm__)
+#include "FEXWasm/CallbackPacker.h"
+#include "FEXWasm/CallbackPacket.h"
+#endif
 
 // Import FEX::HLE functions for use in host thunk libraries.
 //
@@ -68,12 +74,16 @@ typedef void fex_call_callback_t(uintptr_t callback, void* arg0, void* arg1);
     init_fn();                                         \
   }
 
+#if defined(__wasm__)
+using GuestcallInfo = FEXCore::CPU::CallbackInstanceInfo;
+#else
 struct GuestcallInfo {
   uintptr_t HostPacker;
   void (*CallCallback)(uintptr_t GuestUnpacker, uintptr_t GuestTarget, void* argsrv);
   uintptr_t GuestUnpacker;
   uintptr_t GuestTarget;
 };
+#endif
 
 // Helper macro for reading an internal argument passed through the `r11`
 // host register. This macro must be placed at the very beginning of
@@ -541,17 +551,35 @@ public:
 
 template<typename Result, typename... Args>
 struct CallbackUnpack<Result(Args...)> {
+#if defined(__wasm__)
+  static Result CallGuestPtr(GuestcallInfo* guestcall, Args... args) {
+#else
   static Result CallGuestPtr(Args... args) {
     GuestcallInfo* guestcall;
     LOAD_INTERNAL_GUESTPTR_VIA_CUSTOM_ABI(guestcall);
+#endif
 
-#ifndef IS_32BIT_THUNK
+#if defined(__wasm__)
+    if (!guestcall || !guestcall->CallCallback) {
+      // A callback can outlive the guest module's registration. Fail closed
+      // instead of calling through a stale or absent instance descriptor.
+      std::abort();
+    }
+#endif
+
+#if !defined(IS_32BIT_THUNK) || defined(__wasm__)
     PackedArguments<Result, guest_layout<Args>...> packed_args = {to_guest(to_host_layout(args))...};
 #else
     GuestStackBumpAllocator GuestStack;
     auto& packed_args = *GuestStack.New<PackedArguments<Result, guest_layout<Args>...>>(to_guest(to_host_layout(args))...);
 #endif
+#if defined(__wasm__)
+    if (!FEXWasmInvokeGuestCallbackPacket(guestcall, &packed_args, sizeof(packed_args), alignof(decltype(packed_args)))) {
+      throw FEXWasmCallbackPacketFault {};
+    }
+#else
     guestcall->CallCallback(guestcall->GuestUnpacker, guestcall->GuestTarget, &packed_args);
+#endif
 
     if constexpr (!std::is_void_v<Result>) {
       return packed_args.rv;
@@ -642,20 +670,45 @@ struct GuestWrapperForHostFunction<Result(Args...), GuestArgs...> {
 
 template<typename FuncType>
 void MakeHostTrampolineForGuestFunctionAt(uintptr_t GuestTarget, uintptr_t GuestUnpacker, FuncType** Func) {
+#if defined(__wasm__)
+  const auto* Signature = FEXCore::CPU::GetWasmCallbackSignature<FuncType, &CallbackUnpack<FuncType>::CallGuestPtr>();
+  *Func = reinterpret_cast<FuncType*>(
+    FEX::HLE::MakeHostTrampolineForGuestFunction(const_cast<void*>(static_cast<const void*>(Signature)), GuestTarget, GuestUnpacker));
+#else
   *Func = (FuncType*)FEX::HLE::MakeHostTrampolineForGuestFunction((void*)&CallbackUnpack<FuncType>::CallGuestPtr, GuestTarget, GuestUnpacker);
+#endif
 }
 
 template<typename F>
-void FinalizeHostTrampolineForGuestFunction(F* PreallocatedTrampolineForGuestFunction) {
+F* FinalizeHostTrampolineForGuestFunction(F* PreallocatedTrampolineForGuestFunction) {
+#if defined(__wasm__)
+  const auto* Signature = FEXCore::CPU::GetWasmCallbackSignature<F, &CallbackUnpack<F>::CallGuestPtr>();
+  return reinterpret_cast<F*>(FEX::HLE::FinalizeHostTrampolineForGuestFunction(
+    (FEX::HLE::HostToGuestTrampolinePtr*)PreallocatedTrampolineForGuestFunction, const_cast<void*>(static_cast<const void*>(Signature))));
+#else
   FEX::HLE::FinalizeHostTrampolineForGuestFunction((FEX::HLE::HostToGuestTrampolinePtr*)PreallocatedTrampolineForGuestFunction,
                                                    (void*)&CallbackUnpack<F>::CallGuestPtr);
+  return PreallocatedTrampolineForGuestFunction;
+#endif
 }
 
 template<typename F>
+#if defined(__wasm__)
+void FinalizeHostTrampolineForGuestFunction(guest_layout<F*>& PreallocatedTrampolineForGuestFunction) {
+  using GuestPointer = typename guest_layout<F*>::type;
+  const uintptr_t CanonicalFunction = reinterpret_cast<uintptr_t>(
+    FinalizeHostTrampolineForGuestFunction(reinterpret_cast<F*>(uintptr_t {PreallocatedTrampolineForGuestFunction.data})));
+  if (CanonicalFunction > static_cast<uintptr_t>(std::numeric_limits<GuestPointer>::max())) {
+    std::abort();
+  }
+  PreallocatedTrampolineForGuestFunction.data = static_cast<GuestPointer>(CanonicalFunction);
+}
+#else
 void FinalizeHostTrampolineForGuestFunction(guest_layout<F*> PreallocatedTrampolineForGuestFunction) {
   FEX::HLE::FinalizeHostTrampolineForGuestFunction((FEX::HLE::HostToGuestTrampolinePtr*)PreallocatedTrampolineForGuestFunction.data,
                                                    (void*)&CallbackUnpack<F>::CallGuestPtr);
 }
+#endif
 
 // In the case of the thunk host_loader being the default, FEX need to use dlsym with RTLD_DEFAULT.
 // If FEX queried the symbol object directly then it wouldn't follow symbol overriding rules.

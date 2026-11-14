@@ -12,7 +12,9 @@ $end_info$
 #include "Common/FEXServerClient.h"
 #include "Common/FileMappingBaseAddress.h"
 
+#include <cstdint>
 #include <filesystem>
+#include <limits>
 #include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/personality.h>
@@ -21,7 +23,15 @@ $end_info$
 #include "LinuxSyscalls/Syscalls.h"
 #include "LinuxSyscalls/SignalDelegator.h"
 
+#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+#include "FEXWasm/SoftwareMappings.h"
+#include "FEXWasm/GuestSharedMemoryMapping.h"
+#include "FEXWasm/GuestRemap.h"
+#include "FEXWasm/GuestFileMappings.h"
+#endif
+
 #include <FEXCore/Debug/InternalThreadState.h>
+#include <FEXCore/Utils/AllocatorHooks.h>
 #include <FEXCore/Utils/LogManager.h>
 #include <FEXCore/Utils/MathUtils.h>
 #include <FEXCore/Utils/SignalScopeGuards.h>
@@ -30,6 +40,7 @@ $end_info$
 #include <Linux/Utils/ELFParser.h>
 
 namespace FEX::HLE {
+#if !defined(ARCHITECTURE_wasm64)
 static void HandleSegfaultForCodeCacheFinalization(FEXCore::Core::InternalThreadState& Thread, FEXCore::MappedCodeCacheFile& Code,
                                                    uintptr_t FaultAddress) {
   FEXCORE_PROFILE_SCOPED("Load code cache page");
@@ -40,12 +51,22 @@ static void HandleSegfaultForCodeCacheFinalization(FEXCore::Core::InternalThread
     Thread.CTX->GetCodeCache().FinalizeCodePages(Code, RangeToFinalize);
   }
 }
+#endif
 
 // Handles segfaults from:
 // - call-ret shadow stack overflow
 // - guest-side self-modifying code (SMC)
 // - lazy loading of mapped code cache pages
 bool SyscallHandler::HandleSegfault(FEXCore::Core::InternalThreadState* Thread, int Signal, void* info, void* ucontext) {
+#if defined(ARCHITECTURE_wasm64)
+  // Wasm has no native guest PC or host shadow-stack guard to recover here.
+  // Its SMC checks are performed by the generated Wasm code itself.
+  (void)Thread;
+  (void)Signal;
+  (void)info;
+  (void)ucontext;
+  return false;
+#else
   const auto FaultAddress = (uintptr_t)((siginfo_t*)info)->si_addr;
 
   auto ThreadObject = FEX::HLE::ThreadManager::GetStateObjectFromFEXCoreThread(Thread);
@@ -131,9 +152,16 @@ bool SyscallHandler::HandleSegfault(FEXCore::Core::InternalThreadState* Thread, 
 
     return true;
   }
+#endif
 }
 
 void SyscallHandler::MarkGuestExecutableRange(FEXCore::Core::InternalThreadState* Thread, uint64_t Start, uint64_t Length) {
+#if defined(ARCHITECTURE_wasm64)
+  // Wasm compilation records ranges in LookupCache and validates each guest
+  // instruction's bytes. Reaching the native protection path is a backend
+  // configuration error.
+  ERROR_AND_DIE_FMT("Wasm code tracking requires instruction-byte validation (start={:#x}, length={})", Start, Length);
+#else
   const auto Base = Start & FEXCore::Utils::FEX_PAGE_MASK;
   const auto Top = FEXCore::AlignUp(Start + Length, FEXCore::Utils::FEX_PAGE_SIZE);
 
@@ -193,6 +221,7 @@ void SyscallHandler::MarkGuestExecutableRange(FEXCore::Core::InternalThreadState
       }
     }
   }
+#endif
 }
 
 void SyscallHandler::InvalidateGuestCodeRange(FEXCore::Core::InternalThreadState* Thread, uint64_t Start, uint64_t Length) {
@@ -301,7 +330,46 @@ LoadCodeCache(FEXCore::Core::InternalThreadState& Thread, VMATracking::VMATracki
 
 void* SyscallHandler::GuestMmap(bool Is64Bit, FEXCore::Core::InternalThreadState* Thread, void* addr, size_t length, int prot, int flags,
                                 int fd, off_t offset) {
+#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+  constexpr std::uint64_t Guest32AddressLimit = std::uint64_t {1} << 32;
+  constexpr std::uint64_t GuestMap32AddressLimit = std::uint64_t {1} << 31;
+  constexpr std::uint32_t GuestMapFixedNoReplace = 0x100000;
+  const bool Fixed = (flags & MAP_FIXED) != 0 || (static_cast<std::uint32_t>(flags) & GuestMapFixedNoReplace) != 0;
+  const bool Map32Bit = Is64Bit && (flags & X86_64_MAP_32BIT) != 0 && !Fixed;
+  const std::uint64_t GuestAddressLimit = Is64Bit ? (Map32Bit ? GuestMap32AddressLimit : TASK_MAX_64BIT) : Guest32AddressLimit;
+  if (Fixed) {
+    const std::uint64_t GuestAddress = reinterpret_cast<std::uintptr_t>(addr);
+    if (length > std::numeric_limits<std::uint64_t>::max() - (FEXCore::Utils::FEX_PAGE_SIZE - 1)) {
+      return reinterpret_cast<void*>(-ENOMEM);
+    }
+    const std::uint64_t RoundedLength = FEXCore::AlignUp(static_cast<std::uint64_t>(length), FEXCore::Utils::FEX_PAGE_SIZE);
+    if (GuestAddress >= GuestAddressLimit || RoundedLength > GuestAddressLimit - GuestAddress) {
+      return reinterpret_cast<void*>(-ENOMEM);
+    }
+  }
+  if ((static_cast<uint64_t>(offset) & (FEXCore::Utils::FEX_PAGE_SIZE - 1)) != 0) {
+    return reinterpret_cast<void*>(-EINVAL);
+  }
+  if ((flags & MAP_ANONYMOUS) == 0) {
+    const std::uint64_t FileGuestAddressLimit = GuestAddressLimit < TASK_MAX_64BIT ? GuestAddressLimit : 0;
+    return reinterpret_cast<void*>(
+      WasmMapGuestPrivateFile(CTX, this, Thread, reinterpret_cast<uint64_t>(addr), length, prot, flags, fd, offset, FileGuestAddressLimit));
+  }
+  const std::uint64_t AnonymousGuestAddressLimit = GuestAddressLimit < TASK_MAX_64BIT ? GuestAddressLimit : 0;
+  return reinterpret_cast<void*>(
+    WasmMapGuestAnonymous(CTX, this, Thread, reinterpret_cast<uint64_t>(addr), length, prot, flags, AnonymousGuestAddressLimit));
+#endif
   LOGMAN_THROW_A_FMT(Is64Bit || (length >> 32) == 0, "values must fit to 32 bits");
+
+  int HostProt = prot;
+#if defined(ARCHITECTURE_wasm64)
+  // Guest x86 instruction bytes live in ordinary Wasm linear memory. The
+  // frontend tracks guest execute permission separately, while the host
+  // kernel cannot map that linear-memory data as native executable code.
+  if (HostProt & PROT_EXEC) {
+    HostProt = (HostProt & ~PROT_EXEC) | PROT_READ;
+  }
+#endif
 
   uint64_t Result;
   size_t Size = FEXCore::AlignUp(length, FEXCore::Utils::FEX_PAGE_SIZE);
@@ -318,13 +386,13 @@ void* SyscallHandler::GuestMmap(bool Is64Bit, FEXCore::Core::InternalThreadState
 
     bool Map32Bit = !Is64Bit || (flags & FEX::HLE::X86_64_MAP_32BIT);
     if (Map32Bit) {
-      Result = (uint64_t)Get32BitAllocator()->Mmap((void*)addr, length, prot, flags, fd, offset);
+      Result = (uint64_t)Get32BitAllocator()->Mmap((void*)addr, length, HostProt, flags, fd, offset);
       if (FEX::HLE::HasSyscallError(Result)) {
         return reinterpret_cast<void*>(Result);
       }
       LOGMAN_THROW_A_FMT(Is64Bit || (Result >> 32) == 0 || (Result >> 32) == 0xFFFFFFFF, "values must fit to 32 bits");
     } else {
-      Result = reinterpret_cast<uint64_t>(::mmap(reinterpret_cast<void*>(addr), length, prot, flags, fd, offset));
+      Result = reinterpret_cast<uint64_t>(::mmap(reinterpret_cast<void*>(addr), length, HostProt, flags, fd, offset));
       if (Result == ~0ULL) {
         return reinterpret_cast<void*>(-errno);
       }
@@ -350,6 +418,9 @@ void* SyscallHandler::GuestMmap(bool Is64Bit, FEXCore::Core::InternalThreadState
 }
 
 uint64_t SyscallHandler::GuestMunmap(bool Is64Bit, FEXCore::Core::InternalThreadState* Thread, void* addr, uint64_t length) {
+#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+  return WasmUnmapGuestMemory(CTX, this, Thread, reinterpret_cast<uint64_t>(addr), length);
+#endif
   LOGMAN_THROW_A_FMT(Is64Bit || (reinterpret_cast<uintptr_t>(addr) >> 32) == 0, "values must fit to 32 bits: {}", fmt::ptr(addr));
   LOGMAN_THROW_A_FMT(Is64Bit || (length >> 32) == 0, "values must fit to 32 bits");
 
@@ -389,6 +460,12 @@ uint64_t SyscallHandler::GuestMunmap(bool Is64Bit, FEXCore::Core::InternalThread
 
 uint64_t SyscallHandler::GuestMremap(bool Is64Bit, FEXCore::Core::InternalThreadState* Thread, void* old_address, size_t old_size,
                                      size_t new_size, int flags, void* new_address) {
+#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+  constexpr std::uint64_t Guest32AddressLimit = std::uint64_t {1} << 32;
+  const std::uint64_t GuestAddressLimit = Is64Bit ? TASK_MAX_64BIT : Guest32AddressLimit;
+  return WasmRemapGuestMemory(CTX, this, Thread, reinterpret_cast<uint64_t>(old_address), old_size, new_size, flags,
+                              reinterpret_cast<uint64_t>(new_address), GuestAddressLimit);
+#endif
   uint64_t Result {};
 
   {
@@ -466,11 +543,15 @@ int SyscallHandler::OpenCodeMapFile() {
 }
 
 uint64_t SyscallHandler::GuestMprotect(FEXCore::Core::InternalThreadState* Thread, void* addr, size_t len, int prot) {
+#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+  return WasmProtectGuestMemory(CTX, this, Thread, reinterpret_cast<uint64_t>(addr), len, prot);
+#endif
   uint64_t Result {};
 
   {
     auto lk = FEXCore::GuardSignalDeferringSection(VMATracking.Mutex, Thread);
-    Result = ::mprotect(addr, len, prot);
+
+    Result = FEXCore::Allocator::Internal::ProtectMemory(addr, len, prot);
     if (Result == -1) {
       return -errno;
     }
@@ -514,6 +595,14 @@ uint64_t SyscallHandler::GuestMprotect(FEXCore::Core::InternalThreadState* Threa
 }
 
 uint64_t SyscallHandler::GuestShmat(bool Is64Bit, FEXCore::Core::InternalThreadState* Thread, int shmid, const void* shmaddr, int shmflg) {
+#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+  if (!Is64Bit) {
+    const std::uint64_t GuestAddress = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(shmaddr));
+    return WasmAttachGuestSharedMemory(Thread ? Thread->CTX : nullptr, this, Thread, shmid, GuestAddress, shmflg,
+                                       0x1'0000'0000ULL);
+  }
+  return -EOPNOTSUPP;
+#endif
   uint64_t Result;
   uint64_t Length;
   bool PendingResourceDeletion;
@@ -549,6 +638,13 @@ uint64_t SyscallHandler::GuestShmat(bool Is64Bit, FEXCore::Core::InternalThreadS
 }
 
 uint64_t SyscallHandler::GuestShmdt(bool Is64Bit, FEXCore::Core::InternalThreadState* Thread, const void* shmaddr) {
+#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+  if (!Is64Bit) {
+    const std::uint64_t GuestAddress = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(shmaddr));
+    return WasmDetachGuestSharedMemory(Thread ? Thread->CTX : nullptr, this, Thread, GuestAddress);
+  }
+  return -EOPNOTSUPP;
+#endif
   uint64_t Result;
   uint64_t Length;
   bool PendingResourceDeletion;
@@ -738,6 +834,10 @@ SyscallHandler::TrackMmap(FEXCore::Core::InternalThreadState* Thread, uint64_t a
 }
 
 void SyscallHandler::AddVirtualPage(FEXCore::Core::InternalThreadState* Thread, uint64_t addr, size_t length, int prot) {
+#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+  WasmTrackGuestVirtualPage(CTX, this, Thread, addr, length, prot);
+  return;
+#endif
   auto lk = FEXCore::GuardSignalDeferringSectionWithFallback(VMATracking.Mutex, Thread);
   VMATracking.TrackVMARange(CTX, nullptr, addr, 0, length, VMATracking::VMAFlags::fromFlags(MAP_ANONYMOUS | MAP_PRIVATE),
                             VMATracking::VMAProt::fromProt(prot));
@@ -802,7 +902,7 @@ void SyscallHandler::TrackShmat(FEXCore::Core::InternalThreadState* Thread, int 
 }
 
 uint64_t SyscallHandler::TrackShmdt(FEXCore::Core::InternalThreadState* Thread, uint64_t shmaddr) {
-  return VMATracking.DeleteSHMRegion(CTX, reinterpret_cast<uintptr_t>(shmaddr));
+  return VMATracking.DeleteSHMRegion(CTX, static_cast<uintptr_t>(shmaddr));
 }
 
 void SyscallHandler::TrackMadvise(FEXCore::Core::InternalThreadState* Thread, uintptr_t Base, uintptr_t Size, int advice) {

@@ -15,6 +15,11 @@ $end_info$
 #include <array>
 #include <algorithm>
 #include <cstring>
+#if defined(ARCHITECTURE_wasm64)
+#include <atomic>
+#include <limits>
+#include <FEXWasm/InstructionFetch.h>
+#endif
 #include <FEXCore/Config/Config.h>
 #include <FEXCore/Core/X86Enums.h>
 #include <FEXCore/HLE/SyscallHandler.h>
@@ -82,7 +87,7 @@ Decoder::Decoder(FEXCore::Core::InternalThreadState* Thread)
   if (CTX->HostFeatures.SupportsAVX && CTX->HostFeatures.SupportsSVE256) {
     VEXTable = &FEXCore::X86Tables::VEXTableOps;
     VEXTableGroup = &FEXCore::X86Tables::VEXTableGroupOps;
-  } else if (CTX->HostFeatures.SupportsAVX) {
+  } else if (CTX->HostFeatures.SupportsAVX || CTX->HostFeatures.SupportsWasmSplitVEX) {
     VEXTable = &FEXCore::X86Tables::VEXTableOps_AVX128;
     VEXTableGroup = &FEXCore::X86Tables::VEXTableGroupOps_AVX128;
   }
@@ -101,6 +106,12 @@ bool Decoder::CheckRangeExecutable(uint64_t Address, uint64_t Size) {
     ExecutableRangeWritable = RangeInfo.Writable;
 
     if (RangeInfo.Size == 0) {
+#if defined(ARCHITECTURE_wasm64)
+      // Keep the first inaccessible byte. In particular, when a fetch spans
+      // adjacent executable ranges, Address has advanced to the first byte in
+      // the range that could not be fetched.
+      RecordInstructionFetchFaultAddress(Address);
+#endif
       return false;
     }
 
@@ -128,10 +139,38 @@ uint8_t Decoder::ReadByte() {
 }
 
 std::optional<uint8_t> Decoder::PeekByte(uint8_t Offset) {
+#if defined(ARCHITECTURE_wasm64)
+  uint64_t ByteAddress = CurrentGuestInstructionAddress;
+  const uint64_t ByteOffset = static_cast<uint64_t>(InstructionSize) + Offset;
+  if (ByteOffset > std::numeric_limits<uint64_t>::max() - ByteAddress) {
+    HitNonExecutableRange = true;
+    return std::nullopt;
+  }
+  ByteAddress += ByteOffset;
+#else
   uint64_t ByteAddress = reinterpret_cast<uint64_t>(InstStream.InstStream + InstructionSize + Offset);
+#endif
   if (CheckRangeExecutable(ByteAddress, 1)) {
+#if defined(ARCHITECTURE_wasm64)
+    if (InstStream.IsVSyscall) {
+      return InstStream.AdjustedInstStream[InstructionSize + Offset];
+    }
+
+    uint8_t Byte {};
+    uint64_t FaultAddress = ByteAddress;
+    if (FEXCore::CPU::FEXWasmReadGuestInstructionBytes(Thread, ByteAddress, &Byte, sizeof(Byte), &FaultAddress)) {
+      return Byte;
+    }
+    HitNonExecutableRange = true;
+    RecordInstructionFetchFaultAddress(FaultAddress);
+    return std::nullopt;
+#else
     return InstStream.AdjustedInstStream[InstructionSize + Offset];
+#endif
   } else {
+#if defined(ARCHITECTURE_wasm64)
+    HitNonExecutableRange = true;
+#endif
     return std::nullopt;
   }
 }
@@ -140,9 +179,35 @@ std::pair<uint64_t, bool> Decoder::ReadData(uint8_t Size) {
   LOGMAN_THROW_A_FMT(Size != 0 && Size <= sizeof(uint64_t), "Unknown data size to read");
 
   uint64_t Res = 0;
+#if defined(ARCHITECTURE_wasm64)
+  uint64_t Address = CurrentGuestInstructionAddress;
+  const uint64_t AddressOffset = InstructionSize;
+  const bool AddressIsValid = AddressOffset <= std::numeric_limits<uint64_t>::max() - Address;
+  if (AddressIsValid) {
+    Address += AddressOffset;
+  }
+#else
   uint64_t Address = reinterpret_cast<uint64_t>(InstStream.InstStream + InstructionSize);
+#endif
   LastFieldReadOffset = (uint8_t)InstructionSize;
   LastFieldReadSize = Size;
+#if defined(ARCHITECTURE_wasm64)
+  if (AddressIsValid && CheckRangeExecutable(Address, Size)) {
+    if (InstStream.IsVSyscall) {
+      std::memcpy(&Res, &InstStream.AdjustedInstStream[InstructionSize], Size);
+    } else {
+      uint64_t FaultAddress = Address;
+      if (!FEXCore::CPU::FEXWasmReadGuestInstructionBytes(Thread, Address, &Res, Size, &FaultAddress)) {
+        HitNonExecutableRange = true;
+        RecordInstructionFetchFaultAddress(FaultAddress);
+        Res = 0;
+      }
+    }
+  } else {
+    HitNonExecutableRange = true;
+    Res = 0;
+  }
+#else
   if (CheckRangeExecutable(Address, Size)) {
     std::memcpy(&Res, &InstStream.AdjustedInstStream[InstructionSize], Size);
   } else {
@@ -150,6 +215,7 @@ std::pair<uint64_t, bool> Decoder::ReadData(uint8_t Size) {
     // See PeekByte, this specific case may cause some executable memory to read as 0 but it doesn't matter as the entire instruction will be rolled back anyway.
     Res = 0;
   }
+#endif
 
 
 #if defined(ASSERTIONS_ENABLED) && ASSERTIONS_ENABLED
@@ -1078,7 +1144,18 @@ Decoder::DecodedBlockStatus Decoder::DecodeInstruction(uint64_t PC) {
   // Will be set if DecodeInstructionImpl tries to read non-executable memory
   HitNonExecutableRange = false;
   HitBadRelocation = false;
+#if defined(ARCHITECTURE_wasm64)
+  HasInstructionFetchFaultAddress = false;
+  InstructionFetchFaultAddress = 0;
+  CurrentGuestInstructionAddress = PC;
+#endif
   auto ErrorDuringDecoding = DecodeInstructionImpl(PC);
+#if defined(ARCHITECTURE_wasm64)
+  if (HasInstructionFetchFaultAddress) {
+    DecodeInst->InstructionFetchFaultAddress = InstructionFetchFaultAddress;
+    DecodeInst->HasInstructionFetchFaultAddress = true;
+  }
+#endif
 
   if (ErrorDuringDecoding != DecodedBlockStatus::SUCCESS || HitNonExecutableRange || HitBadRelocation) [[unlikely]] {
     // Put an invalid instruction in the stream so the core can raise SIGILL if hit
@@ -1349,6 +1426,12 @@ void Decoder::AddBranchTarget(uint64_t Target) {
 }
 
 const Decoder::DecodeStream Decoder::AdjustAddrForSpecialRegion(const uint8_t* _InstStream, uint64_t EntryPoint, uint64_t RIP) {
+#if defined(ARCHITECTURE_wasm64)
+  // The Wasm frontend resolves normal guest bytes through the address-space
+  // helper instead of treating guest RIPs as host pointers.
+  (void)_InstStream;
+  (void)EntryPoint;
+#endif
   constexpr uint64_t VSyscall_Base = 0xFFFF'FFFF'FF60'0000ULL;
   constexpr uint64_t VSyscall_End = VSyscall_Base + 0x1000;
 
@@ -1361,14 +1444,29 @@ const Decoder::DecodeStream Decoder::AdjustAddrForSpecialRegion(const uint8_t* _
     // Offset 0x800: vgetcpu
     uint64_t Offset = RIP - VSyscall_Base;
     return DecodeStream {
+#if defined(ARCHITECTURE_wasm64)
+      .InstStream = nullptr,
+#else
       .InstStream = _InstStream - EntryPoint + RIP,
+#endif
       .AdjustedInstStream = VSyscallData + Offset,
+#if defined(ARCHITECTURE_wasm64)
+      .IsVSyscall = true,
+#endif
     };
   }
 
   return DecodeStream {
+#if defined(ARCHITECTURE_wasm64)
+    .InstStream = nullptr,
+    .AdjustedInstStream = nullptr,
+#else
     .InstStream = _InstStream - EntryPoint + RIP,
     .AdjustedInstStream = _InstStream - EntryPoint + RIP,
+#endif
+#if defined(ARCHITECTURE_wasm64)
+    .IsVSyscall = false,
+#endif
   };
 }
 
@@ -1584,6 +1682,9 @@ void Decoder::DecodeLoop(const uint8_t* _InstStream, uint64_t GuestSizePause) {
 
       // MAX_INST_SIZE assumes worst case
       auto OpAddress = BlockIt->Entry + PCOffset;
+#if defined(ARCHITECTURE_wasm64)
+      CurrentGuestInstructionAddress = OpAddress;
+#endif
       auto OpMaxAddress = OpAddress + MAX_INST_SIZE;
 
       auto OpMinPage = OpAddress & FEXCore::Utils::FEX_PAGE_MASK;
@@ -1750,6 +1851,19 @@ void Decoder::SetupDecodeInstructionsAtEntry(FEXCore::Core::InternalThreadState*
   if (MaxInst == 0) {
     MaxInst = CTX->Config.MaxInstPerBlock;
   }
+#if defined(ARCHITECTURE_wasm64)
+  // Bound each generated WebAssembly module. This is a compile-resource cap,
+  // not a limit on guest execution: the dispatcher resumes at the next block.
+  constexpr uint64_t WasmMaxInstructionsPerBlock = 500;
+  if (MaxInst > WasmMaxInstructionsPerBlock) {
+    static std::atomic_flag WarnedAboutMaxInstLimit = ATOMIC_FLAG_INIT;
+    if (!WarnedAboutMaxInstLimit.test_and_set(std::memory_order_relaxed)) {
+      LogMan::Msg::IFmt("Wasm block compilation caps MaxInst at {} (requested {})",
+                        WasmMaxInstructionsPerBlock, MaxInst);
+    }
+    MaxInst = WasmMaxInstructionsPerBlock;
+  }
+#endif
   this->MaxInst = MaxInst;
   MaxCondBranchForward = 0;
   MaxCondBranchBackwards = ~0ULL;

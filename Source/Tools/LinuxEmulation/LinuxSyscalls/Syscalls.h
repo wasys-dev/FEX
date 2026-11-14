@@ -15,6 +15,9 @@ $end_info$
 #include "LinuxSyscalls/ThreadManager.h"
 #include "LinuxSyscalls/Seccomp/SeccompEmulator.h"
 #include "LinuxSyscalls/SyscallsVMATracking.h"
+#if ARCHITECTURE_wasm64
+#include "LinuxSyscalls/SyscallAdapter.h"
+#endif
 #include "ArchHelpers/MContext.h"
 
 #include <FEXCore/Config/Config.h>
@@ -44,6 +47,9 @@ $end_info$
 #elif ARCHITECTURE_arm64
 #include "LinuxSyscalls/Arm64/SyscallsEnum.h"
 #define SYSCALL_ARCH_NAME Arm64
+#elif ARCHITECTURE_wasm64
+#include <sys/syscall.h>
+#include "LinuxSyscalls/WasmSyscallNumbers.h"
 #endif
 
 #include "LinuxSyscalls/x64/SyscallsEnum.h"
@@ -51,7 +57,11 @@ $end_info$
 
 #define CONCAT_(a, b) a##b
 #define CONCAT(a, b) CONCAT_(a, b)
+#if ARCHITECTURE_wasm64
+#define SYSCALL_DEF(name) (CONCAT(SYS_, name))
+#else
 #define SYSCALL_DEF(name) (HLE::SYSCALL_ARCH_NAME::CONCAT(CONCAT(SYSCALL_, SYSCALL_ARCH_NAME), _##name))
+#endif
 
 // #define DEBUG_STRACE
 
@@ -157,6 +167,9 @@ public:
       SyscallPtrArg5 Ptr5;
       SyscallPtrArg6 Ptr6;
     };
+#if ARCHITECTURE_wasm64
+    SyscallAdapter::WasmSyscallCallback WasmCallback {};
+#endif
     uint8_t NumArgs;
 #ifdef DEBUG_STRACE
     fextl::string StraceFmt;
@@ -171,14 +184,22 @@ public:
 #ifdef DEBUG_STRACE
                                   const fextl::string& TraceFormatString,
 #endif
-                                  void* SyscallHandler, int ArgumentCount) {
+                                  void* SyscallHandler,
+#if ARCHITECTURE_wasm64
+                                  SyscallAdapter::WasmSyscallCallback WasmCallback,
+#endif
+                                  int ArgumentCount) {
   }
 
   virtual void RegisterSyscall_64(int SyscallNumber,
 #ifdef DEBUG_STRACE
                                   const fextl::string& TraceFormatString,
 #endif
-                                  void* SyscallHandler, int ArgumentCount) {
+                                  void* SyscallHandler,
+#if ARCHITECTURE_wasm64
+                                  SyscallAdapter::WasmSyscallCallback WasmCallback,
+#endif
+                                  int ArgumentCount) {
   }
 
   uint64_t HandleBRK(FEXCore::Core::CpuStateFrame* Frame, void* Addr);
@@ -335,6 +356,9 @@ protected:
   fextl::vector<SyscallFunctionDefinition> Definitions {std::max<std::size_t>(FEX::HLE::x64::SYSCALL_x64_MAX, FEX::HLE::x32::SYSCALL_x86_MAX),
                                                         {
                                                           .Ptr = reinterpret_cast<void*>(&UnimplementedSyscall),
+#if ARCHITECTURE_wasm64
+                                                          .WasmCallback = {},
+#endif
                                                           .NumArgs = 255,
                                                         }};
   std::mutex MMapMutex;
@@ -483,6 +507,12 @@ struct clone3_args {
   void* NewStack;
 
   kernel_clone3_args args;
+#if ARCHITECTURE_wasm64
+  // Private dispatch state for x32 CLONE_SETTLS. This is intentionally not
+  // part of kernel_clone3_args or the guest clone3 ABI.
+  uint32_t WasmTLSDesc32Snapshot[4] {};
+  bool WasmTLSDesc32SnapshotValid {};
+#endif
 };
 
 uint64_t CloneHandler(FEXCore::Core::CpuStateFrame* Frame, FEX::HLE::clone3_args* args);
@@ -519,6 +549,12 @@ inline static int RemapFromX86Flags(int flags) {
     new_flags |= AARCH64_FLAG_O_NOFOLLOW;
   }
   flags |= new_flags;
+#elif ARCHITECTURE_wasm64
+  // wasm musl's generic Linux fcntl values match the x86 guest ABI.
+  static_assert(O_DIRECT == 040000);
+  static_assert(O_LARGEFILE == 0100000);
+  static_assert(O_DIRECTORY == 0200000);
+  static_assert(O_NOFOLLOW == 0400000);
 #else
 #error Unknown flag remappings for this host platform
 #endif
@@ -557,6 +593,12 @@ inline static int RemapToX86Flags(int flags) {
     new_flags |= X86_64_FLAG_O_NOFOLLOW;
   }
   flags |= new_flags;
+#elif ARCHITECTURE_wasm64
+  // The Wasm host values already use the x86 guest ABI values.
+  static_assert(O_DIRECT == 040000);
+  static_assert(O_LARGEFILE == 0100000);
+  static_assert(O_DIRECTORY == 0200000);
+  static_assert(O_NOFOLLOW == 0400000);
 #else
 #error Unknown flag remappings for this host platform
 #endif
@@ -646,6 +688,7 @@ namespace FaultSafeUserMemAccess {
   bool IsFaultLocation(uint64_t PC);
 
   static inline bool TryHandleSafeFault(int Signal, const siginfo_t& SigInfo, void* UContext) {
+#if defined(ARCHITECTURE_arm64)
     if (Signal == SIGSEGV && (SigInfo.si_code == SEGV_MAPERR || SigInfo.si_code == SEGV_ACCERR) &&
         FaultSafeUserMemAccess::IsFaultLocation(ArchHelpers::Context::GetPc(UContext))) {
       // Return from the subroutine, returning EFAULT.
@@ -655,6 +698,14 @@ namespace FaultSafeUserMemAccess {
     }
 
     return false;
+#else
+    // Non-ARM targets must validate user copies before accessing linear memory;
+    // they do not have an ARM program counter to recover from a faulting copy.
+    static_cast<void>(Signal);
+    static_cast<void>(SigInfo);
+    static_cast<void>(UContext);
+    return false;
+#endif
   }
 } // namespace FaultSafeUserMemAccess
 

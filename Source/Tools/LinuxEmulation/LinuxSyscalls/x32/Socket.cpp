@@ -10,6 +10,12 @@ $end_info$
 #include "LinuxSyscalls/x32/Types.h"
 #include "LinuxSyscalls/x64/Syscalls.h"
 
+#if defined(ARCHITECTURE_wasm64)
+#include "FEXWasm/GuestMessage.h"
+#include "FEXWasm/GuestSocketCall.h"
+#include "FEXWasm/GuestSocketOptions.h"
+#endif
+
 #include <FEXCore/Utils/LogManager.h>
 #include <FEXCore/fextl/vector.h>
 
@@ -547,6 +553,14 @@ static uint64_t SetSockOpt(int sockfd, int level, int optname, auto_compat_ptr<v
 
 static uint64_t GetSockOpt(int sockfd, int level, int optname, auto_compat_ptr<void> optval, auto_compat_ptr<socklen_t> optlen) {
   uint64_t Result {};
+  // Resolve the guest compat pointers through their typed conversions before
+  // passing host pointers through the wasm64 syscall ABI, whose arguments are
+  // machine-word integers.
+  void* OptValuePointer = static_cast<void*>(optval);
+  socklen_t* OptLengthPointer = static_cast<socklen_t*>(optlen);
+  const long OptValueArg = static_cast<long>(reinterpret_cast<uintptr_t>(OptValuePointer));
+  const long OptLengthArg = static_cast<long>(reinterpret_cast<uintptr_t>(OptLengthPointer));
+
   if (level == SOL_SOCKET) {
     switch (optname) {
     case SO_RCVTIMEO_OLD: {
@@ -641,16 +655,26 @@ static uint64_t GetSockOpt(int sockfd, int level, int optname, auto_compat_ptr<v
     case SO_NETNS_COOKIE: // Cookie always returns 64-bit even on 32-bit
     case SO_BUF_LOCK:
     case SO_RESERVE_MEM:
-    default: Result = ::syscall(SYSCALL_DEF(getsockopt), sockfd, level, optname, optval, optlen); break;
+    default: Result = ::syscall(SYSCALL_DEF(getsockopt), sockfd, level, optname, OptValueArg, OptLengthArg); break;
     }
   } else {
-    Result = ::syscall(SYSCALL_DEF(getsockopt), sockfd, level, optname, optval, optlen);
+    Result = ::syscall(SYSCALL_DEF(getsockopt), sockfd, level, optname, OptValueArg, OptLengthArg);
   }
   SYSCALL_ERRNO();
 }
 
 void RegisterSocket(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_IMPL_X32(socketcall, [](FEXCore::Core::CpuStateFrame* Frame, uint32_t call, uint32_t* Arguments) -> uint64_t {
+#if defined(ARCHITECTURE_wasm64)
+    const uint32_t GuestArguments = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(Arguments));
+    switch (call) {
+    case OP_SENDMSG: return FEXWasmGuestSocketCallSendMsg32(Frame, GuestArguments);
+    case OP_RECVMSG: return FEXWasmGuestSocketCallRecvMsg32(Frame, GuestArguments);
+    case OP_RECVMMSG: return FEXWasmGuestSocketCallRecvMMsg32Time32(Frame, GuestArguments);
+    case OP_SENDMMSG: return FEXWasmGuestSocketCallSendMMsg32(Frame, GuestArguments);
+    default: return FEXWasmGuestSocketCall32(Frame, call, GuestArguments);
+    }
+#else
     uint64_t Result {};
 
     switch (call) {
@@ -754,19 +778,33 @@ void RegisterSocket(FEX::HLE::SyscallHandler* Handler) {
     default: LOGMAN_MSG_A_FMT("Unsupported socketcall op: {}", call); break;
     }
     SYSCALL_ERRNO();
+#endif
   });
 
   REGISTER_SYSCALL_IMPL_X32(sendmsg, [](FEXCore::Core::CpuStateFrame* Frame, int sockfd, const struct msghdr32* msg, int flags) -> uint64_t {
+#if defined(ARCHITECTURE_wasm64)
+    return FEXWasmGuestSendMsg32(Frame, sockfd, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(msg)), flags);
+#else
     return SendMsg(sockfd, msg, flags);
+#endif
   });
 
-  REGISTER_SYSCALL_IMPL_X32(sendmmsg,
-                            [](FEXCore::Core::CpuStateFrame* Frame, int sockfd, auto_compat_ptr<mmsghdr_32> msgvec, uint32_t vlen,
-                               int flags) -> uint64_t { return SendMMsg(sockfd, msgvec, vlen, flags); });
+  REGISTER_SYSCALL_IMPL_X32(
+    sendmmsg, [](FEXCore::Core::CpuStateFrame* Frame, int sockfd, auto_compat_ptr<mmsghdr_32> msgvec, uint32_t vlen, int flags) -> uint64_t {
+#if defined(ARCHITECTURE_wasm64)
+      return FEXWasmGuestSendMMsg32(Frame, sockfd, static_cast<uint32_t>(static_cast<uintptr_t>(msgvec)), vlen, flags);
+#else
+      return SendMMsg(sockfd, msgvec, vlen, flags);
+#endif
+    });
 
   REGISTER_SYSCALL_IMPL_X32(recvmmsg,
                             [](FEXCore::Core::CpuStateFrame* Frame, int sockfd, auto_compat_ptr<mmsghdr_32> msgvec, uint32_t vlen,
                                int flags, timespec32* timeout_ts) -> uint64_t {
+#if defined(ARCHITECTURE_wasm64)
+                              return FEXWasmGuestRecvMMsg32Time32(Frame, sockfd, static_cast<uint32_t>(static_cast<uintptr_t>(msgvec)), vlen,
+                                                                  flags, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(timeout_ts)));
+#else
                               struct timespec tp64 {};
                               struct timespec* timed_ptr {};
                               if (timeout_ts) {
@@ -781,22 +819,49 @@ void RegisterSocket(FEX::HLE::SyscallHandler* Handler) {
                               }
 
                               return Result;
+#endif
                             });
 
   REGISTER_SYSCALL_IMPL_X32(recvmmsg_time64,
-                            [](FEXCore::Core::CpuStateFrame* Frame, int sockfd, auto_compat_ptr<mmsghdr_32> msgvec, uint32_t vlen, int flags,
-                               struct timespec* timeout_ts) -> uint64_t { return RecvMMsg(sockfd, msgvec, vlen, flags, timeout_ts); });
+                            [](FEXCore::Core::CpuStateFrame* Frame, int sockfd, auto_compat_ptr<mmsghdr_32> msgvec, uint32_t vlen,
+                               int flags, struct timespec* timeout_ts) -> uint64_t {
+#if defined(ARCHITECTURE_wasm64)
+                              return FEXWasmGuestRecvMMsg32Time64(Frame, sockfd, static_cast<uint32_t>(static_cast<uintptr_t>(msgvec)), vlen,
+                                                                  flags, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(timeout_ts)));
+#else
+                              return RecvMMsg(sockfd, msgvec, vlen, flags, timeout_ts);
+#endif
+                            });
 
   REGISTER_SYSCALL_IMPL_X32(recvmsg, [](FEXCore::Core::CpuStateFrame* Frame, int sockfd, struct msghdr32* msg, int flags) -> uint64_t {
+#if defined(ARCHITECTURE_wasm64)
+    return FEXWasmGuestRecvMsg32(Frame, sockfd, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(msg)), flags);
+#else
     return RecvMsg(sockfd, msg, flags);
+#endif
   });
 
   REGISTER_SYSCALL_IMPL_X32(setsockopt,
                             [](FEXCore::Core::CpuStateFrame* Frame, int sockfd, int level, int optname, auto_compat_ptr<void> optval,
-                               socklen_t optlen) -> uint64_t { return SetSockOpt(sockfd, level, optname, optval, optlen); });
+                               socklen_t optlen) -> uint64_t {
+#if defined(ARCHITECTURE_wasm64)
+                              return FEXWasmGuestSetSockOpt(Frame, sockfd, level, optname,
+                                                            static_cast<uint32_t>(static_cast<uintptr_t>(optval)), optlen);
+#else
+                              return SetSockOpt(sockfd, level, optname, optval, optlen);
+#endif
+                            });
 
   REGISTER_SYSCALL_IMPL_X32(getsockopt,
                             [](FEXCore::Core::CpuStateFrame* Frame, int sockfd, int level, int optname, auto_compat_ptr<void> optval,
-                               auto_compat_ptr<socklen_t> optlen) -> uint64_t { return GetSockOpt(sockfd, level, optname, optval, optlen); });
+                               auto_compat_ptr<socklen_t> optlen) -> uint64_t {
+#if defined(ARCHITECTURE_wasm64)
+                              return FEXWasmGuestGetSockOpt(Frame, sockfd, level, optname,
+                                                            static_cast<uint32_t>(static_cast<uintptr_t>(optval)),
+                                                            static_cast<uint32_t>(static_cast<uintptr_t>(optlen)));
+#else
+                              return GetSockOpt(sockfd, level, optname, optval, optlen);
+#endif
+                            });
 }
 } // namespace FEX::HLE::x32

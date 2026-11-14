@@ -908,6 +908,10 @@ public:
     Ref Low, High;
   };
 
+#if defined(ARCHITECTURE_wasm64)
+  RefPair WasmVPGather(OpcodeArgs, OpSize Size, OpSize ElementLoadSize, OpSize AddrElementSize, RefPair Dest, RefPair Mask, RefVSIB VSIB);
+#endif
+
   RefPair AVX128_Zext(Ref R) {
     RefPair Pair;
     Pair.Low = R;
@@ -1513,6 +1517,7 @@ private:
   Ref GetSegment(uint32_t Flags, uint32_t DefaultPrefix = FEXCore::X86Tables::DecodeFlags::FLAG_NO_PREFIX, bool Override = false);
 
   void UpdatePrefixFromSegment(Ref Segment, uint32_t SegmentReg);
+  void UpdatePrefixFromDescriptor(Ref Descriptor, uint32_t SegmentReg);
 
   Ref LoadGPRRegister(uint32_t GPR, IR::OpSize Size = OpSize::iInvalid, uint8_t Offset = 0, bool AllowUpperGarbage = false);
   void StoreGPRRegister(uint32_t GPR, const Ref Src, IR::OpSize Size = OpSize::iInvalid, uint8_t Offset = 0);
@@ -2170,11 +2175,11 @@ private:
     return _NZCVSelect(OpSize, Cond, TrueV, FalseV);
   }
 
-  // Compares two floats and sets flags for a COMISS instruction
-  void Comiss(IR::OpSize ElementSize, Ref Src1, Ref Src2) {
+  // Compares two floats and sets flags for COMISS/UCOMISS. Signaling selects COMISS semantics.
+  void Comiss(IR::OpSize ElementSize, Ref Src1, Ref Src2, bool Signaling) {
     // First, set flags according to Arm FCMP.
     HandleNZCVWrite();
-    _FCmp(ElementSize, Src1, Src2);
+    _FCmp(ElementSize, Src1, Src2, true, Signaling);
     CFInverted = false;
     ComissFlags();
   }

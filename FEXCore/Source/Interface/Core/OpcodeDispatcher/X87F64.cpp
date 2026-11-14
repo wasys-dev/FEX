@@ -106,7 +106,7 @@ void OpDispatchBuilder::FISTF64(OpcodeArgs, bool Truncate) {
   const auto Size = OpSizeFromSrc(Op);
 
   Ref data = _ReadStackValue(0);
-  bool CanUseFloatReg = Size == OpSize::i64Bit;
+  bool CanUseFloatReg = Size == OpSize::i64Bit && !CTX->HostFeatures.HasVirtualMXCSR;
   if (CanUseFloatReg) {
     // If possible, it's faster to keep the data in an FPR than doing a GPR transfer.
     if (Truncate) {
@@ -117,9 +117,11 @@ void OpDispatchBuilder::FISTF64(OpcodeArgs, bool Truncate) {
     StoreResultFPR_WithOpSize(Op, Op->Dest, data, OpSize::i64Bit, OpSize::i8Bit);
   } else {
     if (Truncate) {
-      data = _Float_ToGPR_ZS(Size == OpSize::i32Bit ? OpSize::i32Bit : OpSize::i64Bit, OpSize::i64Bit, data);
+      const auto DestinationSize = CTX->HostFeatures.HasVirtualMXCSR ? Size : (Size == OpSize::i32Bit ? OpSize::i32Bit : OpSize::i64Bit);
+      data = _Float_ToGPR_ZS(DestinationSize, OpSize::i64Bit, data);
     } else {
-      data = _Float_ToGPR_S(Size == OpSize::i32Bit ? OpSize::i32Bit : OpSize::i64Bit, OpSize::i64Bit, data);
+      const auto DestinationSize = CTX->HostFeatures.HasVirtualMXCSR ? Size : (Size == OpSize::i32Bit ? OpSize::i32Bit : OpSize::i64Bit);
+      data = _Float_ToGPR_S(DestinationSize, OpSize::i64Bit, data);
     }
     StoreResultGPR_WithOpSize(Op, Op->Dest, data, Size, OpSize::i8Bit,
                               CTX->IsVectorAtomicTSOEnabled() ? MemoryAccessType::DEFAULT : MemoryAccessType::NONTSO);

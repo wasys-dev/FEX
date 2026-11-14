@@ -153,6 +153,11 @@ private:
   bool ExecutableRangeWritable {};
   bool HitNonExecutableRange {};
   bool HitBadRelocation {};
+#if defined(ARCHITECTURE_wasm64)
+  bool HasInstructionFetchFaultAddress {};
+  uint64_t InstructionFetchFaultAddress {};
+  uint64_t CurrentGuestInstructionAddress {};
+#endif
 
   struct DecodeStream {
     // Original instruction stream RIP location.
@@ -160,19 +165,50 @@ private:
 
     // Adjusted location for FEX actually decodes from.
     const uint8_t* AdjustedInstStream;
+#if defined(ARCHITECTURE_wasm64)
+    // True only for the synthetic Linux vsyscall instruction bytes.
+    bool IsVSyscall {};
+#endif
 
     DecodeStream& operator-=(size_t offset) noexcept {
+#if defined(ARCHITECTURE_wasm64)
+      if (InstStream != nullptr) {
+        InstStream -= offset;
+      }
+      if (AdjustedInstStream != nullptr) {
+        AdjustedInstStream -= offset;
+      }
+#else
       InstStream -= offset;
       AdjustedInstStream -= offset;
+#endif
       return *this;
     }
 
     DecodeStream& operator+=(size_t offset) noexcept {
+#if defined(ARCHITECTURE_wasm64)
+      if (InstStream != nullptr) {
+        InstStream += offset;
+      }
+      if (AdjustedInstStream != nullptr) {
+        AdjustedInstStream += offset;
+      }
+#else
       InstStream += offset;
       AdjustedInstStream += offset;
+#endif
       return *this;
     }
   };
+
+#if defined(ARCHITECTURE_wasm64)
+  void RecordInstructionFetchFaultAddress(uint64_t Address) noexcept {
+    if (!HasInstructionFetchFaultAddress) {
+      InstructionFetchFaultAddress = Address;
+      HasInstructionFetchFaultAddress = true;
+    }
+  }
+#endif
 
   DecodeStream InstStream;
   IR::OpSize GetGPROpSize() const {

@@ -16,6 +16,7 @@ $end_info$
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/types.h>
+#include <utility>
 
 namespace FEXCore {
 namespace Context {
@@ -56,12 +57,19 @@ public:
 #ifdef DEBUG_STRACE
                           const fextl::string& TraceFormatString,
 #endif
-                          void* SyscallHandler, int ArgumentCount) override {
+                          void* SyscallHandler,
+#if ARCHITECTURE_wasm64
+                          SyscallAdapter::WasmSyscallCallback WasmCallback,
+#endif
+                          int ArgumentCount) override {
     auto& Def = Definitions.at(SyscallNumber);
 #if defined(ASSERTIONS_ENABLED) && ASSERTIONS_ENABLED
     LOGMAN_THROW_A_FMT(Def.Ptr == reinterpret_cast<void*>(&UnimplementedSyscall), "Oops overwriting sysall problem, {}", SyscallNumber);
 #endif
     Def.Ptr = SyscallHandler;
+#if ARCHITECTURE_wasm64
+    Def.WasmCallback = std::move(WasmCallback);
+#endif
     Def.NumArgs = ArgumentCount;
 #ifdef DEBUG_STRACE
     Def.StraceFmt = TraceFormatString;
@@ -111,7 +119,11 @@ void RegisterSyscall(SyscallHandler* Handler, int SyscallNumber, const char* Nam
 #ifdef DEBUG_STRACE
                               TraceFormatString,
 #endif
-                              reinterpret_cast<void*>(fn), sizeof...(Args));
+                              reinterpret_cast<void*>(fn),
+#if ARCHITECTURE_wasm64
+                              SyscallAdapter::MakeCallback<false>(fn),
+#endif
+                              sizeof...(Args));
 }
 
 // Generic RegisterSyscall for lambdas
