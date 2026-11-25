@@ -1025,7 +1025,9 @@ namespace x64 {
       case 0x125E:     // BLKROGET
       case 0x125D:     // BLKROSET
       case 0x1277:     // BLKDISCARD
+      case 0x127E:     // BLKROTATIONAL
       case 0x127F:     // BLKZEROOUT
+      case 0x80081280: // BLKGETDISKSEQ
       case 0x4C00:     // LOOP_SET_FD
       case 0x4C01:     // LOOP_CLR_FD
       case 0x4C04:     // LOOP_SET_STATUS64
