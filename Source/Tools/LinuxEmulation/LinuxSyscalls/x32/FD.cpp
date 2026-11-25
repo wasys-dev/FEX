@@ -15,6 +15,7 @@ $end_info$
 #include "FEXWasm/GuestFileTransfer.h"
 #include "FEXWasm/GuestIO.h"
 #include "FEXWasm/GuestIOVector.h"
+#include "FEXWasm/GuestMappingSync.h"
 #include "FEXWasm/GuestProcessMemory.h"
 #include "FEXWasm/GuestPoll.h"
 #include "FEXWasm/GuestPselect.h"
@@ -1081,8 +1082,12 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
                               uint64_t Offset = (uint64_t(offset_high) << 32) | offset_low;
                               uint64_t Len = (uint64_t(len_high) << 32) | len_low;
 
+#if ARCHITECTURE_wasm64
+                              return FEXWasmGuestSyncFileRange(Frame, fd, std::bit_cast<int64_t>(Offset), std::bit_cast<int64_t>(Len), flags);
+#else
                               uint64_t Result = ::syscall(SYSCALL_DEF(sync_file_range), fd, Offset, Len, flags);
                               SYSCALL_ERRNO();
+#endif
                             });
 
   REGISTER_SYSCALL_IMPL_X32(fallocate,

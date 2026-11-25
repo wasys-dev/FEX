@@ -1334,10 +1334,11 @@ namespace x64 {
     REGISTER_SYSCALL_IMPL_X64(set_robust_list, SyscallPassthrough2<SYSCALL_DEF(set_robust_list)>);
     REGISTER_SYSCALL_IMPL_X64(get_robust_list, SyscallPassthrough3<SYSCALL_DEF(get_robust_list)>);
 #endif
-    REGISTER_SYSCALL_IMPL_X64(sync_file_range, SyscallPassthrough4<SYSCALL_DEF(sync_file_range)>);
 #if ARCHITECTURE_wasm64
+    REGISTER_SYSCALL_IMPL_X64(sync_file_range, FEXWasmGuestSyncFileRange);
     REGISTER_SYSCALL_IMPL_X64(vmsplice, FEXWasmGuestVMSplice64);
 #else
+    REGISTER_SYSCALL_IMPL_X64(sync_file_range, SyscallPassthrough4<SYSCALL_DEF(sync_file_range)>);
     REGISTER_SYSCALL_IMPL_X64(vmsplice, SyscallPassthrough4<SYSCALL_DEF(vmsplice)>);
 #endif
 #if ARCHITECTURE_wasm64
