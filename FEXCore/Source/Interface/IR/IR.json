@@ -2461,6 +2461,13 @@
         "ElementSize": "ElementSize"
       },
 
+      "FPR = WasmVHorizontalSatWord OpSize:#RegisterSize, FPR:$Vector1, FPR:$Vector2, i1:$Subtract": {
+        "Desc": ["Wasm-only signed saturating arithmetic on adjacent word pairs from each x86 source vector."],
+        "DestSize": "RegisterSize",
+        "ElementSize": "OpSize::i16Bit",
+        "EmitValidation": ["RegisterSize == FEXCore::IR::OpSize::i64Bit || RegisterSize == FEXCore::IR::OpSize::i128Bit"]
+      },
+
       "FPR = VAddP OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$VectorLower, FPR:$VectorUpper": {
         "Desc": ["Does a horizontal pairwise add of elements across the two source vectors"],
         "DestSize": "RegisterSize",

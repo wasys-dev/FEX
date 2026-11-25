@@ -4245,7 +4245,11 @@ void OpDispatchBuilder::PHADDS(OpcodeArgs) {
   Ref Src1 = LoadSourceFPR(Op, Op->Dest, Op->Flags);
   Ref Src2 = LoadSourceFPR(Op, Op->Src[0], Op->Flags);
 
+#if defined(ARCHITECTURE_wasm64)
+  Ref Result = _WasmVHorizontalSatWord(OpSizeFromSrc(Op), Src1, Src2, false);
+#else
   Ref Result = PHADDSOpImpl(OpSizeFromSrc(Op), Src1, Src2);
+#endif
   StoreResult_WithAVXInsert(VectorOpType::SSE, RegClass::FPR, Op, Result);
 }
 
@@ -4280,7 +4284,11 @@ Ref OpDispatchBuilder::PHSUBSOpImpl(OpSize Size, Ref Src1, Ref Src2) {
 void OpDispatchBuilder::PHSUBS(OpcodeArgs) {
   Ref Src1 = LoadSourceFPR(Op, Op->Dest, Op->Flags);
   Ref Src2 = LoadSourceFPR(Op, Op->Src[0], Op->Flags);
+#if defined(ARCHITECTURE_wasm64)
+  Ref Result = _WasmVHorizontalSatWord(OpSizeFromSrc(Op), Src1, Src2, true);
+#else
   Ref Result = PHSUBSOpImpl(OpSizeFromSrc(Op), Src1, Src2);
+#endif
 
   StoreResult_WithAVXInsert(VectorOpType::SSE, RegClass::FPR, Op, Result);
 }
