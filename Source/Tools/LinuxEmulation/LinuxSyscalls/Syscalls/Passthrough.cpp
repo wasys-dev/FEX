@@ -1020,6 +1020,7 @@ namespace x64 {
       case 0x4C01:     // LOOP_CLR_FD
       case 0x4C04:     // LOOP_SET_STATUS64
       case 0x4C05:     // LOOP_GET_STATUS64
+      case 0x4C06:     // LOOP_CHANGE_FD
       case 0x4C07:     // LOOP_SET_CAPACITY
       case 0x4C08:     // LOOP_SET_DIRECT_IO
       case 0x4C09:     // LOOP_SET_BLOCK_SIZE
@@ -1063,6 +1064,8 @@ namespace x64 {
       case 0x400454CEU: // TUNSETGROUP
       case 0x800454D2U: // TUNGETIFF
       case 0x800454CFU: // TUNGETFEATURES
+      case 0x800454D3U: // TUNGETSNDBUF
+      case 0x400454D4U: // TUNSETSNDBUF
       case 0x800454D7U: // TUNGETVNETHDRSZ
       case 0x400454D8U: // TUNSETVNETHDRSZ
       case SIOCGIFNAME:
