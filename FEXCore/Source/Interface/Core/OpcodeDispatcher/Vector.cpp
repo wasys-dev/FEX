@@ -980,7 +980,11 @@ void OpDispatchBuilder::PSHUFBOp(OpcodeArgs) {
   Ref Src1 = LoadSourceFPR(Op, Op->Dest, Op->Flags);
   Ref Src2 = LoadSourceFPR(Op, Op->Src[0], Op->Flags);
 
+#if defined(ARCHITECTURE_wasm64)
+  Ref Result = _WasmVPShufB(SrcSize, Src1, Src2);
+#else
   Ref Result = PSHUFBOpImpl(SrcSize, Src1, Src2, GeneratePSHUFBMask(SrcSize));
+#endif
   StoreResult_WithAVXInsert(VectorOpType::SSE, RegClass::FPR, Op, Result);
 }
 

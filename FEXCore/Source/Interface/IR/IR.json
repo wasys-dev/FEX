@@ -2780,6 +2780,12 @@
         "ElementSize": "ElementSize",
         "HasSideEffects": true
       },
+      "FPR = WasmVPShufB OpSize:#RegisterSize, FPR:$VectorTable, FPR:$VectorIndices": {
+        "Desc": ["Wasm-only x86 byte shuffle preserving bit 7's zeroing behavior and ignoring unused index bits."],
+        "DestSize": "RegisterSize",
+        "ElementSize": "OpSize::i8Bit",
+        "EmitValidation": ["RegisterSize == FEXCore::IR::OpSize::i64Bit || RegisterSize == FEXCore::IR::OpSize::i128Bit"]
+      },
       "FPR = VTBL1 OpSize:#RegisterSize, FPR:$VectorTable, FPR:$VectorIndices": {
         "Desc": ["Does a vector table lookup from one register in to the destination",
                  "Lookup is byte sized per byte element.",
