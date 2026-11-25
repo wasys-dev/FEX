@@ -1054,8 +1054,13 @@ void OpDispatchBuilder::AVX128_VPHSUB(OpcodeArgs, IR::OpSize ElementSize) {
 }
 
 void OpDispatchBuilder::AVX128_VPHSUBSW(OpcodeArgs) {
-  AVX128_VectorBinaryImpl(Op, OpSizeFromDst(Op), OpSize::i16Bit,
-                          [this](IR::OpSize _ElementSize, Ref Src1, Ref Src2) { return PHSUBSOpImpl(OpSize::i128Bit, Src1, Src2); });
+  AVX128_VectorBinaryImpl(Op, OpSizeFromDst(Op), OpSize::i16Bit, [this](IR::OpSize, Ref Src1, Ref Src2) {
+#if defined(ARCHITECTURE_wasm64)
+    return _WasmVHorizontalSatWord(OpSize::i128Bit, Src1, Src2, true);
+#else
+    return PHSUBSOpImpl(OpSize::i128Bit, Src1, Src2);
+#endif
+  });
 }
 
 void OpDispatchBuilder::AVX128_VADDSUBP(OpcodeArgs, IR::OpSize ElementSize) {
@@ -1503,8 +1508,13 @@ void OpDispatchBuilder::AVX128_VHADDP(OpcodeArgs, IROps IROp, IR::OpSize Element
 }
 
 void OpDispatchBuilder::AVX128_VPHADDSW(OpcodeArgs) {
-  AVX128_VectorBinaryImpl(Op, OpSizeFromDst(Op), OpSize::i16Bit,
-                          [this](IR::OpSize _ElementSize, Ref Src1, Ref Src2) { return PHADDSOpImpl(OpSize::i128Bit, Src1, Src2); });
+  AVX128_VectorBinaryImpl(Op, OpSizeFromDst(Op), OpSize::i16Bit, [this](IR::OpSize, Ref Src1, Ref Src2) {
+#if defined(ARCHITECTURE_wasm64)
+    return _WasmVHorizontalSatWord(OpSize::i128Bit, Src1, Src2, false);
+#else
+    return PHADDSOpImpl(OpSize::i128Bit, Src1, Src2);
+#endif
+  });
 }
 
 void OpDispatchBuilder::AVX128_VPMADDUBSW(OpcodeArgs) {
@@ -1578,10 +1588,16 @@ void OpDispatchBuilder::AVX128_VHSUBP(OpcodeArgs, IR::OpSize ElementSize) {
 }
 
 void OpDispatchBuilder::AVX128_VPSHUFB(OpcodeArgs) {
+#if defined(ARCHITECTURE_wasm64)
+  AVX128_VectorBinaryImpl(Op, OpSizeFromDst(Op), OpSize::i8Bit, [this](IR::OpSize, Ref Src1, Ref Src2) {
+    return _WasmVPShufB(OpSize::i128Bit, Src1, Src2);
+  });
+#else
   auto MaskVector = GeneratePSHUFBMask(OpSize::i128Bit);
   AVX128_VectorBinaryImpl(Op, OpSizeFromDst(Op), OpSize::i8Bit, [this, MaskVector](IR::OpSize, Ref Src1, Ref Src2) {
     return PSHUFBOpImpl(OpSize::i128Bit, Src1, Src2, MaskVector);
   });
+#endif
 }
 
 void OpDispatchBuilder::AVX128_VPSADBW(OpcodeArgs) {
