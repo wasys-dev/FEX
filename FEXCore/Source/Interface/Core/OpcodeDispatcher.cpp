@@ -3420,21 +3420,24 @@ void OpDispatchBuilder::DECOp(OpcodeArgs) {
 }
 
 void OpDispatchBuilder::STOSOp(OpcodeArgs) {
-  if (Op->Flags & FEXCore::X86Tables::DecodeFlags::FLAG_ADDRESS_SIZE) {
+  const bool Repeat = (Op->Flags & (FEXCore::X86Tables::DecodeFlags::FLAG_REP_PREFIX | FEXCore::X86Tables::DecodeFlags::FLAG_REPNE_PREFIX)) != 0;
+  const bool Addr32 = Op->Flags & FEXCore::X86Tables::DecodeFlags::FLAG_ADDRESS_SIZE;
+  if (Addr32 && (!CTX->HostFeatures.SupportsWasmAddr32Rep || !Is64BitMode || Repeat)) {
     LogMan::Msg::EFmt("STOSOp: Can't handle address size override (OP: 0x{:04X}, Flags: 0x{:08X})", Op->OP, Op->Flags);
     DecodeFailure = true;
     return;
   }
 
   const auto Size = OpSizeFromSrc(Op);
-  const bool Repeat = (Op->Flags & (FEXCore::X86Tables::DecodeFlags::FLAG_REP_PREFIX | FEXCore::X86Tables::DecodeFlags::FLAG_REPNE_PREFIX)) != 0;
 
   if (!Repeat) {
     // Src is used only for a store of the same size so allow garbage
     Ref Src = LoadGPRRegister(X86State::REG_RAX, Size, 0, true);
 
     // Only ES prefix
-    Ref Dest = MakeSegmentAddress(X86State::REG_RDI, 0, X86Tables::DecodeFlags::FLAG_ES_PREFIX, true);
+    Ref Index = Addr32 ? LoadGPRRegister(X86State::REG_RDI, OpSize::i32Bit) : InvalidNode;
+    Ref Dest = Addr32 ? AppendSegmentOffset(Index, 0, X86Tables::DecodeFlags::FLAG_ES_PREFIX, true)
+                      : MakeSegmentAddress(X86State::REG_RDI, 0, X86Tables::DecodeFlags::FLAG_ES_PREFIX, true);
 
     // Store to memory where RDI points
     if (CTX->IsMemcpyAtomicTSOEnabled()) {
@@ -3444,8 +3447,12 @@ void OpDispatchBuilder::STOSOp(OpcodeArgs) {
     }
 
     // Offset the pointer
-    Ref TailDest = LoadGPRRegister(X86State::REG_RDI);
-    StoreGPRRegister(X86State::REG_RDI, OffsetByDir(TailDest, IR::OpSizeToSize(Size)));
+    Ref TailDest = OffsetByDir(Addr32 ? Index : LoadGPRRegister(X86State::REG_RDI), IR::OpSizeToSize(Size));
+    if (Addr32) {
+      StoreGPRResultWithZExtSemantics(X86State::REG_RDI, TailDest, OpSize::i32Bit);
+    } else {
+      StoreGPRRegister(X86State::REG_RDI, TailDest);
+    }
   } else {
     // FEX doesn't support partial faulting REP instructions.
     // Converting this to a `MemSet` IR op optimizes this quite significantly in our codegen.
@@ -3465,7 +3472,9 @@ void OpDispatchBuilder::STOSOp(OpcodeArgs) {
 }
 
 void OpDispatchBuilder::MOVSOp(OpcodeArgs) {
-  if (Op->Flags & FEXCore::X86Tables::DecodeFlags::FLAG_ADDRESS_SIZE) {
+  const bool Repeat = (Op->Flags & (FEXCore::X86Tables::DecodeFlags::FLAG_REP_PREFIX | FEXCore::X86Tables::DecodeFlags::FLAG_REPNE_PREFIX)) != 0;
+  const bool Addr32 = Op->Flags & FEXCore::X86Tables::DecodeFlags::FLAG_ADDRESS_SIZE;
+  if (Addr32 && (!CTX->HostFeatures.SupportsWasmAddr32Rep || !Is64BitMode || Repeat)) {
     LogMan::Msg::EFmt("MOVSOp: Can't handle address size override (OP: 0x{:04X}, Flags: 0x{:08X})", Op->OP, Op->Flags);
     DecodeFailure = true;
     return;
@@ -3474,7 +3483,7 @@ void OpDispatchBuilder::MOVSOp(OpcodeArgs) {
   // RA now can handle these to be here, to avoid DF accesses
   const auto Size = OpSizeFromSrc(Op);
 
-  if (Op->Flags & (FEXCore::X86Tables::DecodeFlags::FLAG_REP_PREFIX | FEXCore::X86Tables::DecodeFlags::FLAG_REPNE_PREFIX)) {
+  if (Repeat) {
     auto SrcAddr = LoadGPRRegister(X86State::REG_RSI);
     auto DstAddr = LoadGPRRegister(X86State::REG_RDI);
     auto Counter = LoadGPRRegister(X86State::REG_RCX);
@@ -3506,8 +3515,12 @@ void OpDispatchBuilder::MOVSOp(OpcodeArgs) {
     StoreGPRRegister(X86State::REG_RDI, Result_Dst);
     StoreGPRRegister(X86State::REG_RSI, Result_Src);
   } else {
-    Ref RSI = MakeSegmentAddress(X86State::REG_RSI, Op->Flags, X86Tables::DecodeFlags::FLAG_DS_PREFIX);
-    Ref RDI = MakeSegmentAddress(X86State::REG_RDI, 0, X86Tables::DecodeFlags::FLAG_ES_PREFIX, true);
+    Ref SrcIndex = Addr32 ? LoadGPRRegister(X86State::REG_RSI, OpSize::i32Bit) : InvalidNode;
+    Ref DstIndex = Addr32 ? LoadGPRRegister(X86State::REG_RDI, OpSize::i32Bit) : InvalidNode;
+    Ref RSI = Addr32 ? AppendSegmentOffset(SrcIndex, Op->Flags, X86Tables::DecodeFlags::FLAG_DS_PREFIX)
+                     : MakeSegmentAddress(X86State::REG_RSI, Op->Flags, X86Tables::DecodeFlags::FLAG_DS_PREFIX);
+    Ref RDI = Addr32 ? AppendSegmentOffset(DstIndex, 0, X86Tables::DecodeFlags::FLAG_ES_PREFIX, true)
+                     : MakeSegmentAddress(X86State::REG_RDI, 0, X86Tables::DecodeFlags::FLAG_ES_PREFIX, true);
 
     if (CTX->IsMemcpyAtomicTSOEnabled()) {
       auto Src = _LoadMemGPRAutoTSO(Size, RSI, Size);
@@ -3519,11 +3532,16 @@ void OpDispatchBuilder::MOVSOp(OpcodeArgs) {
       _StoreMem(RegClass::GPR, Size, Src, RDI, Invalid(), OpSize::i8Bit, MemOffsetType::SXTX, 1);
     }
 
-    RSI = OffsetByDir(RSI, IR::OpSizeToSize(Size));
-    RDI = OffsetByDir(RDI, IR::OpSizeToSize(Size));
+    RSI = OffsetByDir(Addr32 ? SrcIndex : RSI, IR::OpSizeToSize(Size));
+    RDI = OffsetByDir(Addr32 ? DstIndex : RDI, IR::OpSizeToSize(Size));
 
-    StoreGPRRegister(X86State::REG_RSI, RSI);
-    StoreGPRRegister(X86State::REG_RDI, RDI);
+    if (Addr32) {
+      StoreGPRResultWithZExtSemantics(X86State::REG_RSI, RSI, OpSize::i32Bit);
+      StoreGPRResultWithZExtSemantics(X86State::REG_RDI, RDI, OpSize::i32Bit);
+    } else {
+      StoreGPRRegister(X86State::REG_RSI, RSI);
+      StoreGPRRegister(X86State::REG_RDI, RDI);
+    }
   }
 }
 
