@@ -2343,29 +2343,26 @@ void OpDispatchBuilder::AVX128_VCVTPS2PH(OpcodeArgs) {
 
   RefPair Result {};
 
-#if defined(ARCHITECTURE_wasm64)
-  Result.Low = _WasmFToHalf(Src.Low, Is128BitSrc ? LoadZeroVector(OpSize::i128Bit) : Src.High, Is128BitSrc ? 4 : 8,
-                            UseMXCSR ? 4 : (Imm8 & 0b11));
-#else
-  Ref OldFPCR {};
-  if (!UseMXCSR) {
-    // No ARM float conversion instructions allow passing in
-    // a rounding mode as an immediate. All of them depend on
-    // the RM field in the FPCR. And so! We have to do some ugly
-    // rounding mode shuffling.
-    const auto NewRMode = Imm8 & 0b11;
-    OldFPCR = _PushRoundingMode(NewRMode);
-  }
+  if (CTX->HostFeatures.HasVirtualMXCSR) {
+    Result.Low = _WasmFToHalf(Src.Low, Is128BitSrc ? LoadZeroVector(OpSize::i128Bit) : Src.High, Is128BitSrc ? 4 : 8,
+                              UseMXCSR ? 4 : (Imm8 & 0b11));
+  } else {
+    Ref OldFPCR {};
+    if (!UseMXCSR) {
+      // ARM float conversions read their rounding mode from FPCR.
+      const auto NewRMode = Imm8 & 0b11;
+      OldFPCR = _PushRoundingMode(NewRMode);
+    }
 
-  Result.Low = _Vector_FToF(OpSize::i128Bit, OpSize::i16Bit, Src.Low, OpSize::i32Bit);
-  if (!Is128BitSrc) {
-    Result.Low = _VFCVTN2(OpSize::i128Bit, OpSize::i32Bit, Result.Low, Src.High);
-  }
+    Result.Low = _Vector_FToF(OpSize::i128Bit, OpSize::i16Bit, Src.Low, OpSize::i32Bit);
+    if (!Is128BitSrc) {
+      Result.Low = _VFCVTN2(OpSize::i128Bit, OpSize::i32Bit, Result.Low, Src.High);
+    }
 
-  if (!UseMXCSR) {
-    _PopRoundingMode(OldFPCR);
+    if (!UseMXCSR) {
+      _PopRoundingMode(OldFPCR);
+    }
   }
-#endif
 
   // We need to zero the upper 128 bits if we're storing into a register
   if (Op->Dest.IsGPR()) {

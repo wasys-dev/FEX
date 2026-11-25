@@ -30,7 +30,8 @@ target_sources(WasmIRProbe PRIVATE
   "${FEX_WASM_JIT_PROBE_SOURCE_DIR}/Source/Interface/HLE/SSEFloat32.cpp"
   "${FEX_WASM_JIT_PROBE_SOURCE_DIR}/Source/Interface/HLE/SSEFloat64.cpp")
 target_sources(WasmIRProbe PRIVATE
-  "${FEX_WASM_JIT_PROBE_SOURCE_DIR}/Source/Interface/HLE/SSEFMA.cpp")
+  "${FEX_WASM_JIT_PROBE_SOURCE_DIR}/Source/Interface/HLE/SSEFMA.cpp"
+  "${FEX_WASM_JIT_PROBE_SOURCE_DIR}/Source/Interface/HLE/SSEHalf.cpp")
 
 target_include_directories(WasmIRProbe BEFORE PRIVATE
   "${CMAKE_SOURCE_DIR}/Source"

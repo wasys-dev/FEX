@@ -531,7 +531,10 @@ void OpDispatchBuilder::AVXInsertScalarRound(OpcodeArgs, IR::OpSize ElementSize)
 
 Ref OpDispatchBuilder::InsertScalarFCMPOpImpl(OpSize Size, IR::OpSize OpDstSize, IR::OpSize ElementSize, Ref Src1, Ref Src2,
                                               uint8_t CompType, bool ZeroUpperBits) {
-  switch (static_cast<VectorCompareType>(CompType)) {
+  const auto Predicate = static_cast<VectorCompareType>(CompType);
+  // The selected backend owns virtual MXCSR even when the decoder runs natively.
+  const bool HasVirtualMXCSR = CTX->HostFeatures.HasVirtualMXCSR;
+  switch (Predicate) {
   case VectorCompareType::EQ_OQ: return _VFCMPScalarInsert(Size, ElementSize, Src1, Src2, FloatCompareOp::EQ, ZeroUpperBits, false);
   case VectorCompareType::EQ_OS: return _VFCMPScalarInsert(Size, ElementSize, Src1, Src2, FloatCompareOp::EQ, ZeroUpperBits, true);
   case VectorCompareType::LT_OS: // GT(Swapped operand)
@@ -546,24 +549,16 @@ Ref OpDispatchBuilder::InsertScalarFCMPOpImpl(OpSize Size, IR::OpSize OpDstSize,
   case VectorCompareType::NEQ_US: return _VFCMPScalarInsert(Size, ElementSize, Src1, Src2, FloatCompareOp::NEQ, ZeroUpperBits, true);
   case VectorCompareType::NLT_US: // NGT(Swapped operand)
   case VectorCompareType::NLT_UQ: {
-#if ARCHITECTURE_wasm64
-    const bool Signaling = static_cast<VectorCompareType>(CompType) == VectorCompareType::NLT_US;
-    Ref Result = _VFCMPLT(ElementSize, ElementSize, Src1, Src2, true, Signaling);
-#else
-    Ref Result = _VFCMPLT(ElementSize, ElementSize, Src1, Src2);
-#endif
+    const bool Signaling = HasVirtualMXCSR && Predicate == VectorCompareType::NLT_US;
+    Ref Result = _VFCMPLT(ElementSize, ElementSize, Src1, Src2, HasVirtualMXCSR, Signaling);
     Result = _VNot(ElementSize, Result);
     // Insert the lower bits
     return _VInsElement(OpDstSize, ElementSize, 0, 0, Src1, Result);
   }
   case VectorCompareType::NLE_US: // NGE(Swapped operand)
   case VectorCompareType::NLE_UQ: {
-#if ARCHITECTURE_wasm64
-    const bool Signaling = static_cast<VectorCompareType>(CompType) == VectorCompareType::NLE_US;
-    Ref Result = _VFCMPLE(ElementSize, ElementSize, Src1, Src2, true, Signaling);
-#else
-    Ref Result = _VFCMPLE(ElementSize, ElementSize, Src1, Src2);
-#endif
+    const bool Signaling = HasVirtualMXCSR && Predicate == VectorCompareType::NLE_US;
+    Ref Result = _VFCMPLE(ElementSize, ElementSize, Src1, Src2, HasVirtualMXCSR, Signaling);
     Result = _VNot(ElementSize, Result);
     // Insert the lower bits
     return _VInsElement(OpDstSize, ElementSize, 0, 0, Src1, Result);
@@ -572,64 +567,47 @@ Ref OpDispatchBuilder::InsertScalarFCMPOpImpl(OpSize Size, IR::OpSize OpDstSize,
   case VectorCompareType::ORD_S: return _VFCMPScalarInsert(Size, ElementSize, Src1, Src2, FloatCompareOp::ORD, ZeroUpperBits, true);
   case VectorCompareType::NGT_UQ:
   case VectorCompareType::NGT_US: {
-#if ARCHITECTURE_wasm64
-    const bool Signaling = static_cast<VectorCompareType>(CompType) == VectorCompareType::NGT_US;
-    Ref Result = _VFCMPLT(ElementSize, ElementSize, Src2, Src1, true, Signaling);
-#else
-    Ref Result = _VFCMPLT(ElementSize, ElementSize, Src2, Src1);
-#endif
+    const bool Signaling = HasVirtualMXCSR && Predicate == VectorCompareType::NGT_US;
+    Ref Result = _VFCMPLT(ElementSize, ElementSize, Src2, Src1, HasVirtualMXCSR, Signaling);
     Result = _VNot(ElementSize, Result);
     // Insert the lower bits
     return _VInsElement(OpDstSize, ElementSize, 0, 0, Src1, Result);
   }
   case VectorCompareType::NGE_UQ:
   case VectorCompareType::NGE_US: {
-#if ARCHITECTURE_wasm64
-    const bool Signaling = static_cast<VectorCompareType>(CompType) == VectorCompareType::NGE_US;
-    Ref Result = _VFCMPLE(ElementSize, ElementSize, Src2, Src1, true, Signaling);
-#else
-    Ref Result = _VFCMPLE(ElementSize, ElementSize, Src2, Src1);
-#endif
+    const bool Signaling = HasVirtualMXCSR && Predicate == VectorCompareType::NGE_US;
+    Ref Result = _VFCMPLE(ElementSize, ElementSize, Src2, Src1, HasVirtualMXCSR, Signaling);
     Result = _VNot(ElementSize, Result);
     // Insert the lower bits
     return _VInsElement(OpDstSize, ElementSize, 0, 0, Src1, Result);
   }
   case VectorCompareType::GT_OQ:
   case VectorCompareType::GT_OS: {
-#if ARCHITECTURE_wasm64
-    const bool Signaling = static_cast<VectorCompareType>(CompType) == VectorCompareType::GT_OS;
-    Ref Result = _VFCMPLT(ElementSize, ElementSize, Src2, Src1, true, Signaling);
-#else
-    Ref Result = _VFCMPLT(ElementSize, ElementSize, Src2, Src1);
-#endif
+    const bool Signaling = HasVirtualMXCSR && Predicate == VectorCompareType::GT_OS;
+    Ref Result = _VFCMPLT(ElementSize, ElementSize, Src2, Src1, HasVirtualMXCSR, Signaling);
     // Insert the lower bits
     return _VInsElement(OpDstSize, ElementSize, 0, 0, Src1, Result);
   }
   case VectorCompareType::GE_OQ:
   case VectorCompareType::GE_OS: {
-#if ARCHITECTURE_wasm64
-    const bool Signaling = static_cast<VectorCompareType>(CompType) == VectorCompareType::GE_OS;
-    Ref Result = _VFCMPLE(ElementSize, ElementSize, Src2, Src1, true, Signaling);
-#else
-    Ref Result = _VFCMPLE(ElementSize, ElementSize, Src2, Src1);
-#endif
+    const bool Signaling = HasVirtualMXCSR && Predicate == VectorCompareType::GE_OS;
+    Ref Result = _VFCMPLE(ElementSize, ElementSize, Src2, Src1, HasVirtualMXCSR, Signaling);
     // Insert the lower bits
     return _VInsElement(OpDstSize, ElementSize, 0, 0, Src1, Result);
   }
   case VectorCompareType::EQ_UQ:
   case VectorCompareType::EQ_US: {
-#if ARCHITECTURE_wasm64
-    const bool Signaling = static_cast<VectorCompareType>(CompType) == VectorCompareType::EQ_US;
-    Ref CompareEqual = _VFCMPEQ(ElementSize, ElementSize, Src1, Src2, true, Signaling);
-    Ref Unordered = _VFCMPUNO(ElementSize, ElementSize, Src1, Src2, true, Signaling);
+    if (HasVirtualMXCSR) {
+      const bool Signaling = Predicate == VectorCompareType::EQ_US;
+      Ref CompareEqual = _VFCMPEQ(ElementSize, ElementSize, Src1, Src2, true, Signaling);
+      Ref Unordered = _VFCMPUNO(ElementSize, ElementSize, Src1, Src2, true, Signaling);
 
-    // The comparisons are scalar-width for x86 MXCSR behavior. Widen only
-    // their low-lane masks before combining them with the ordinary vector op.
-    CompareEqual = _VInsElement(OpSize::i128Bit, ElementSize, 0, 0, LoadZeroVector(OpSize::i128Bit), CompareEqual);
-    Unordered = _VInsElement(OpSize::i128Bit, ElementSize, 0, 0, LoadZeroVector(OpSize::i128Bit), Unordered);
-    Ref Result = _VOr(OpSize::i128Bit, CompareEqual, Unordered);
-    return _VInsElement(OpDstSize, ElementSize, 0, 0, Src1, Result);
-#else
+      // Widen only the low-lane masks before combining them.
+      CompareEqual = _VInsElement(OpSize::i128Bit, ElementSize, 0, 0, LoadZeroVector(OpSize::i128Bit), CompareEqual);
+      Unordered = _VInsElement(OpSize::i128Bit, ElementSize, 0, 0, LoadZeroVector(OpSize::i128Bit), Unordered);
+      Ref Result = _VOr(OpSize::i128Bit, CompareEqual, Unordered);
+      return _VInsElement(OpDstSize, ElementSize, 0, 0, Src1, Result);
+    }
     // If either of the sources are unordered, then returns true.
     Ref Src1_U = _VFCMPEQ(Size, ElementSize, Src1, Src1);
     Ref Src2_U = _VFCMPEQ(Size, ElementSize, Src2, Src2);
@@ -640,22 +618,20 @@ Ref OpDispatchBuilder::InsertScalarFCMPOpImpl(OpSize Size, IR::OpSize OpDstSize,
 
     // Insert the lower bits
     return _VInsElement(OpDstSize, ElementSize, 0, 0, Src1, Result);
-#endif
   }
   case VectorCompareType::NEQ_OQ:
   case VectorCompareType::NEQ_OS: {
-#if ARCHITECTURE_wasm64
-    const bool Signaling = static_cast<VectorCompareType>(CompType) == VectorCompareType::NEQ_OS;
-    Ref CompareNotEqual = _VFCMPNEQ(ElementSize, ElementSize, Src1, Src2, true, Signaling);
-    Ref Ordered = _VFCMPORD(ElementSize, ElementSize, Src1, Src2, true, Signaling);
+    if (HasVirtualMXCSR) {
+      const bool Signaling = Predicate == VectorCompareType::NEQ_OS;
+      Ref CompareNotEqual = _VFCMPNEQ(ElementSize, ElementSize, Src1, Src2, true, Signaling);
+      Ref Ordered = _VFCMPORD(ElementSize, ElementSize, Src1, Src2, true, Signaling);
 
-    // Compose ordered-not-equal from scalar predicates without comparing any
-    // inactive source lanes for MXCSR exceptions.
-    CompareNotEqual = _VInsElement(OpSize::i128Bit, ElementSize, 0, 0, LoadZeroVector(OpSize::i128Bit), CompareNotEqual);
-    Ordered = _VInsElement(OpSize::i128Bit, ElementSize, 0, 0, LoadZeroVector(OpSize::i128Bit), Ordered);
-    Ref Result = _VAnd(OpSize::i128Bit, CompareNotEqual, Ordered);
-    return _VInsElement(OpDstSize, ElementSize, 0, 0, Src1, Result);
-#else
+      // Compose ordered-not-equal from the active source lanes only.
+      CompareNotEqual = _VInsElement(OpSize::i128Bit, ElementSize, 0, 0, LoadZeroVector(OpSize::i128Bit), CompareNotEqual);
+      Ordered = _VInsElement(OpSize::i128Bit, ElementSize, 0, 0, LoadZeroVector(OpSize::i128Bit), Ordered);
+      Ref Result = _VAnd(OpSize::i128Bit, CompareNotEqual, Ordered);
+      return _VInsElement(OpDstSize, ElementSize, 0, 0, Src1, Result);
+    }
     // If either of the sources are unordered, then returns false.
     Ref Src1_U = _VFCMPEQ(Size, ElementSize, Src1, Src1);
     Ref Src2_U = _VFCMPEQ(Size, ElementSize, Src2, Src2);
@@ -666,27 +642,22 @@ Ref OpDispatchBuilder::InsertScalarFCMPOpImpl(OpSize Size, IR::OpSize OpDstSize,
 
     // Insert the lower bits
     return _VInsElement(OpDstSize, ElementSize, 0, 0, Src1, Result);
-#endif
   }
   case VectorCompareType::FALSE_OQ:
   case VectorCompareType::FALSE_OS: {
-#if ARCHITECTURE_wasm64
-    const bool Signaling = static_cast<VectorCompareType>(CompType) == VectorCompareType::FALSE_OS;
-    (void)_VFCMPORD(ElementSize, ElementSize, Src1, Src2, true, Signaling);
+    if (HasVirtualMXCSR) {
+      const bool Signaling = Predicate == VectorCompareType::FALSE_OS;
+      (void)_VFCMPORD(ElementSize, ElementSize, Src1, Src2, true, Signaling);
+    }
     return _VInsElement(OpDstSize, ElementSize, 0, 0, Src1, LoadZeroVector(OpSize::i128Bit));
-#else
-    return _VInsElement(OpDstSize, ElementSize, 0, 0, Src1, LoadZeroVector(OpSize::i128Bit));
-#endif
   }
   case VectorCompareType::TRUE_UQ:
   case VectorCompareType::TRUE_US: {
-#if ARCHITECTURE_wasm64
-    const bool Signaling = static_cast<VectorCompareType>(CompType) == VectorCompareType::TRUE_US;
-    (void)_VFCMPORD(ElementSize, ElementSize, Src1, Src2, true, Signaling);
+    if (HasVirtualMXCSR) {
+      const bool Signaling = Predicate == VectorCompareType::TRUE_US;
+      (void)_VFCMPORD(ElementSize, ElementSize, Src1, Src2, true, Signaling);
+    }
     return _VInsElement(OpDstSize, ElementSize, 0, 0, Src1, _VectorImm(OpSize::i128Bit, OpSize::i8Bit, -1, 0));
-#else
-    return _VInsElement(OpDstSize, ElementSize, 0, 0, Src1, _VectorImm(OpSize::i128Bit, OpSize::i8Bit, -1, 0));
-#endif
   }
   }
   FEX_UNREACHABLE;

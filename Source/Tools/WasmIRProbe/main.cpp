@@ -34,6 +34,7 @@
 #include "Tools/WasmIRProbe/SoftFloatQuery.h"
 #include "Tools/WasmIRProbe/SSEFloatQuery.h"
 #include "Tools/WasmIRProbe/SSEFMAProbe.h"
+#include "Tools/WasmIRProbe/SSEHalfQuery.h"
 #include <FEXWasm/CPUFeatures.h>
 #include <FEXWasm/ProcessorInfo.h>
 
@@ -211,6 +212,9 @@ std::optional<FEXCore::CPU::WasmSystemImports> AddSystemImports(CodeEmitter::Mod
     Builder, FEXCore::CPU::Wasm64::Probe::NeedsSSEFMAImports(IR, FEXCore::IR::OpSize::i32Bit),
     FEXCore::CPU::Wasm64::Probe::NeedsSSEFMAImports(IR, FEXCore::IR::OpSize::i64Bit));
   if (!FMAImports) return std::nullopt;
+  const auto HalfImports =
+    FEXCore::CPU::Wasm64::Probe::ImportSSEHalfScalars(Builder, FEXCore::CPU::Wasm64::Probe::NeedsSSEHalfImports(IR));
+  if (!HalfImports) return std::nullopt;
   std::optional<uint32_t> RandomValueImport;
   std::optional<uint32_t> RandomValidImport;
   const auto SoftFloatImports =
@@ -379,6 +383,7 @@ std::optional<FEXCore::CPU::WasmSystemImports> AddSystemImports(CodeEmitter::Mod
   if (!FEXCore::CPU::Wasm64::Probe::DefineGuestMemoryProbeAdapters(Builder, *GuestMemoryScalars, Imports)) return std::nullopt;
   if (!FEXCore::CPU::Wasm64::Probe::DefineSSEFloatAdapters(Builder, *SSEImports, Imports)) return {};
   if (!FEXCore::CPU::Wasm64::Probe::DefineSSEFMAProbeAdapters(Builder, *FMAImports, Imports)) return std::nullopt;
+  if (!FEXCore::CPU::Wasm64::Probe::DefineSSEHalfAdapter(Builder, *HalfImports, Imports)) return std::nullopt;
   if (!FEXCore::CPU::Wasm64::Probe::DefineSoftFloatIntegerProbeAdapters(Builder, *SoftFloatIntegerImports, Imports)) {
     return std::nullopt;
   }
@@ -1263,6 +1268,9 @@ int main(int argc, char** argv) {
   }
   if (Mode == "--sse-fma-query") {
     return FEXCore::CPU::Wasm64::Probe::RunSSEFMAQuery(argc, argv);
+  }
+  if (Mode == "--sse-half-query") {
+    return FEXCore::CPU::Wasm64::Probe::RunSSEHalfQuery(argc, argv);
   }
   if (Mode == "--random-query") {
     return RunRandomQuery(argc, argv);
