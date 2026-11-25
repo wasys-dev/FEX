@@ -1058,8 +1058,13 @@ void OpDispatchBuilder::AVX128_VPMULL(OpcodeArgs, IR::OpSize ElementSize, bool S
 }
 
 void OpDispatchBuilder::AVX128_VPMULHRSW(OpcodeArgs) {
-  AVX128_VectorBinaryImpl(Op, OpSizeFromDst(Op), OpSize::i16Bit,
-                          [this](IR::OpSize _ElementSize, Ref Src1, Ref Src2) -> Ref { return PMULHRSWOpImpl(OpSize::i128Bit, Src1, Src2); });
+  AVX128_VectorBinaryImpl(Op, OpSizeFromDst(Op), OpSize::i16Bit, [this](IR::OpSize, Ref Src1, Ref Src2) -> Ref {
+#if defined(ARCHITECTURE_wasm64)
+    return _WasmVPMulHRSW(OpSize::i128Bit, Src1, Src2);
+#else
+    return PMULHRSWOpImpl(OpSize::i128Bit, Src1, Src2);
+#endif
+  });
 }
 
 void OpDispatchBuilder::AVX128_VPMULHW(OpcodeArgs, bool Signed) {
