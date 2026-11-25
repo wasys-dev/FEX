@@ -1072,6 +1072,10 @@ uint32_t ioctl32(FEXCore::Core::CpuStateFrame* Frame, int fd, uint32_t request, 
     return static_cast<uint32_t>(FEXWasmGuestIoctl(Frame, fd, request, static_cast<uint64_t>(args)));
   case 0x00005441: // TIOCGPTPEER (i386 scalar open flags)
     return static_cast<uint32_t>(FEXWasmGuestIoctl(Frame, fd, request, args));
+  case 0x5409:     // TCSBRK
+  case 0x540A:     // TCXONC
+  case 0x540B:     // TCFLSH
+  case 0x5425:     // TCSBRKP
   case 0x80045438: // TIOCGPKT uses an int result on both x86 ABIs.
     return static_cast<uint32_t>(FEXWasmGuestTerminalControl64(Frame, fd, request, args));
   // i386 uses fixed-width FIEMAP records and 32-bit scalar arguments. The
@@ -1101,6 +1105,7 @@ uint32_t ioctl32(FEXCore::Core::CpuStateFrame* Frame, int fd, uint32_t request, 
   case 0x4C04:     // LOOP_SET_STATUS64
   case 0x4C05:     // LOOP_GET_STATUS64
   case 0x4C07:     // LOOP_SET_CAPACITY
+  case 0x4C08:     // LOOP_SET_DIRECT_IO
   case 0x4C09:     // LOOP_SET_BLOCK_SIZE
   case 0x4C0A:     // LOOP_CONFIGURE
   case 0x4C80:     // LOOP_CTL_ADD
@@ -1113,6 +1118,8 @@ uint32_t ioctl32(FEXCore::Core::CpuStateFrame* Frame, int fd, uint32_t request, 
   case 0x400454CEU: // TUNSETGROUP
   case 0x800454D2U: // TUNGETIFF
   case 0x800454CFU: // TUNGETFEATURES
+  case 0x800454D7U: // TUNGETVNETHDRSZ
+  case 0x400454D8U: // TUNSETVNETHDRSZ
     return static_cast<uint32_t>(FEXWasmGuestNetworkIoctl32(Frame, static_cast<int32_t>(fd), request, args));
   // i386 long-valued filesystem ioctls carry four-byte payloads. The helper
   // maps those command encodings to the host's eight-byte variants; fixed

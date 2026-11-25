@@ -1021,6 +1021,7 @@ namespace x64 {
       case 0x4C04:     // LOOP_SET_STATUS64
       case 0x4C05:     // LOOP_GET_STATUS64
       case 0x4C07:     // LOOP_SET_CAPACITY
+      case 0x4C08:     // LOOP_SET_DIRECT_IO
       case 0x4C09:     // LOOP_SET_BLOCK_SIZE
       case 0x4C0A:     // LOOP_CONFIGURE
       case 0x4C80:     // LOOP_CTL_ADD
@@ -1037,6 +1038,10 @@ namespace x64 {
       case TIOCEXCL:
       case TIOCNXCL:
       case TIOCPKT:
+      case 0x5409:     // TCSBRK
+      case 0x540A:     // TCXONC
+      case 0x540B:     // TCFLSH
+      case 0x5425:     // TCSBRKP
       case 0x80045438: // TIOCGPKT
       case TIOCGEXCL: return FEXWasmGuestTerminalControl64(Frame, FD, Command, GuestArgument);
       case 0xC020660B: // x86-64 UAPI FS_IOC_FIEMAP; GuestFileExtents checks this encoding against linux/fs.h.
@@ -1058,6 +1063,8 @@ namespace x64 {
       case 0x400454CEU: // TUNSETGROUP
       case 0x800454D2U: // TUNGETIFF
       case 0x800454CFU: // TUNGETFEATURES
+      case 0x800454D7U: // TUNGETVNETHDRSZ
+      case 0x400454D8U: // TUNSETVNETHDRSZ
       case SIOCGIFNAME:
       case SIOCGIFINDEX:
       case SIOCGIFFLAGS:
