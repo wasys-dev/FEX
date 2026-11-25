@@ -64,6 +64,9 @@ namespace DecodeFlags {
   constexpr uint32_t FLAG_OPADDR_STACKSIZE = 4; // Two level deep stack
   constexpr uint32_t FLAG_OPADDR_FLAG_SIZE = 2;
   constexpr uint32_t FLAG_OPADDR_MASK = (((1 << FLAG_OPADDR_STACKSIZE) - 1) << FLAG_OPADDR_OFF);
+#if defined(ARCHITECTURE_wasm64)
+  constexpr uint32_t FLAG_X87_WAITING = uint32_t{1} << 29;
+#endif
 
   // 00 = NONE
   constexpr uint32_t FLAG_OPERAND_SIZE_LAST = 0b01;

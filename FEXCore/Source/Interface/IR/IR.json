@@ -3525,6 +3525,10 @@
         "HasSideEffects": true,
         "JITDispatch": false
       },
+      "WasmX87Wait": {
+        "HasSideEffects": true,
+        "JITDispatch": false
+      },
       "WasmX87Examine u8:$Reduced": {
         "HasSideEffects": true,
         "JITDispatch": false

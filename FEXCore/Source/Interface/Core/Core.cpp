@@ -795,6 +795,12 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
           }
 
           Thread->OpDispatcher->SetForceTSO(ForceTSO);
+#if defined(ARCHITECTURE_wasm64)
+          if (DecodedInfo->Flags & X86Tables::DecodeFlags::FLAG_X87_WAITING) {
+            Thread->OpDispatcher->_SyncStackToSlow();
+            Thread->OpDispatcher->_WasmX87Wait();
+          }
+#endif
           std::invoke(Fn, Thread->OpDispatcher, DecodedInfo);
           if (Thread->OpDispatcher->HadDecodeFailure()) {
             HadDispatchError = true;

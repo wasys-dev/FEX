@@ -750,6 +750,11 @@ Decoder::DecodedBlockStatus Decoder::NormalOpHeader(const FEXCore::X86Tables::X8
 
   // A normal instruction is the most likely.
   if (Info->Type == FEXCore::X86Tables::TYPE_INST) [[likely]] {
+#if defined(ARCHITECTURE_wasm64)
+    if (Op == 0x9B) {
+      DecodeInst->Flags |= DecodeFlags::FLAG_X87_WAITING;
+    }
+#endif
     return NormalOp(Info, Op);
   } else if (Info->Type == FEXCore::X86Tables::TYPE_ARCH_DISPATCHER) [[unlikely]] {
     // Dispatcher Op.
@@ -814,6 +819,15 @@ Decoder::DecodedBlockStatus Decoder::NormalOpHeader(const FEXCore::X86Tables::X8
     DecodeInst->ModRM = ModRMByte;
     DecodeInst->Flags |= DecodeFlags::FLAG_DECODED_MODRM;
 
+#if defined(ARCHITECTURE_wasm64)
+    // These encodings deliberately execute without observing a pending #MF.
+    const bool StoreEnvironmentOrStatus = (Op == 0xD9 || Op == 0xDD) && ModRMByte < 0xC0 && (ModRMByte & 0x30) == 0x30;
+    const bool ClearOrInitialize = Op == 0xDB && (ModRMByte == 0xE2 || ModRMByte == 0xE3);
+    const bool StoreStatusAX = Op == 0xDF && ModRMByte == 0xE0;
+    if (!StoreEnvironmentOrStatus && !ClearOrInitialize && !StoreStatusAX) {
+      DecodeInst->Flags |= DecodeFlags::FLAG_X87_WAITING;
+    }
+#endif
     uint16_t X87Op = ((Op - 0xD8) << 8) | ModRMByte;
     return NormalOp(&(*X87Table)[X87Op], X87Op);
   } else if (Info->Type == FEXCore::X86Tables::TYPE_VEX_TABLE_PREFIX) {
