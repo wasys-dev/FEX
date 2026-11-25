@@ -855,6 +855,13 @@ void OpDispatchBuilder::AVX128_MOVMSK(OpcodeArgs, IR::OpSize ElementSize) {
 
   auto Src = AVX128_LoadSource_WithOpSize(Op, Op->Src[0], Op->Flags, !Is128Bit);
 
+#if defined(ARCHITECTURE_wasm64)
+  Ref GPR = _VSignBitMask(OpSize::i128Bit, ElementSize, Src.Low);
+  if (!Is128Bit) {
+    auto High = _VSignBitMask(OpSize::i128Bit, ElementSize, Src.High);
+    GPR = _Orlshl(OpSize::i32Bit, GPR, High, IR::NumElements(OpSize::i128Bit, ElementSize));
+  }
+#else
   auto Mask8Byte = [this](Ref Src) {
     // UnZip2 the 64-bit elements as 32-bit to get the sign bits closer.
     // Sign bits are now in bit positions 31 and 63 after this.
@@ -899,6 +906,7 @@ void OpDispatchBuilder::AVX128_MOVMSK(OpcodeArgs, IR::OpSize ElementSize) {
   } else {
     GPR = Mask4Byte(_VUnZip2(OpSize::i128Bit, OpSize::i32Bit, Src.Low, Src.High));
   }
+#endif
   StoreResultGPR_WithOpSize(Op, Op->Dest, GPR, GetGPROpSize());
 }
 
@@ -907,6 +915,13 @@ void OpDispatchBuilder::AVX128_MOVMSKB(OpcodeArgs) {
   const auto Is128Bit = SrcSize == Core::CPUState::XMM_SSE_REG_SIZE;
 
   auto Src = AVX128_LoadSource_WithOpSize(Op, Op->Src[0], Op->Flags, !Is128Bit);
+#if defined(ARCHITECTURE_wasm64)
+  Ref Result = _VSignBitMask(OpSize::i128Bit, OpSize::i8Bit, Src.Low);
+  if (!Is128Bit) {
+    auto High = _VSignBitMask(OpSize::i128Bit, OpSize::i8Bit, Src.High);
+    Result = _Orlshl(OpSize::i32Bit, Result, High, IR::NumElements(OpSize::i128Bit, OpSize::i8Bit));
+  }
+#else
   Ref VMask = LoadAndCacheNamedVectorConstant(OpSize::i128Bit, NAMED_VECTOR_MOVMASKB);
 
   auto Mask1Byte = [this](Ref Src, Ref VMask) {
@@ -927,7 +942,7 @@ void OpDispatchBuilder::AVX128_MOVMSKB(OpcodeArgs) {
     auto ResultHigh = Mask1Byte(Src.High, VMask);
     Result = _Orlshl(OpSize::i64Bit, Result, ResultHigh, 16);
   }
-
+#endif
   StoreResultGPR(Op, Result);
 }
 
