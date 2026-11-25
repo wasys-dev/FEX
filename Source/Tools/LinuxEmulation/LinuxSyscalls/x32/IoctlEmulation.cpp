@@ -18,6 +18,7 @@
 #include "FEXWasm/GuestIoctl.h"
 #include "FEXWasm/GuestInterfaceList.h"
 #include "FEXWasm/GuestNetworkIoctl.h"
+#include "FEXWasm/GuestTerminalControl.h"
 #include "FEXWasm/GuestSocketTimestampIoctl.h"
 #endif
 #undef _BASIC_META
@@ -1071,6 +1072,8 @@ uint32_t ioctl32(FEXCore::Core::CpuStateFrame* Frame, int fd, uint32_t request, 
     return static_cast<uint32_t>(FEXWasmGuestIoctl(Frame, fd, request, static_cast<uint64_t>(args)));
   case 0x00005441: // TIOCGPTPEER (i386 scalar open flags)
     return static_cast<uint32_t>(FEXWasmGuestIoctl(Frame, fd, request, args));
+  case 0x80045438: // TIOCGPKT uses an int result on both x86 ABIs.
+    return static_cast<uint32_t>(FEXWasmGuestTerminalControl64(Frame, fd, request, args));
   // i386 uses fixed-width FIEMAP records and 32-bit scalar arguments. The
   // helpers translate the guest pointers and own their host-side buffers.
   case 0xC020660B: // FS_IOC_FIEMAP
@@ -1100,9 +1103,14 @@ uint32_t ioctl32(FEXCore::Core::CpuStateFrame* Frame, int fd, uint32_t request, 
   case 0x4C07:     // LOOP_SET_CAPACITY
   case 0x4C09:     // LOOP_SET_BLOCK_SIZE
   case 0x4C0A:     // LOOP_CONFIGURE
+  case 0x4C80:     // LOOP_CTL_ADD
+  case 0x4C81:     // LOOP_CTL_REMOVE
   case 0x4C82:     // LOOP_CTL_GET_FREE
     return static_cast<uint32_t>(FEXWasmGuestBlockIoctl32(Frame, static_cast<int32_t>(fd), request, args));
   case 0x400454CAU: // TUNSETIFF
+  case 0x400454CBU: // TUNSETPERSIST
+  case 0x400454CCU: // TUNSETOWNER
+  case 0x400454CEU: // TUNSETGROUP
   case 0x800454D2U: // TUNGETIFF
   case 0x800454CFU: // TUNGETFEATURES
     return static_cast<uint32_t>(FEXWasmGuestNetworkIoctl32(Frame, static_cast<int32_t>(fd), request, args));
