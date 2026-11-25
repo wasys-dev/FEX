@@ -333,9 +333,10 @@ uint64_t ExecveHandler(FEXCore::Core::CpuStateFrame* Frame, const char* pathname
   const bool IsForeignShebang = (IsShebang && InterpreterType == ELFLoader::ELFContainer::ELFType::TYPE_OTHER_ELF);
 
 #if defined(ARCHITECTURE_wasm64)
-  // FEX reloads the guest image through binfmt_misc or its FD re-exec path.
-  // Carry the original guest exec name separately from a host/rootfs path.
-  const bool NeedsGuestExecFilename = !IsOtherELF && !IsForeignShebang;
+  const bool ReenterFex = !IsOtherELF && !IsForeignShebang;
+  // Carry the original guest exec name when the loader gets an FD rather
+  // than receiving the pathname through its normal argument vector.
+  const bool NeedsGuestExecFilename = ReenterFex && (IsFDExec || IsBinfmtCompatible);
   const bool HasGuestExecFilenameEnv = FEX::HLE::HasWasmGuestExecFilenameEnvironment(envp);
   std::string GuestExecFilename;
   std::string GuestExecFilenameEnv;
@@ -364,7 +365,7 @@ uint64_t ExecveHandler(FEXCore::Core::CpuStateFrame* Frame, const char* pathname
   // - FD_CLOEXEC set on FD on anonymous file FD.
   const bool NeedsEnvpCopy = (IsFDExec && !(IsBinfmtCompatible || IsOtherELF)) || HasSeccomp || NeedsFDCopy
 #if defined(ARCHITECTURE_wasm64)
-                             || NeedsGuestExecFilename || HasGuestExecFilenameEnv
+                             || ReenterFex || HasGuestExecFilenameEnv
 #endif
     ;
 
@@ -373,7 +374,9 @@ uint64_t ExecveHandler(FEXCore::Core::CpuStateFrame* Frame, const char* pathname
       auto OldEnvp = envp;
       while (*OldEnvp) {
 #if defined(ARCHITECTURE_wasm64)
-        if (FEX::HLE::IsWasmGuestExecFilenameEnvironment(*OldEnvp)) {
+        const std::string_view Entry {*OldEnvp};
+        if (FEX::HLE::IsWasmGuestExecFilenameEnvironment(Entry) ||
+            (ReenterFex && Entry.starts_with("FEX_EXECVEFD="))) {
           ++OldEnvp;
           continue;
         }
@@ -390,7 +393,11 @@ uint64_t ExecveHandler(FEXCore::Core::CpuStateFrame* Frame, const char* pathname
     }
 #endif
 
+#if defined(ARCHITECTURE_wasm64)
+    if (IsFDExec && (!IsBinfmtCompatible || NeedsFDCopy)) {
+#else
     if (!IsBinfmtCompatible || NeedsFDCopy) {
+#endif
       if (NeedsFDCopy) {
         // FEX needs the FD to live past execve when binfmt_misc isn't used,
         // so duplicate the FD if FD_CLOEXEC is set, which removes the FD_CLOEXEC flag.
