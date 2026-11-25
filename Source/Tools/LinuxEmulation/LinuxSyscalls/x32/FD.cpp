@@ -10,6 +10,7 @@ $end_info$
 #include "FEXWasm/GuestFcntl.h"
 #include "FEXWasm/GuestDirectory.h"
 #include "FEXWasm/GuestFileAllocation.h"
+#include "FEXWasm/GuestFileAttributes.h"
 #include "FEXWasm/GuestFileMutation.h"
 #include "FEXWasm/GuestFilePosition.h"
 #include "FEXWasm/GuestFileTransfer.h"
@@ -379,13 +380,23 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
 #endif
 
   REGISTER_SYSCALL_IMPL_X32(chown32, [](FEXCore::Core::CpuStateFrame* Frame, const char* pathname, uid_t owner, gid_t group) -> uint64_t {
+#if ARCHITECTURE_wasm64
+    return FEXWasmGuestFchownat64(Frame, AT_FDCWD, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(pathname)),
+                                  static_cast<uint32_t>(owner), static_cast<uint32_t>(group), 0);
+#else
     uint64_t Result = ::chown(pathname, owner, group);
     SYSCALL_ERRNO();
+#endif
   });
 
   REGISTER_SYSCALL_IMPL_X32(lchown32, [](FEXCore::Core::CpuStateFrame* Frame, const char* pathname, uid_t owner, gid_t group) -> uint64_t {
+#if ARCHITECTURE_wasm64
+    return FEXWasmGuestFchownat64(Frame, AT_FDCWD, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(pathname)),
+                                  static_cast<uint32_t>(owner), static_cast<uint32_t>(group), AT_SYMLINK_NOFOLLOW);
+#else
     uint64_t Result = ::lchown(pathname, owner, group);
     SYSCALL_ERRNO();
+#endif
   });
 
   REGISTER_SYSCALL_IMPL_X32(oldstat, [](FEXCore::Core::CpuStateFrame* Frame, const char* pathname, oldstat32* buf) -> uint64_t {
