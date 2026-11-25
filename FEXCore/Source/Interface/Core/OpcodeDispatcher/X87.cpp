@@ -153,6 +153,16 @@ void OpDispatchBuilder::FSTToStack(OpcodeArgs) {
 // Store integer to memory (possibly with truncation)
 void OpDispatchBuilder::FIST(OpcodeArgs, bool Truncate) {
   const auto Size = OpSizeFromSrc(Op);
+#if defined(ARCHITECTURE_wasm64)
+  if (!ReducedPrecisionMode) {
+    _StackForceSlow();
+    const auto AccessType = CTX->IsVectorAtomicTSOEnabled() ? MemoryAccessType::DEFAULT : MemoryAccessType::NONTSO;
+    const auto Address = DecodeAddress(Op, Op->Dest, AccessType, false);
+    const bool Pop = (Op->TableInfo->Flags & X86Tables::InstFlags::FLAGS_POP) != 0;
+    _WasmX87IntegerStore(LoadEffectiveAddress(this, Address, GetGPROpSize(), true), IR::OpSizeAsBits(Size), Truncate, Pop);
+    return;
+  }
+#endif
   Ref Data = _ReadStackValue(0);
 
   // For 16-bit integers, we need to manually check for overflow

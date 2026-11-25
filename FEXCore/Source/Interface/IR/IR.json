@@ -3529,6 +3529,10 @@
         "HasSideEffects": true,
         "JITDispatch": false
       },
+      "WasmX87IntegerStore GPR:$Address, u8:$Width, u8:$Truncate, u8:$Pop": {
+        "HasSideEffects": true,
+        "JITDispatch": false
+      },
       "WasmX87Examine u8:$Reduced": {
         "HasSideEffects": true,
         "JITDispatch": false
