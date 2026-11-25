@@ -380,8 +380,17 @@ static void RegisterCommon(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_IMPL(msgctl, SyscallPassthrough3<SYSCALL_DEF(msgctl)>);
 #endif
   REGISTER_SYSCALL_IMPL(flock, SyscallPassthrough2<SYSCALL_DEF(flock)>);
+#if ARCHITECTURE_wasm64
+  REGISTER_SYSCALL_IMPL(fsync, [](FEXCore::Core::CpuStateFrame* Frame, int32_t FD) -> uint64_t {
+    return FEXWasmGuestSyncFile(Frame, FD, false);
+  });
+  REGISTER_SYSCALL_IMPL(fdatasync, [](FEXCore::Core::CpuStateFrame* Frame, int32_t FD) -> uint64_t {
+    return FEXWasmGuestSyncFile(Frame, FD, true);
+  });
+#else
   REGISTER_SYSCALL_IMPL(fsync, SyscallPassthrough1<SYSCALL_DEF(fsync)>);
   REGISTER_SYSCALL_IMPL(fdatasync, SyscallPassthrough1<SYSCALL_DEF(fdatasync)>);
+#endif
 #if ARCHITECTURE_wasm64
   REGISTER_SYSCALL_IMPL(truncate, FEX::HLE::FEXWasmTruncate);
 #else
