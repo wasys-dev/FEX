@@ -26,6 +26,7 @@ $end_info$
 #if defined(ARCHITECTURE_wasm64)
 #include "FEXWasm/GuestExecFilename.h"
 #include "FEXWasm/GuestThreadArea.h"
+#include "FEXWasm/HostSyscall.h"
 #endif
 
 #include <FEXCore/Config/Config.h>
@@ -213,13 +214,54 @@ uint64_t ExecveHandler(FEXCore::Core::CpuStateFrame* Frame, const char* pathname
   ELFLoader::ELFContainer::ELFType InterpreterType {};
 
   // AT_EMPTY_PATH is only used if the pathname is empty.
+#if defined(ARCHITECTURE_wasm64)
+  bool IsFDExec = (Args.flags & AT_EMPTY_PATH) && pathname[0] == '\0';
+  const int OriginalDirFD = Args.dirfd;
+  const bool RelativeDirFD = Args.dirfd != AT_FDCWD && pathname[0] != '\0' && pathname[0] != '/';
+  struct ScopedExecFD {
+    int FD;
+    ~ScopedExecFD() {
+      if (FD >= 0) {
+        close(FD);
+      }
+    }
+  };
+  ScopedExecFD RelativeELF {-1};
+#else
   const bool IsFDExec = (Args.flags & AT_EMPTY_PATH) && strlen(pathname) == 0;
+  constexpr bool RelativeExecDirect = false;
+#endif
   fextl::string FDExecEnv;
   fextl::string FDSeccompEnv;
 
   fextl::string ShebangInterpreter {};
 
+#if defined(ARCHITECTURE_wasm64)
+  if (RelativeDirFD) {
+    if (const int Error = FEX::HLE::OpenWasmRelativeExecutable(Args.dirfd, pathname, Args.flags, RelativeELF.FD); Error != 0) {
+      return -Error;
+    }
+    if (RelativeELF.FD >= 0) {
+      Type = ELFLoader::ELFContainer::GetELFType(RelativeELF.FD);
+    }
+
+    if (Type == ELFLoader::ELFContainer::ELFType::TYPE_X86_32 || Type == ELFLoader::ELFContainer::ELFType::TYPE_X86_64) {
+      IsFDExec = true;
+      Args.dirfd = RelativeELF.FD;
+      Args.flags = AT_EMPTY_PATH;
+    } else {
+      // Native formats and scripts keep the kernel's original dirfd lookup
+      // and interpreter rules, including the script's close-on-exec error.
+      if (RelativeELF.FD >= 0) {
+        close(RelativeELF.FD);
+        RelativeELF.FD = -1;
+      }
+      Filename = pathname;
+    }
+  } else if (IsFDExec) {
+#else
   if (IsFDExec) {
+#endif
     Type = ELFLoader::ELFContainer::GetELFType(Args.dirfd);
 
     ShebangInterpreter = GetShebangInterpFD(Args.dirfd);
@@ -259,12 +301,15 @@ uint64_t ExecveHandler(FEXCore::Core::CpuStateFrame* Frame, const char* pathname
     ShebangInterpreter = GetShebangInterpFilename(Filename);
   }
 
+#if defined(ARCHITECTURE_wasm64)
+  const bool RelativeExecDirect = RelativeDirFD && !IsFDExec;
+#endif
   const bool IsShebang = !ShebangInterpreter.empty();
   if (IsShebang) {
     InterpreterType = ELFLoader::ELFContainer::GetELFType(ShebangInterpreter);
   }
 
-  if (!IsShebang && Type == ELFLoader::ELFContainer::ELFType::TYPE_NONE) {
+  if (!IsShebang && Type == ELFLoader::ELFContainer::ELFType::TYPE_NONE && !RelativeExecDirect) {
     // If our interpeter doesn't support this file format AND ELF format is NONE then ENOEXEC
     // binfmt_misc could end up handling this case but we can't know that without parsing binfmt_misc ourselves
     // Return -ENOEXEC until proven otherwise
@@ -295,10 +340,13 @@ uint64_t ExecveHandler(FEXCore::Core::CpuStateFrame* Frame, const char* pathname
   // Kernel does its own checks for file format support for this
   // We can only call execve directly if we both have an interpreter installed AND were ran with the interpreter
   // If the user ran FEX through FEXLoader then we must go down the emulated path
-  uint64_t Result {};
-
   // In some cases the FD passed in to execveat needs to be copied.
   const bool NeedsFDCopy = [&]() {
+#if defined(ARCHITECTURE_wasm64)
+    if (RelativeELF.FD >= 0) {
+      return true;
+    }
+#endif
     // No need for FD copy when not using FD.
     if (!IsFDExec) {
       return false;
@@ -333,7 +381,7 @@ uint64_t ExecveHandler(FEXCore::Core::CpuStateFrame* Frame, const char* pathname
   const bool IsForeignShebang = (IsShebang && InterpreterType == ELFLoader::ELFContainer::ELFType::TYPE_OTHER_ELF);
 
 #if defined(ARCHITECTURE_wasm64)
-  const bool ReenterFex = !IsOtherELF && !IsForeignShebang;
+  const bool ReenterFex = !IsOtherELF && !IsForeignShebang && !RelativeExecDirect;
   // Carry the original guest exec name when the loader gets an FD rather
   // than receiving the pathname through its normal argument vector.
   const bool NeedsGuestExecFilename = ReenterFex && (IsFDExec || IsBinfmtCompatible);
@@ -341,8 +389,9 @@ uint64_t ExecveHandler(FEXCore::Core::CpuStateFrame* Frame, const char* pathname
   std::string GuestExecFilename;
   std::string GuestExecFilenameEnv;
   if (NeedsGuestExecFilename) {
-    const int Error = FEX::HLE::BuildWasmGuestExecFilename(Args.dirfd, pathname, GuestExecFilename);
+    const int Error = FEX::HLE::BuildWasmGuestExecFilename(OriginalDirFD, pathname, GuestExecFilename);
     if (Error != 0) {
+      CloseSeccompFD();
       return -Error;
     }
     try {
@@ -350,8 +399,10 @@ uint64_t ExecveHandler(FEXCore::Core::CpuStateFrame* Frame, const char* pathname
       GuestExecFilenameEnv.push_back('=');
       GuestExecFilenameEnv.append(GuestExecFilename);
     } catch (const std::bad_alloc&) {
+      CloseSeccompFD();
       return -ENOMEM;
     } catch (const std::length_error&) {
+      CloseSeccompFD();
       return -ENOMEM;
     }
   }
@@ -401,8 +452,26 @@ uint64_t ExecveHandler(FEXCore::Core::CpuStateFrame* Frame, const char* pathname
       if (NeedsFDCopy) {
         // FEX needs the FD to live past execve when binfmt_misc isn't used,
         // so duplicate the FD if FD_CLOEXEC is set, which removes the FD_CLOEXEC flag.
+#if defined(ARCHITECTURE_wasm64)
+        // The loader treats fd 0 as absent, so keep the inherited ELF above
+        // all standard descriptors even if the application closed them.
+        const int InheritedFD = RelativeELF.FD >= 0 ? fcntl(Args.dirfd, F_DUPFD, 3) : dup(Args.dirfd);
+        if (InheritedFD < 0) {
+          const int Error = errno;
+          CloseSeccompFD();
+          return -Error;
+        }
+        Args.dirfd = InheritedFD;
+        if (RelativeELF.FD >= 0) {
+          close(RelativeELF.FD);
+          RelativeELF.FD = InheritedFD;
+        } else {
+          FDExecCopy = true;
+        }
+#else
         Args.dirfd = dup(Args.dirfd);
         FDExecCopy = true;
+#endif
       }
 
       // Remove AT_EMPTY_PATH flag now.
@@ -434,7 +503,7 @@ uint64_t ExecveHandler(FEXCore::Core::CpuStateFrame* Frame, const char* pathname
     EnvpPtr = const_cast<char* const*>(EnvpArgs.data());
   }
 
-  if (!IsFDExec && (IsForeignShebang || IsOtherELF || !IsBinfmtCompatible)) {
+  if (!IsFDExec && !RelativeExecDirect && (IsForeignShebang || IsOtherELF || !IsBinfmtCompatible)) {
     // With a merged RootFS, the entire real filesystem is visible through the rootfs
     // prefix. If we are executing a non-emulated binary, we should do so through the host
     // path.
@@ -445,11 +514,22 @@ uint64_t ExecveHandler(FEXCore::Core::CpuStateFrame* Frame, const char* pathname
     }
   }
 
-  if (IsBinfmtCompatible || IsOtherELF || IsForeignShebang) {
-    Result = ::syscall(SYS_execveat, Args.dirfd, Filename.c_str(), argv, EnvpPtr, Args.flags);
+  const auto ExecHost = [&](const char* Path, char* const* Arguments) -> uint64_t {
+#if defined(ARCHITECTURE_wasm64)
+    const uint64_t Result = FEXWasm::HostSyscall(SYS_execveat, Args.dirfd, reinterpret_cast<long>(Path), reinterpret_cast<long>(Arguments),
+                                                 reinterpret_cast<long>(EnvpPtr), Args.flags);
+#else
+    const uint64_t Result = ::syscall(SYS_execveat, Args.dirfd, Path, Arguments, EnvpPtr, Args.flags);
+#endif
+    const int ExecError = errno;
     CloseSeccompFD();
     CloseFDExecFD();
+    errno = ExecError;
     SYSCALL_ERRNO();
+  };
+
+  if (IsBinfmtCompatible || IsOtherELF || IsForeignShebang || RelativeExecDirect) {
+    return ExecHost(Filename.c_str(), argv);
   }
 
   // If we are executing an emulated interpreter shebang file through the loader,
@@ -469,14 +549,18 @@ uint64_t ExecveHandler(FEXCore::Core::CpuStateFrame* Frame, const char* pathname
   const char NullString[] = "";
   fextl::vector<const char*> ExecveArgs = SyscallHandler->GetCodeLoader()->GetExecveArguments();
 
-  if (argv) {
+  if (argv
+#if defined(ARCHITECTURE_wasm64)
+      || RelativeELF.FD >= 0
+#endif
+  ) {
     // Overwrite the filename with the new one we are redirecting to
     ExecveArgs.emplace_back(Filename.c_str());
 
     auto OldArgv = argv;
 
     // It is valid to provide nullptr first argument.
-    if (*OldArgv) {
+    if (OldArgv && *OldArgv) {
       // Skip filename argument
 #if defined(ARCHITECTURE_wasm64)
       // The FD re-exec path passes an empty Filename placeholder. The loader
@@ -502,11 +586,7 @@ uint64_t ExecveHandler(FEXCore::Core::CpuStateFrame* Frame, const char* pathname
     ExecveArgs.emplace_back(nullptr);
   }
 
-  Result = ::syscall(SYS_execveat, Args.dirfd, "/proc/self/exe", const_cast<char* const*>(ExecveArgs.data()), EnvpPtr, Args.flags);
-  CloseSeccompFD();
-  CloseFDExecFD();
-
-  SYSCALL_ERRNO();
+  return ExecHost("/proc/self/exe", const_cast<char* const*>(ExecveArgs.data()));
 }
 
 static bool AnyFlagsSet(uint64_t Flags, uint64_t Mask) {
