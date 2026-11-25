@@ -25,6 +25,7 @@ $end_info$
 #include "FEXWasm/GuestClockAdjustment.h"
 #include "FEXWasm/GuestSleep.h"
 #include "FEXWasm/GuestStatFS.h"
+#include "FEXWasm/GuestFileAllocation.h"
 #include "FEXWasm/GuestFileMutation.h"
 #include "FEXWasm/GuestLegacyMount.h"
 #include "FEXWasm/GuestWorkingDirectory.h"
@@ -1335,11 +1336,12 @@ namespace x64 {
 #else
     REGISTER_SYSCALL_IMPL_X64(utimensat, SyscallPassthrough4<SYSCALL_DEF(utimensat)>);
 #endif
-    REGISTER_SYSCALL_IMPL_X64(fallocate, SyscallPassthrough4<SYSCALL_DEF(fallocate)>);
 #if ARCHITECTURE_wasm64
+    REGISTER_SYSCALL_IMPL_X64(fallocate, FEXWasmGuestFallocate64);
     REGISTER_SYSCALL_IMPL_X64(timerfd_settime, FEXWasmGuestTimerfdSettime);
     REGISTER_SYSCALL_IMPL_X64(timerfd_gettime, FEXWasmGuestTimerfdGettime);
 #else
+    REGISTER_SYSCALL_IMPL_X64(fallocate, SyscallPassthrough4<SYSCALL_DEF(fallocate)>);
     REGISTER_SYSCALL_IMPL_X64(timerfd_settime, SyscallPassthrough4<SYSCALL_DEF(timerfd_settime)>);
     REGISTER_SYSCALL_IMPL_X64(timerfd_gettime, SyscallPassthrough2<SYSCALL_DEF(timerfd_gettime)>);
 #endif
