@@ -41,6 +41,23 @@ FEXCORE_PRESERVE_ALL_ATTR static void HandleX87Exception(const softfloat_state& 
   if (State.exceptionFlags & softfloat_flag_invalid) {
     Frame->State.flags[FEXCore::X86State::X87FLAG_IE_LOC] = 1;
   }
+#if defined(ARCHITECTURE_wasm64)
+  // SoftFloat reports division by zero as "infinite". Accumulate only
+  // reported sticky exceptions; no result classification can establish a
+  // denormal-operand exception, and SoftFloat has no such flag here.
+  if (State.exceptionFlags & softfloat_flag_infinite) {
+    Frame->State.flags[FEXCore::X86State::X87FLAG_ZE_LOC] = 1;
+  }
+  if (State.exceptionFlags & softfloat_flag_overflow) {
+    Frame->State.flags[FEXCore::X86State::X87FLAG_OE_LOC] = 1;
+  }
+  if (State.exceptionFlags & softfloat_flag_underflow) {
+    Frame->State.flags[FEXCore::X86State::X87FLAG_UE_LOC] = 1;
+  }
+  if (State.exceptionFlags & softfloat_flag_inexact) {
+    Frame->State.flags[FEXCore::X86State::X87FLAG_PE_LOC] = 1;
+  }
+#endif
 }
 
 // Wrapper for SoftFloat state to handle X87 exceptions

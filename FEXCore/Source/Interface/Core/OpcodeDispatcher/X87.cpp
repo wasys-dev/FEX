@@ -24,6 +24,16 @@ namespace FEXCore::IR {
 class OrderedNode;
 #define OpcodeArgs [[maybe_unused]] FEXCore::X86Tables::DecodedOp Op
 
+#if defined(ARCHITECTURE_wasm64)
+static constexpr unsigned WasmX87AdditionalExceptionFlags[] = {
+  X86State::X87FLAG_DE_LOC,
+  X86State::X87FLAG_ZE_LOC,
+  X86State::X87FLAG_OE_LOC,
+  X86State::X87FLAG_UE_LOC,
+  X86State::X87FLAG_PE_LOC,
+};
+#endif
+
 Ref OpDispatchBuilder::GetX87Top() {
   // Yes, we are storing 3 bits in a single flag register.
   // Deal with it
@@ -432,6 +442,11 @@ Ref OpDispatchBuilder::ReconstructX87StateFromFSW_Helper(Ref FSW) {
   SetRFLAG<FEXCore::X86State::X87FLAG_C2_LOC>(C2);
   SetRFLAG<FEXCore::X86State::X87FLAG_C3_LOC>(C3);
   SetRFLAG<FEXCore::X86State::X87FLAG_IE_LOC>(IE);
+#if defined(ARCHITECTURE_wasm64)
+  for (unsigned Flag : WasmX87AdditionalExceptionFlags) {
+    SetRFLAG(FSW, Flag, Flag - X86State::X87FLAG_BASE);
+  }
+#endif
   return Top;
 }
 
@@ -560,7 +575,11 @@ void OpDispatchBuilder::X87FRSTOR(OpcodeArgs) {
   }
 
   auto NewFSW = _LoadMemGPR(Size, Mem, Constant(IR::OpSizeToSize(Size) * 1), Size, MemOffsetType::SXTX, 1);
+#if defined(ARCHITECTURE_wasm64)
+  Ref Top = ReducedPrecisionMode ? _Bfe(OpSize::i32Bit, 3, 11, NewFSW) : ReconstructX87StateFromFSW_Helper(NewFSW);
+#else
   Ref Top = ReconstructX87StateFromFSW_Helper(NewFSW);
+#endif
   {
     // FTW
     SetX87FTW(_LoadMemGPR(Size, Mem, Constant(IR::OpSizeToSize(Size) * 2), Size, MemOffsetType::SXTX, 1));
@@ -595,6 +614,13 @@ void OpDispatchBuilder::X87FRSTOR(OpcodeArgs) {
     Reg = _F80CVT(OpSize::i64Bit, Reg); // Convert to double precision
   }
   _StoreContextFPRIndexed(Reg, Top, StoreSize, MMBaseOffset(), IR::OpSizeToSize(OpSize::i128Bit));
+#if defined(ARCHITECTURE_wasm64)
+  if (ReducedPrecisionMode) {
+    // Restoring the register representation can set SoftFloat exception bits.
+    // The architectural status must come from the saved image.
+    ReconstructX87StateFromFSW_Helper(NewFSW);
+  }
+#endif
 }
 
 // Load / Store Control Word
@@ -732,8 +758,7 @@ void OpDispatchBuilder::X87ModifySTP(OpcodeArgs, bool Inc) {
 
 // Operations dealing with loading and storing environment pieces
 
-// Reconstruct as a constant the Status Word of the FPU.
-// We only track stack top and each of the code conditions (C flags)
+// Reconstruct the FPU Status Word from its tracked fields.
 // Top is 3 bits at bit 11.
 // C0 is 1 bit at bit 8.
 // C1 is 1 bit at bit 9.
@@ -762,6 +787,11 @@ Ref OpDispatchBuilder::ReconstructFSW_Helper(Ref T) {
   auto IE = GetRFLAG(FEXCore::X86State::X87FLAG_IE_LOC);
   FSW = _Or(OpSize::i64Bit, FSW, IE);
 
+#if defined(ARCHITECTURE_wasm64)
+  for (unsigned Flag : WasmX87AdditionalExceptionFlags) {
+    FSW = _Orlshl(OpSize::i64Bit, FSW, GetRFLAG(Flag), Flag - X86State::X87FLAG_BASE);
+  }
+#endif
   return FSW;
 }
 
@@ -779,8 +809,13 @@ void OpDispatchBuilder::X87FNSTSW(OpcodeArgs, bool DestRAX) {
 }
 
 void OpDispatchBuilder::FNCLEX(OpcodeArgs) {
-  // Clear the exception flag bit
-  SetRFLAG<FEXCore::X86State::X87FLAG_IE_LOC>(_Constant(0));
+  auto Zero = _Constant(0);
+  SetRFLAG<FEXCore::X86State::X87FLAG_IE_LOC>(Zero);
+#if defined(ARCHITECTURE_wasm64)
+  for (unsigned Flag : WasmX87AdditionalExceptionFlags) {
+    SetRFLAG(Zero, Flag);
+  }
+#endif
 }
 
 void OpDispatchBuilder::FNINIT(OpcodeArgs) {
@@ -809,6 +844,11 @@ void OpDispatchBuilder::FNINIT(OpcodeArgs) {
   SetRFLAG<FEXCore::X86State::X87FLAG_C2_LOC>(Zero);
   SetRFLAG<FEXCore::X86State::X87FLAG_C3_LOC>(Zero);
   SetRFLAG<FEXCore::X86State::X87FLAG_IE_LOC>(Zero);
+#if defined(ARCHITECTURE_wasm64)
+  for (unsigned Flag : WasmX87AdditionalExceptionFlags) {
+    SetRFLAG(Zero, Flag);
+  }
+#endif
 }
 
 void OpDispatchBuilder::X87FFREE(OpcodeArgs) {
