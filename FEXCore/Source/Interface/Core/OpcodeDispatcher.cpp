@@ -3728,12 +3728,14 @@ void OpDispatchBuilder::LODSOp(OpcodeArgs) {
 
   const auto Size = OpSizeFromSrc(Op);
   OpSize AddrSize = GetStringOpSize(Op);
+  const bool HonorSourceOverride = CTX->HostFeatures.SupportsWasmAddr32Rep && Is64BitMode;
+  const uint32_t SourceSegmentFlags = HonorSourceOverride ? Op->Flags : 0;
 
   const bool Repeat = (Op->Flags & (FEXCore::X86Tables::DecodeFlags::FLAG_REP_PREFIX | FEXCore::X86Tables::DecodeFlags::FLAG_REPNE_PREFIX)) != 0;
 
   if (!Repeat) {
     Ref Src_RSI = LoadGPRRegister(X86State::REG_RSI, AddrSize);
-    Ref Dest_RSI = AppendSegmentOffset(Src_RSI, 0, X86Tables::DecodeFlags::FLAG_DS_PREFIX, true);
+    Ref Dest_RSI = AppendSegmentOffset(Src_RSI, SourceSegmentFlags, X86Tables::DecodeFlags::FLAG_DS_PREFIX, !HonorSourceOverride);
 
     auto Src = _LoadMemGPRAutoTSO(Size, Dest_RSI, Size);
 
@@ -3751,9 +3753,9 @@ void OpDispatchBuilder::LODSOp(OpcodeArgs) {
     // Calculate flags early. because end of block
     CalculateDeferredFlags();
 
-    const bool UseAddr32Count = CTX->HostFeatures.SupportsWasmAddr32Rep && Is64BitMode && AddrSize == OpSize::i32Bit;
+    const bool UseAddr32Count = HonorSourceOverride && AddrSize == OpSize::i32Bit;
     const auto CountSize = UseAddr32Count ? OpSize::i32Bit : OpSize::iInvalid;
-    ForeachDirection([this, Size, AddrSize, UseAddr32Count, CountSize](int32_t PtrDir) {
+    ForeachDirection([this, Size, AddrSize, UseAddr32Count, CountSize, SourceSegmentFlags, HonorSourceOverride](int32_t PtrDir) {
       // XXX: Theoretically LODS could be optimized to
       // RSI += {-}(RCX * Size)
       // RAX = [RSI - Size]
@@ -3780,7 +3782,7 @@ void OpDispatchBuilder::LODSOp(OpcodeArgs) {
       // Working loop
       {
         Ref Src_RSI = LoadGPRRegister(X86State::REG_RSI, AddrSize);
-        Ref Dest_RSI = AppendSegmentOffset(Src_RSI, 0, X86Tables::DecodeFlags::FLAG_DS_PREFIX, true);
+        Ref Dest_RSI = AppendSegmentOffset(Src_RSI, SourceSegmentFlags, X86Tables::DecodeFlags::FLAG_DS_PREFIX, !HonorSourceOverride);
 
         auto Src = _LoadMemGPRAutoTSO(Size, Dest_RSI, Size);
 
