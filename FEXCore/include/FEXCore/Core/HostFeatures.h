@@ -91,7 +91,8 @@ struct HostFeatures {
   uint32_t PreferVectorSignSelect : 1 {};
   // Portable backend capability for unsigned-by-signed byte dot products.
   uint32_t SupportsVectorByteDot : 1 {};
-  uint32_t pad                   : 16 {};
+  uint32_t SupportsWasmAddr32Rep : 1 {};
+  uint32_t pad                   : 15 {};
 
   // MIDR information
   // Also used for determining number of CPU cores for CPUID

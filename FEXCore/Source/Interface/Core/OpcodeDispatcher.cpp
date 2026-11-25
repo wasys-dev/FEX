@@ -3576,8 +3576,14 @@ void OpDispatchBuilder::CMPSOp(OpcodeArgs) {
 
     bool REPE = Op->Flags & FEXCore::X86Tables::DecodeFlags::FLAG_REP_PREFIX;
 
-    // If rcx = 0, skip the whole loop.
-    Ref Counter = LoadGPRRegister(X86State::REG_RCX);
+    const bool UseAddr32Count = CTX->HostFeatures.SupportsWasmAddr32Rep && Is64BitMode && AddrSize == OpSize::i32Bit;
+    const auto CountSize = UseAddr32Count ? OpSize::i32Bit : OpSize::iInvalid;
+    Ref Counter = LoadGPRRegister(X86State::REG_RCX, CountSize);
+    if (UseAddr32Count) {
+      // Addr32 CMPS clears the upper count bits even on zero-count entry.
+      StoreGPRResultWithZExtSemantics(X86State::REG_RCX, Counter, AddrSize);
+    }
+    // If the address-size-selected count is zero, skip the whole loop.
     auto OuterJump = CondJump(Counter, CondClass::EQ);
 
     auto BeforeLoop = CreateNewCodeBlockAfter(GetCurrentBlock());
@@ -3585,7 +3591,7 @@ void OpDispatchBuilder::CMPSOp(OpcodeArgs) {
     SetCurrentCodeBlock(BeforeLoop);
     StartNewBlock();
 
-    ForeachDirection([this, Op, Size, AddrSize, REPE](int32_t PtrDir) {
+    ForeachDirection([this, Op, Size, AddrSize, REPE, UseAddr32Count, CountSize](int32_t PtrDir) {
       IRPair<IROp_CondJump> InnerJump;
       auto JumpIntoLoop = Jump();
 
@@ -3610,13 +3616,17 @@ void OpDispatchBuilder::CMPSOp(OpcodeArgs) {
         StoreRegister(Core::CPUState::PF_AS_GREG, false, Src1);
         StoreRegister(Core::CPUState::AF_AS_GREG, false, Src2);
 
-        Ref TailCounter = LoadGPRRegister(X86State::REG_RCX);
+        Ref TailCounter = LoadGPRRegister(X86State::REG_RCX, CountSize);
 
         // Decrement counter
-        TailCounter = SubWithFlags(OpSize::i64Bit, TailCounter, 1);
+        TailCounter = SubWithFlags(UseAddr32Count ? OpSize::i32Bit : OpSize::i64Bit, TailCounter, 1);
 
         // Store the counter since we don't have phis
-        StoreGPRRegister(X86State::REG_RCX, TailCounter);
+        if (UseAddr32Count) {
+          StoreGPRResultWithZExtSemantics(X86State::REG_RCX, TailCounter, CountSize);
+        } else {
+          StoreGPRRegister(X86State::REG_RCX, TailCounter);
+        }
 
         Dest_RDI = Add(AddrSize, Src_RDI, PtrDir * static_cast<int32_t>(IR::OpSizeToSize(Size)));
         if (Is64BitMode && AddrSize == OpSize::i32Bit) {
@@ -3701,7 +3711,9 @@ void OpDispatchBuilder::LODSOp(OpcodeArgs) {
     // Calculate flags early. because end of block
     CalculateDeferredFlags();
 
-    ForeachDirection([this, Size, AddrSize](int32_t PtrDir) {
+    const bool UseAddr32Count = CTX->HostFeatures.SupportsWasmAddr32Rep && Is64BitMode && AddrSize == OpSize::i32Bit;
+    const auto CountSize = UseAddr32Count ? OpSize::i32Bit : OpSize::iInvalid;
+    ForeachDirection([this, Size, AddrSize, UseAddr32Count, CountSize](int32_t PtrDir) {
       // XXX: Theoretically LODS could be optimized to
       // RSI += {-}(RCX * Size)
       // RAX = [RSI - Size]
@@ -3715,11 +3727,9 @@ void OpDispatchBuilder::LODSOp(OpcodeArgs) {
       SetCurrentCodeBlock(LoopStart);
       StartNewBlock();
 
-      Ref Counter = LoadGPRRegister(X86State::REG_RCX);
+      Ref Counter = LoadGPRRegister(X86State::REG_RCX, CountSize);
 
-      // Can we end the block?
-
-      // We leave if RCX = 0
+      // With zero count LODS leaves the count and index registers untouched.
       auto CondJump_ = CondJump(Counter, CondClass::EQ);
 
       auto LoopTail = CreateNewCodeBlockAfter(LoopStart);
@@ -3736,14 +3746,18 @@ void OpDispatchBuilder::LODSOp(OpcodeArgs) {
 
         StoreGPRResultWithZExtSemantics(X86State::REG_RAX, Src, Size);
 
-        Ref TailCounter = LoadGPRRegister(X86State::REG_RCX);
+        Ref TailCounter = LoadGPRRegister(X86State::REG_RCX, CountSize);
         Ref TailDest_RSI = LoadGPRRegister(X86State::REG_RSI);
 
         // Decrement counter
-        TailCounter = Sub(OpSize::i64Bit, TailCounter, 1);
+        TailCounter = Sub(UseAddr32Count ? OpSize::i32Bit : OpSize::i64Bit, TailCounter, 1);
 
         // Store the counter since we don't have phis
-        StoreGPRRegister(X86State::REG_RCX, TailCounter);
+        if (UseAddr32Count) {
+          StoreGPRResultWithZExtSemantics(X86State::REG_RCX, TailCounter, CountSize);
+        } else {
+          StoreGPRRegister(X86State::REG_RCX, TailCounter);
+        }
 
         // Offset the pointer
         TailDest_RSI = Add(AddrSize, TailDest_RSI, PtrDir * static_cast<int32_t>(IR::OpSizeToSize(Size)));
@@ -3797,7 +3811,15 @@ void OpDispatchBuilder::SCASOp(OpcodeArgs) {
     // Calculate flags early. because end of block
     CalculateDeferredFlags();
 
-    ForeachDirection([this, Op, Size, AddrSize](int32_t Dir) {
+    const bool UseAddr32Count = CTX->HostFeatures.SupportsWasmAddr32Rep && Is64BitMode && AddrSize == OpSize::i32Bit;
+    const auto CountSize = UseAddr32Count ? OpSize::i32Bit : OpSize::iInvalid;
+    if (UseAddr32Count) {
+      // Like CMPS, SCAS clears the upper count bits even on zero-count entry.
+      Ref Counter = LoadGPRRegister(X86State::REG_RCX, CountSize);
+      StoreGPRResultWithZExtSemantics(X86State::REG_RCX, Counter, CountSize);
+    }
+
+    ForeachDirection([this, Op, Size, AddrSize, UseAddr32Count, CountSize](int32_t Dir) {
       bool REPE = Op->Flags & FEXCore::X86Tables::DecodeFlags::FLAG_REP_PREFIX;
 
       auto JumpStart = Jump();
@@ -3807,10 +3829,9 @@ void OpDispatchBuilder::SCASOp(OpcodeArgs) {
       SetCurrentCodeBlock(LoopStart);
       StartNewBlock();
 
-      Ref Counter = LoadGPRRegister(X86State::REG_RCX);
+      Ref Counter = LoadGPRRegister(X86State::REG_RCX, CountSize);
 
-      // Can we end the block?
-      // We leave if RCX = 0
+      // The loop ends when the address-size-selected count is zero.
       auto CondJump_ = CondJump(Counter, CondClass::EQ);
       IRPair<IROp_CondJump> InternalCondJump;
 
@@ -3832,14 +3853,18 @@ void OpDispatchBuilder::SCASOp(OpcodeArgs) {
         // Calculate flags early.
         CalculateDeferredFlags();
 
-        Ref TailCounter = LoadGPRRegister(X86State::REG_RCX);
+        Ref TailCounter = LoadGPRRegister(X86State::REG_RCX, CountSize);
         Ref Src_RDI_Tail = LoadGPRRegister(X86State::REG_RDI, AddrSize);
 
         // Decrement counter
-        TailCounter = Sub(OpSize::i64Bit, TailCounter, 1);
+        TailCounter = Sub(UseAddr32Count ? OpSize::i32Bit : OpSize::i64Bit, TailCounter, 1);
 
         // Store the counter since we don't have phis
-        StoreGPRRegister(X86State::REG_RCX, TailCounter);
+        if (UseAddr32Count) {
+          StoreGPRResultWithZExtSemantics(X86State::REG_RCX, TailCounter, CountSize);
+        } else {
+          StoreGPRRegister(X86State::REG_RCX, TailCounter);
+        }
 
         Ref TailDest_RDI = Add(AddrSize, Src_RDI_Tail, Dir * static_cast<int32_t>(IR::OpSizeToSize(Size)));
         if (Is64BitMode && AddrSize == OpSize::i32Bit) {
