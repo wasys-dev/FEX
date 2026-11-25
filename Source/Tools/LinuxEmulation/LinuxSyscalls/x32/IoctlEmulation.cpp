@@ -1046,9 +1046,7 @@ static constexpr std::array<DRMLRUCacheFDCache::HandlerType, 1U << _IOC_TYPEBITS
 
 uint32_t ioctl32(FEXCore::Core::CpuStateFrame* Frame, int fd, uint32_t request, uint32_t args) {
 #if ARCHITECTURE_wasm64
-  // These fixed x86 UAPI requests have the same payload layouts in the x32
-  // and x64 guest ABIs. Keep the Wasm bounce-buffer path limited to this
-  // explicit set; other ioctl families retain their existing device handlers.
+  // These x86 UAPI requests use the Wasm adapters for their guest layouts.
   switch (request) {
   case TCGETS:
   case TCSETS:
@@ -1095,7 +1093,17 @@ uint32_t ioctl32(FEXCore::Core::CpuStateFrame* Frame, int fd, uint32_t request, 
   case 0x125D:     // BLKROSET
   case 0x1277:     // BLKDISCARD
   case 0x127F:     // BLKZEROOUT
+  case 0x4C00:     // LOOP_SET_FD
+  case 0x4C01:     // LOOP_CLR_FD
+  case 0x4C04:     // LOOP_SET_STATUS64
+  case 0x4C05:     // LOOP_GET_STATUS64
+  case 0x4C0A:     // LOOP_CONFIGURE
+  case 0x4C82:     // LOOP_CTL_GET_FREE
     return static_cast<uint32_t>(FEXWasmGuestBlockIoctl32(Frame, static_cast<int32_t>(fd), request, args));
+  case 0x400454CAU: // TUNSETIFF
+  case 0x800454D2U: // TUNGETIFF
+  case 0x800454CFU: // TUNGETFEATURES
+    return static_cast<uint32_t>(FEXWasmGuestNetworkIoctl32(Frame, static_cast<int32_t>(fd), request, args));
   // i386 long-valued filesystem ioctls carry four-byte payloads. The helper
   // maps those command encodings to the host's eight-byte variants; fixed
   // sized filesystem payloads keep their existing owned-copy paths.

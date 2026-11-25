@@ -1016,6 +1016,12 @@ namespace x64 {
       case 0x125D:     // BLKROSET
       case 0x1277:     // BLKDISCARD
       case 0x127F:     // BLKZEROOUT
+      case 0x4C00:     // LOOP_SET_FD
+      case 0x4C01:     // LOOP_CLR_FD
+      case 0x4C04:     // LOOP_SET_STATUS64
+      case 0x4C05:     // LOOP_GET_STATUS64
+      case 0x4C0A:     // LOOP_CONFIGURE
+      case 0x4C82:     // LOOP_CTL_GET_FREE
         return FEXWasmGuestBlockIoctl(Frame, FD, Command, GuestArgument);
       case TIOCGPGRP:
       case TIOCSPGRP:
@@ -1041,6 +1047,9 @@ namespace x64 {
       case 0x81009431: // x86-64 FS_IOC_GETFSLABEL.
       case 0x41009432: // x86-64 FS_IOC_SETFSLABEL.
         return FEXWasmGuestFileFlags64(Frame, static_cast<uint32_t>(FD), Command, GuestArgument);
+      case 0x400454CAU: // TUNSETIFF
+      case 0x800454D2U: // TUNGETIFF
+      case 0x800454CFU: // TUNGETFEATURES
       case SIOCGIFNAME:
       case SIOCGIFINDEX:
       case SIOCGIFFLAGS:
