@@ -1068,6 +1068,7 @@ namespace x64 {
       case 0x400454D4U: // TUNSETSNDBUF
       case 0x800454D7U: // TUNGETVNETHDRSZ
       case 0x400454D8U: // TUNSETVNETHDRSZ
+      case 0x400454D9U: // TUNSETQUEUE
       case SIOCGIFNAME:
       case SIOCGIFINDEX:
       case SIOCGIFFLAGS:

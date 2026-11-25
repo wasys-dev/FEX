@@ -1123,6 +1123,7 @@ uint32_t ioctl32(FEXCore::Core::CpuStateFrame* Frame, int fd, uint32_t request, 
   case 0x400454D4U: // TUNSETSNDBUF
   case 0x800454D7U: // TUNGETVNETHDRSZ
   case 0x400454D8U: // TUNSETVNETHDRSZ
+  case 0x400454D9U: // TUNSETQUEUE
     return static_cast<uint32_t>(FEXWasmGuestNetworkIoctl32(Frame, static_cast<int32_t>(fd), request, args));
   // i386 long-valued filesystem ioctls carry four-byte payloads. The helper
   // maps those command encodings to the host's eight-byte variants; fixed
