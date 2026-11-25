@@ -46,10 +46,9 @@ namespace {
     case IR::OP_LOADCONTEXTINDEXED: return IROp->C<IR::IROp_LoadContextIndexed>()->Class;
     case IR::OP_LOADMEM:
     case IR::OP_LOADMEMTSO: return IROp->C<IR::IROp_LoadMem>()->Class;
-#if defined(__wasm__)
+    // The native IR probe can also allocate these Wasm-only instructions.
     case IR::OP_WASMLOADMEM: return IROp->C<IR::IROp_WasmLoadMem>()->Class;
     case IR::OP_WASMLOADMEMTSO: return IROp->C<IR::IROp_WasmLoadMemTSO>()->Class;
-#endif
     case IR::OP_FILLREGISTER: return IROp->C<IR::IROp_FillRegister>()->Class;
     default: return IR::RegClass::Invalid;
     }
