@@ -2563,6 +2563,12 @@
         "DestSize": "RegisterSize",
         "ElementSize": "ElementSize"
       },
+      "FPR = WasmVPMulHRSW OpSize:#RegisterSize, FPR:$Vector1, FPR:$Vector2": {
+        "Desc": ["Wasm-only packed signed word Q15 multiplication with x86 rounding and wraparound."],
+        "DestSize": "RegisterSize",
+        "ElementSize": "OpSize::i16Bit",
+        "EmitValidation": ["RegisterSize == FEXCore::IR::OpSize::i64Bit || RegisterSize == FEXCore::IR::OpSize::i128Bit"]
+      },
       "FPR = VUMull OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Vector1, FPR:$Vector2": {
         "DestSize": "RegisterSize",
         "ElementSize": "ElementSize << 1"

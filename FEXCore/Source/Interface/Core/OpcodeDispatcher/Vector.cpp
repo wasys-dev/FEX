@@ -4156,7 +4156,11 @@ Ref OpDispatchBuilder::PMULHRSWOpImpl(OpSize Size, Ref Src1, Ref Src2) {
 void OpDispatchBuilder::PMULHRSW(OpcodeArgs) {
   Ref Dest = LoadSourceFPR(Op, Op->Dest, Op->Flags);
   Ref Src = LoadSourceFPR(Op, Op->Src[0], Op->Flags);
+#if defined(ARCHITECTURE_wasm64)
+  Ref Result = _WasmVPMulHRSW(OpSizeFromSrc(Op), Dest, Src);
+#else
   Ref Result = PMULHRSWOpImpl(OpSizeFromSrc(Op), Dest, Src);
+#endif
 
   StoreResult_WithAVXInsert(VectorOpType::SSE, RegClass::FPR, Op, Result);
 }
