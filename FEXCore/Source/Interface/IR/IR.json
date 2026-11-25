@@ -3521,6 +3521,10 @@
         "DestSize": "OpSize::i128Bit",
         "JITDispatch": false
       },
+      "WasmX87Extract": {
+        "HasSideEffects": true,
+        "JITDispatch": false
+      },
       "GPR = F80StackTest u8:$SrcStack": {
         "Desc": [
           "Does comparison between value in stack at TOP + SrcStack"

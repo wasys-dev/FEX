@@ -19,6 +19,7 @@ $end_info$
 #include <FEXWasm/SignalFrame32.h>
 #include <FEXWasm/SignalFrame64.h>
 #include <FEXWasm/UserMemory.h>
+#include <FEXWasm/X87Status.h>
 #endif
 
 #include <array>
@@ -270,6 +271,9 @@ void SignalDelegator::RestoreFrame_x64(FEXCore::Core::InternalThreadState* Threa
     Frame->State.flags[FEXCore::X86State::X87FLAG_C2_LOC] = (fpstate->fsw >> 10) & 1;
     Frame->State.flags[FEXCore::X86State::X87FLAG_C3_LOC] = (fpstate->fsw >> 14) & 1;
     Frame->State.flags[FEXCore::X86State::X87FLAG_TOP_LOC] = (fpstate->fsw >> 11) & 0b111;
+#if defined(ARCHITECTURE_wasm64)
+    FEXCore::CPU::RestoreWasmX87AdditionalStatus(Frame->State.flags, fpstate->fsw);
+#endif
 
     // Copy float registers
     const uint16_t CurrentOffset = Frame->State.flags[FEXCore::X86State::X87FLAG_TOP_LOC];
@@ -663,6 +667,9 @@ uint64_t SignalDelegator::SetupFrame_x64(FEXCore::Core::InternalThreadState* Thr
   fpstate->fsw = (Frame->State.flags[FEXCore::X86State::X87FLAG_TOP_LOC] << 11) | (Frame->State.flags[FEXCore::X86State::X87FLAG_C0_LOC] << 8) |
                  (Frame->State.flags[FEXCore::X86State::X87FLAG_C1_LOC] << 9) | (Frame->State.flags[FEXCore::X86State::X87FLAG_C2_LOC] << 10) |
                  (Frame->State.flags[FEXCore::X86State::X87FLAG_C3_LOC] << 14) | Frame->State.flags[FEXCore::X86State::X87FLAG_IE_LOC];
+#if defined(ARCHITECTURE_wasm64)
+  fpstate->fsw |= FEXCore::CPU::SaveWasmX87AdditionalStatus(Frame->State.flags);
+#endif
 
   // Copy over signal stack information
   guest_uctx->uc_stack.ss_flags = GuestStack->ss_flags;

@@ -17,22 +17,16 @@ $end_info$
 #include <FEXCore/Utils/LogManager.h>
 #include <FEXCore/Utils/FPState.h>
 
+#if defined(ARCHITECTURE_wasm64)
+#include <FEXWasm/X87Status.h>
+#endif
+
 #include <stddef.h>
 #include <stdint.h>
 
 namespace FEXCore::IR {
 class OrderedNode;
 #define OpcodeArgs [[maybe_unused]] FEXCore::X86Tables::DecodedOp Op
-
-#if defined(ARCHITECTURE_wasm64)
-static constexpr unsigned WasmX87AdditionalExceptionFlags[] = {
-  X86State::X87FLAG_DE_LOC,
-  X86State::X87FLAG_ZE_LOC,
-  X86State::X87FLAG_OE_LOC,
-  X86State::X87FLAG_UE_LOC,
-  X86State::X87FLAG_PE_LOC,
-};
-#endif
 
 Ref OpDispatchBuilder::GetX87Top() {
   // Yes, we are storing 3 bits in a single flag register.
@@ -443,7 +437,7 @@ Ref OpDispatchBuilder::ReconstructX87StateFromFSW_Helper(Ref FSW) {
   SetRFLAG<FEXCore::X86State::X87FLAG_C3_LOC>(C3);
   SetRFLAG<FEXCore::X86State::X87FLAG_IE_LOC>(IE);
 #if defined(ARCHITECTURE_wasm64)
-  for (unsigned Flag : WasmX87AdditionalExceptionFlags) {
+  for (unsigned Flag : CPU::WasmX87AdditionalStatusFlags) {
     SetRFLAG(FSW, Flag, Flag - X86State::X87FLAG_BASE);
   }
 #endif
@@ -788,7 +782,7 @@ Ref OpDispatchBuilder::ReconstructFSW_Helper(Ref T) {
   FSW = _Or(OpSize::i64Bit, FSW, IE);
 
 #if defined(ARCHITECTURE_wasm64)
-  for (unsigned Flag : WasmX87AdditionalExceptionFlags) {
+  for (unsigned Flag : CPU::WasmX87AdditionalStatusFlags) {
     FSW = _Orlshl(OpSize::i64Bit, FSW, GetRFLAG(Flag), Flag - X86State::X87FLAG_BASE);
   }
 #endif
@@ -812,7 +806,7 @@ void OpDispatchBuilder::FNCLEX(OpcodeArgs) {
   auto Zero = _Constant(0);
   SetRFLAG<FEXCore::X86State::X87FLAG_IE_LOC>(Zero);
 #if defined(ARCHITECTURE_wasm64)
-  for (unsigned Flag : WasmX87AdditionalExceptionFlags) {
+  for (unsigned Flag : CPU::WasmX87AdditionalStatusFlags) {
     SetRFLAG(Zero, Flag);
   }
 #endif
@@ -845,7 +839,7 @@ void OpDispatchBuilder::FNINIT(OpcodeArgs) {
   SetRFLAG<FEXCore::X86State::X87FLAG_C3_LOC>(Zero);
   SetRFLAG<FEXCore::X86State::X87FLAG_IE_LOC>(Zero);
 #if defined(ARCHITECTURE_wasm64)
-  for (unsigned Flag : WasmX87AdditionalExceptionFlags) {
+  for (unsigned Flag : CPU::WasmX87AdditionalStatusFlags) {
     SetRFLAG(Zero, Flag);
   }
 #endif
@@ -922,6 +916,11 @@ void OpDispatchBuilder::X87FXAM(OpcodeArgs) {
 }
 
 void OpDispatchBuilder::X87FXTRACT(OpcodeArgs) {
+#if defined(ARCHITECTURE_wasm64)
+  // The instruction updates both stack slots, tags and status together.
+  _StackForceSlow();
+  _WasmX87Extract();
+#else
   auto Top = _ReadStackValue(0);
 
   _PopStackDestroy();
@@ -929,6 +928,7 @@ void OpDispatchBuilder::X87FXTRACT(OpcodeArgs) {
   auto Sig = _F80XTRACT_SIG(Top);
   _PushStack(Exp, Invalid(), OpSize::iInvalid);
   _PushStack(Sig, Invalid(), OpSize::iInvalid);
+#endif
 }
 
 } // namespace FEXCore::IR
