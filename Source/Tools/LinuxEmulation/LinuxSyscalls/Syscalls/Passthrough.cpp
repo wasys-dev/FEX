@@ -1020,6 +1020,8 @@ namespace x64 {
       case 0x4C01:     // LOOP_CLR_FD
       case 0x4C04:     // LOOP_SET_STATUS64
       case 0x4C05:     // LOOP_GET_STATUS64
+      case 0x4C07:     // LOOP_SET_CAPACITY
+      case 0x4C09:     // LOOP_SET_BLOCK_SIZE
       case 0x4C0A:     // LOOP_CONFIGURE
       case 0x4C82:     // LOOP_CTL_GET_FREE
         return FEXWasmGuestBlockIoctl(Frame, FD, Command, GuestArgument);

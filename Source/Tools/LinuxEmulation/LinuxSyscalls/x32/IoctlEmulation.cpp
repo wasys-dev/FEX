@@ -1097,6 +1097,8 @@ uint32_t ioctl32(FEXCore::Core::CpuStateFrame* Frame, int fd, uint32_t request, 
   case 0x4C01:     // LOOP_CLR_FD
   case 0x4C04:     // LOOP_SET_STATUS64
   case 0x4C05:     // LOOP_GET_STATUS64
+  case 0x4C07:     // LOOP_SET_CAPACITY
+  case 0x4C09:     // LOOP_SET_BLOCK_SIZE
   case 0x4C0A:     // LOOP_CONFIGURE
   case 0x4C82:     // LOOP_CTL_GET_FREE
     return static_cast<uint32_t>(FEXWasmGuestBlockIoctl32(Frame, static_cast<int32_t>(fd), request, args));
