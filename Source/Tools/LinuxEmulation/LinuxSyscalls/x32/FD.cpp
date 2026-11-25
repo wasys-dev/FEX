@@ -23,6 +23,7 @@ $end_info$
 #include "FEXWasm/GuestStatFS.h"
 #include "FEXWasm/GuestTimerFD.h"
 #include "FEXWasm/GuestVMSplice.h"
+#include "FEXWasm/HostSyscall.h"
 #endif
 #include "LinuxSyscalls/x32/IoctlEmulation.h"
 #include "LinuxSyscalls/x32/Syscalls.h"
@@ -893,7 +894,11 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_IMPL_X32(
     fadvise64, [](FEXCore::Core::CpuStateFrame* Frame, int32_t fd, uint32_t offset_low, uint32_t offset_high, uint32_t len, int advice) -> uint64_t {
       uint64_t Offset = (uint64_t(offset_high) << 32) | offset_low;
+#if ARCHITECTURE_wasm64
+      const long Result = FEXWasm::HostSyscall(SYS_fadvise64, fd, std::bit_cast<int64_t>(Offset), len, advice);
+#else
       uint64_t Result = ::posix_fadvise64(fd, Offset, len, advice);
+#endif
       SYSCALL_ERRNO();
     });
 
@@ -902,7 +907,12 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
                                uint32_t len_high, int advice) -> uint64_t {
                               uint64_t Offset = (uint64_t(offset_high) << 32) | offset_low;
                               uint64_t Len = (uint64_t(len_high) << 32) | len_low;
+#if ARCHITECTURE_wasm64
+                              const long Result = FEXWasm::HostSyscall(SYS_fadvise64, fd, std::bit_cast<int64_t>(Offset),
+                                                                      std::bit_cast<int64_t>(Len), advice);
+#else
                               uint64_t Result = ::posix_fadvise64(fd, Offset, Len, advice);
+#endif
                               SYSCALL_ERRNO();
                             });
 
