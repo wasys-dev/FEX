@@ -165,8 +165,19 @@ void RegisterThread(FEX::HLE::SyscallHandler* Handler) {
   });
 
   REGISTER_SYSCALL_IMPL_X32(nice, [](FEXCore::Core::CpuStateFrame* Frame, int inc) -> uint64_t {
+#if ARCHITECTURE_wasm64
+    // The libc interface returns the new niceness, including a valid -1.
+    // Linux's i386 syscall returns zero on success.
+    errno = 0;
+    const int Result = ::nice(inc);
+    if (Result == -1 && errno != 0) {
+      return -errno;
+    }
+    return 0;
+#else
     uint64_t Result = ::nice(inc);
     SYSCALL_ERRNO();
+#endif
   });
 
   REGISTER_SYSCALL_IMPL_X32(
