@@ -840,6 +840,24 @@
         "HasSideEffects": true,
         "DestSize": "OpSize::i64Bit"
       },
+      "GPR = WasmRepMemSet32 OpSize:$Size, GPR:$Prefix, GPR:$Addr, GPR:$Value, GPR:$Length, GPR:$Direction": {
+        "Desc": ["Wasm REP STOS with 32-bit count and offsets, with per-element progress on faults and cooperative exits.",
+                 "Returns the final zero-extended offset without the prefix appended."
+                ],
+        "Inline": ["", "", "Zero", "", "Any"],
+        "HasSideEffects": true,
+        "JITDispatch": false,
+        "DestSize": "OpSize::i64Bit"
+      },
+      "GPR:$DstAddress, GPR:$SrcAddress = WasmRepMemCpy32 OpSize:$Size, GPR:$DstPrefix, GPR:$SrcPrefix, GPR:$Dest, GPR:$Src, GPR:$Length, GPR:$Direction": {
+        "Desc": ["Wasm REP MOVS with 32-bit count and offsets, with per-element progress on faults and cooperative exits.",
+                 "Returns the final zero-extended offsets without either prefix appended."
+                ],
+        "Inline": ["", "", "", "", "", "Any"],
+        "HasSideEffects": true,
+        "JITDispatch": false,
+        "DestSize": "OpSize::i64Bit"
+      },
       "CacheLineClear GPR:$Addr, i1:$Serialize": {
         "Desc": ["Does a 64 byte cacheline clear at the address specified",
                  "Only clears the data cachelines. Doesn't do any zeroing",

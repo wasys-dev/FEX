@@ -3422,7 +3422,7 @@ void OpDispatchBuilder::DECOp(OpcodeArgs) {
 void OpDispatchBuilder::STOSOp(OpcodeArgs) {
   const bool Repeat = (Op->Flags & (FEXCore::X86Tables::DecodeFlags::FLAG_REP_PREFIX | FEXCore::X86Tables::DecodeFlags::FLAG_REPNE_PREFIX)) != 0;
   const bool Addr32 = Op->Flags & FEXCore::X86Tables::DecodeFlags::FLAG_ADDRESS_SIZE;
-  if (Addr32 && (!CTX->HostFeatures.SupportsWasmAddr32Rep || !Is64BitMode || Repeat)) {
+  if (Addr32 && (!CTX->HostFeatures.SupportsWasmAddr32Rep || !Is64BitMode)) {
     LogMan::Msg::EFmt("STOSOp: Can't handle address size override (OP: 0x{:04X}, Flags: 0x{:08X})", Op->OP, Op->Flags);
     DecodeFailure = true;
     return;
@@ -3453,6 +3453,15 @@ void OpDispatchBuilder::STOSOp(OpcodeArgs) {
     } else {
       StoreGPRRegister(X86State::REG_RDI, TailDest);
     }
+  } else if (Addr32) {
+    Ref Src = LoadGPRRegister(X86State::REG_RAX, Size);
+    Ref Dest = LoadGPRRegister(X86State::REG_RDI, OpSize::i32Bit);
+    Ref Count = LoadGPRRegister(X86State::REG_RCX, OpSize::i32Bit);
+    auto Segment = GetSegment(0, X86Tables::DecodeFlags::FLAG_ES_PREFIX, true);
+
+    auto Result = _WasmRepMemSet32(Size, Segment ?: InvalidNode, Dest, Src, Count, LoadDir(1));
+    StoreGPRRegister(X86State::REG_RCX, Constant(0));
+    StoreGPRResultWithZExtSemantics(X86State::REG_RDI, Result, OpSize::i32Bit);
   } else {
     // FEX doesn't support partial faulting REP instructions.
     // Converting this to a `MemSet` IR op optimizes this quite significantly in our codegen.
@@ -3474,7 +3483,7 @@ void OpDispatchBuilder::STOSOp(OpcodeArgs) {
 void OpDispatchBuilder::MOVSOp(OpcodeArgs) {
   const bool Repeat = (Op->Flags & (FEXCore::X86Tables::DecodeFlags::FLAG_REP_PREFIX | FEXCore::X86Tables::DecodeFlags::FLAG_REPNE_PREFIX)) != 0;
   const bool Addr32 = Op->Flags & FEXCore::X86Tables::DecodeFlags::FLAG_ADDRESS_SIZE;
-  if (Addr32 && (!CTX->HostFeatures.SupportsWasmAddr32Rep || !Is64BitMode || Repeat)) {
+  if (Addr32 && (!CTX->HostFeatures.SupportsWasmAddr32Rep || !Is64BitMode)) {
     LogMan::Msg::EFmt("MOVSOp: Can't handle address size override (OP: 0x{:04X}, Flags: 0x{:08X})", Op->OP, Op->Flags);
     DecodeFailure = true;
     return;
@@ -3483,7 +3492,20 @@ void OpDispatchBuilder::MOVSOp(OpcodeArgs) {
   // RA now can handle these to be here, to avoid DF accesses
   const auto Size = OpSizeFromSrc(Op);
 
-  if (Repeat) {
+  if (Repeat && Addr32) {
+    Ref SrcAddr = LoadGPRRegister(X86State::REG_RSI, OpSize::i32Bit);
+    Ref DstAddr = LoadGPRRegister(X86State::REG_RDI, OpSize::i32Bit);
+    Ref Count = LoadGPRRegister(X86State::REG_RCX, OpSize::i32Bit);
+    auto DstSegment = GetSegment(0, X86Tables::DecodeFlags::FLAG_ES_PREFIX, true);
+    auto SrcSegment = GetSegment(Op->Flags, X86Tables::DecodeFlags::FLAG_DS_PREFIX);
+
+    Ref ResultSrc = _AllocateGPR(false);
+    Ref ResultDst = _AllocateGPR(false);
+    _WasmRepMemCpy32(Size, DstSegment ?: InvalidNode, SrcSegment ?: InvalidNode, DstAddr, SrcAddr, Count, LoadDir(1), ResultDst, ResultSrc);
+    StoreGPRRegister(X86State::REG_RCX, Constant(0));
+    StoreGPRResultWithZExtSemantics(X86State::REG_RDI, ResultDst, OpSize::i32Bit);
+    StoreGPRResultWithZExtSemantics(X86State::REG_RSI, ResultSrc, OpSize::i32Bit);
+  } else if (Repeat) {
     auto SrcAddr = LoadGPRRegister(X86State::REG_RSI);
     auto DstAddr = LoadGPRRegister(X86State::REG_RDI);
     auto Counter = LoadGPRRegister(X86State::REG_RCX);
