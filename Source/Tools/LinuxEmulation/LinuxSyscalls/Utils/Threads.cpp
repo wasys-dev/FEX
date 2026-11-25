@@ -284,6 +284,12 @@ namespace PThreads {
     }
 
     bool join(void** ret) override {
+#ifdef ARCHITECTURE_wasm64
+      // musl would wait for this thread's own exit.
+      if (IsSelf()) {
+        return false;
+      }
+#endif
       return pthread_join(Thread, ret) == 0;
     }
 
@@ -381,7 +387,14 @@ namespace PThreads {
     FEXCore::Allocator::YesIKnowImNotSupposedToUseTheGlibcAllocator::HardDisable();
 
     // Detach to ensure thread teardown occurs.
+#ifdef ARCHITECTURE_wasm64
+    // DestroyThread owns the detach when handling a long-jump exit.
+    if (!LongJumpExit) {
+      Thread->detach();
+    }
+#else
     Thread->detach();
+#endif
 
     if (LongJumpExit) {
       // We have ownership of the thread object. Make sure to clean it up to prevent memory leaks.
