@@ -893,6 +893,10 @@ void OpDispatchBuilder::X87FCMOV(OpcodeArgs) {
 }
 
 void OpDispatchBuilder::X87FXAM(OpcodeArgs) {
+#if defined(ARCHITECTURE_wasm64)
+  _StackForceSlow();
+  _WasmX87Examine(ReducedPrecisionMode ? 1 : 0);
+#else
   auto a = _ReadStackValue(0);
   Ref Result =
     ReducedPrecisionMode ? _VExtractToGPR(OpSize::i64Bit, OpSize::i64Bit, a, 0) : _VExtractToGPR(OpSize::i128Bit, OpSize::i64Bit, a, 1);
@@ -913,6 +917,7 @@ void OpDispatchBuilder::X87FXAM(OpcodeArgs) {
   SetRFLAG<FEXCore::X86State::X87FLAG_C0_LOC>(C0);
   SetRFLAG<FEXCore::X86State::X87FLAG_C2_LOC>(C2);
   SetRFLAG<FEXCore::X86State::X87FLAG_C3_LOC>(C3);
+#endif
 }
 
 void OpDispatchBuilder::X87FXTRACT(OpcodeArgs) {

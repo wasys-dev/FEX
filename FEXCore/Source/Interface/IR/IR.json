@@ -3525,6 +3525,10 @@
         "HasSideEffects": true,
         "JITDispatch": false
       },
+      "WasmX87Examine u8:$Reduced": {
+        "HasSideEffects": true,
+        "JITDispatch": false
+      },
       "GPR = F80StackTest u8:$SrcStack": {
         "Desc": [
           "Does comparison between value in stack at TOP + SrcStack"
