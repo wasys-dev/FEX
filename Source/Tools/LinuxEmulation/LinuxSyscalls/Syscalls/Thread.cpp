@@ -16,6 +16,7 @@ $end_info$
 #include "LinuxSyscalls/x32/Thread.h"
 #include "LinuxSyscalls/Utils/Threads.h"
 #if ARCHITECTURE_wasm64
+#include "FEXWasm/GuestFork.h"
 #include "FEXWasm/GuestForkSyscall.h"
 #include "FEXWasm/GuestCloneArguments.h"
 #include "FEXWasm/GuestProcessName.h"
@@ -308,6 +309,12 @@ static int CloneFork(uint32_t flags, uint64_t exit_signal) {
 }
 
 uint64_t ForkGuest(FEXCore::Core::InternalThreadState* Thread, FEXCore::Core::CpuStateFrame* Frame, FEX::HLE::clone3_args* args) {
+#if ARCHITECTURE_wasm64
+  if (auto Result = FEX::HLE::TryWasmGuestFork(Frame, *args)) {
+    return *Result;
+  }
+#endif
+
   const uint64_t flags = args->args.flags;
   auto stack = reinterpret_cast<const void*>(args->args.stack);
   const uint64_t stack_size = args->args.stack_size;
