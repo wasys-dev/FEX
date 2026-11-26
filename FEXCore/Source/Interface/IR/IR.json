@@ -3471,6 +3471,7 @@
       },
       "FPR = F80Round FPR:$X80Src": {
         "DestSize": "OpSize::i128Bit",
+        "HasSideEffects": true,
         "JITDispatch": false
       },
       "F80F2XM1Stack": {
