@@ -113,6 +113,11 @@ set(CMAKE_SYSTEM_NAME Linux)
 set(CMAKE_SYSTEM_PROCESSOR wasm64)
 set(CMAKE_CROSSCOMPILING TRUE)
 set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+
+# Use SDK musl for host library allocations. The native jemalloc interposer
+# probes procfs and can request PROT_NONE reservations on a proc-free root.
+set(ENABLE_JEMALLOC_GLIBC_ALLOC OFF CACHE BOOL "Enable jemalloc glibc allocator")
+
 foreach(_fex_try_compile_variable IN ITEMS FEX_WASM64_SDK_ROOT FEX_WASM_MAX_MEMORY_PAGES)
   list(FIND CMAKE_TRY_COMPILE_PLATFORM_VARIABLES "${_fex_try_compile_variable}" _fex_try_compile_index)
   if (_fex_try_compile_index EQUAL -1)
