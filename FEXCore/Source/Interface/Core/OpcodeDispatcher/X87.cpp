@@ -68,7 +68,11 @@ void OpDispatchBuilder::FLD(OpcodeArgs, IR::OpSize Width) {
   Ref ConvertedData = Data;
   // Convert to 80bit float
   if (Width == OpSize::i32Bit || Width == OpSize::i64Bit) {
+#if defined(ARCHITECTURE_wasm64)
+    ConvertedData = _WasmX87LoadNarrow(Data, Width);
+#else
     ConvertedData = _F80CVTTo(Data, Width);
+#endif
   }
   _PushStack(ConvertedData, Data, Width);
 }
