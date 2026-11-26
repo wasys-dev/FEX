@@ -1069,6 +1069,7 @@ uint32_t ioctl32(FEXCore::Core::CpuStateFrame* Frame, int fd, uint32_t request, 
   case FIOQSIZE:
   case 0x5760: // IOC_WATCH_QUEUE_SET_SIZE.
   case 0x5761: // IOC_WATCH_QUEUE_SET_FILTER.
+  case 0xc0046686: // FS_IOC_MEASURE_VERITY.
     return static_cast<uint32_t>(FEXWasmGuestIoctl(Frame, fd, request, static_cast<uint64_t>(args)));
   case 0x00005441: // TIOCGPTPEER (i386 scalar open flags)
     return static_cast<uint32_t>(FEXWasmGuestIoctl(Frame, fd, request, args));

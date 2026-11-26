@@ -1006,6 +1006,7 @@ namespace x64 {
       case FIOQSIZE:
       case 0x5760: // IOC_WATCH_QUEUE_SET_SIZE.
       case 0x5761: // IOC_WATCH_QUEUE_SET_FILTER.
+      case 0xc0046686: // FS_IOC_MEASURE_VERITY.
       case TIOCGWINSZ:
       case TIOCSWINSZ:
       case FIOCLEX:
