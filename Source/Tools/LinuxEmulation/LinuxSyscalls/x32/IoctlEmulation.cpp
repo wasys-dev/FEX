@@ -1061,6 +1061,10 @@ uint32_t ioctl32(FEXCore::Core::CpuStateFrame* Frame, int fd, uint32_t request, 
   case FIOCLEX:
   case FIONCLEX: return static_cast<uint32_t>(FEXWasmGuestIoctl(Frame, fd, request, args));
   // Linux x86 i386 and x86-64 share the 44-byte termios2 UAPI encoding.
+  case 0x5405:     // TCGETA
+  case 0x5406:     // TCSETA
+  case 0x5407:     // TCSETAW
+  case 0x5408:     // TCSETAF
   case 0x802C542A: // TCGETS2
   case 0x402C542B: // TCSETS2
   case 0x402C542C: // TCSETSW2

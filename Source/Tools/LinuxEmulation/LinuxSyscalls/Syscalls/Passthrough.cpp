@@ -1014,6 +1014,10 @@ namespace x64 {
       case TCGETS:
       case TCSETS:
       case TCSETSW:
+      case 0x5405: // TCGETA
+      case 0x5406: // TCSETA
+      case 0x5407: // TCSETAW
+      case 0x5408: // TCSETAF
       case TCSETSF: return FEXWasmGuestIoctl(Frame, FD, Command, GuestArgument);
       // x86-64 Linux termios2 and PTY request numbers. GuestIoctl validates
       // each encoding against the corresponding Linux UAPI value.
