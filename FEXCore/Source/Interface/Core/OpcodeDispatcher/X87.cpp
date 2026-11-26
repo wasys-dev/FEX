@@ -396,10 +396,8 @@ void OpDispatchBuilder::X87FNSTENV(OpcodeArgs) {
   Ref Mem = LoadSourceGPR(Op, Op->Dest, Op->Flags, {.LoadData = false});
   Mem = AppendSegmentOffset(Mem, Op->Flags);
 
-  {
-    auto FCW = _LoadContextGPR(OpSize::i16Bit, offsetof(FEXCore::Core::CPUState, FCW));
-    _StoreMemGPR(Size, Mem, FCW, Size);
-  }
+  auto FCW = _LoadContextGPR(OpSize::i16Bit, offsetof(FEXCore::Core::CPUState, FCW));
+  _StoreMemGPR(Size, Mem, FCW, Size);
 
   { _StoreMemGPR(Size, ReconstructFSW_Helper(), Mem, Constant(IR::OpSizeToSize(Size) * 1), Size, MemOffsetType::SXTX, 1); }
 
@@ -429,7 +427,33 @@ void OpDispatchBuilder::X87FNSTENV(OpcodeArgs) {
     // Data pointer selector
     _StoreMemGPR(Size, ZeroConst, Mem, Constant(IR::OpSizeToSize(Size) * 6), Size, MemOffsetType::SXTX, 1);
   }
+#if defined(ARCHITECTURE_wasm64)
+  // The saved image contains the old state. Mask exceptions in the live
+  // state only after the final guest store has succeeded.
+  auto MaskedFCW = _Or(OpSize::i32Bit, FCW, Constant(0x3f));
+  _StoreContextGPR(OpSize::i16Bit, MaskedFCW, offsetof(FEXCore::Core::CPUState, FCW));
+  SetRFLAG<X86State::X87FLAG_ES_LOC>(ZeroConst);
+  SetRFLAG<X86State::X87FLAG_B_LOC>(ZeroConst);
+#endif
 }
+
+#if defined(ARCHITECTURE_wasm64)
+void OpDispatchBuilder::UpdateWasmX87ExceptionSummary(Ref FCW, Ref FSW) {
+  if (!FSW) {
+    // FLDCW retains the six sticky exception bits from the current state.
+    FSW = GetRFLAG(X86State::X87FLAG_IE_LOC);
+    for (unsigned Flag = X86State::X87FLAG_DE_LOC; Flag <= X86State::X87FLAG_PE_LOC; ++Flag) {
+      FSW = _Orlshl(OpSize::i32Bit, FSW, GetRFLAG(Flag), Flag - X86State::X87FLAG_BASE);
+    }
+  }
+  const Ref Zero = Constant(0);
+  const Ref Exceptions = _And(OpSize::i32Bit, FSW, Constant(0x3f));
+  const Ref Unmasked = _And(OpSize::i32Bit, Exceptions, _Not(OpSize::i32Bit, FCW));
+  const Ref Pending = _Select(OpSize::i32Bit, OpSize::i32Bit, CondClass::NEQ, Unmasked, Zero, Constant(1), Zero);
+  SetRFLAG<X86State::X87FLAG_ES_LOC>(Pending);
+  SetRFLAG<X86State::X87FLAG_B_LOC>(Pending);
+}
+#endif
 
 Ref OpDispatchBuilder::ReconstructX87StateFromFSW_Helper(Ref FSW) {
   auto Top = _Bfe(OpSize::i32Bit, 3, 11, FSW);
@@ -448,8 +472,14 @@ Ref OpDispatchBuilder::ReconstructX87StateFromFSW_Helper(Ref FSW) {
   SetRFLAG<FEXCore::X86State::X87FLAG_IE_LOC>(IE);
 #if defined(ARCHITECTURE_wasm64)
   for (unsigned Flag : CPU::WasmX87AdditionalStatusFlags) {
-    SetRFLAG(FSW, Flag, Flag - X86State::X87FLAG_BASE);
+    if (Flag != X86State::X87FLAG_ES_LOC && Flag != X86State::X87FLAG_B_LOC) {
+      SetRFLAG(FSW, Flag, Flag - X86State::X87FLAG_BASE);
+    }
   }
+  // Environment restores have already loaded FCW. ES and B follow the
+  // restored exception flags and mask, even if the image disagrees.
+  const Ref FCW = _LoadContextGPR(OpSize::i16Bit, offsetof(FEXCore::Core::CPUState, FCW));
+  UpdateWasmX87ExceptionSummary(FCW, FSW);
 #endif
   return Top;
 }
@@ -640,6 +670,9 @@ void OpDispatchBuilder::X87FLDCW(OpcodeArgs) {
   _StackForceSlow();
   Ref NewFCW = LoadSourceGPR(Op, Op->Src[0], Op->Flags);
   _StoreContextGPR(OpSize::i16Bit, NewFCW, offsetof(FEXCore::Core::CPUState, FCW));
+#if defined(ARCHITECTURE_wasm64)
+  UpdateWasmX87ExceptionSummary(NewFCW);
+#endif
 }
 
 void OpDispatchBuilder::FXCH(OpcodeArgs) {
