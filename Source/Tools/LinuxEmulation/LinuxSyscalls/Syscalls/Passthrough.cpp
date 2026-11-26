@@ -1072,6 +1072,9 @@ namespace x64 {
       case TIOCGEXCL: return FEXWasmGuestTerminalControl64(Frame, FD, Command, GuestArgument);
       case 0xC020660B: // x86-64 UAPI FS_IOC_FIEMAP; GuestFileExtents checks this encoding against linux/fs.h.
         return FEXWasmGuestFiemap64(Frame, static_cast<uint32_t>(FD), Command, GuestArgument);
+      case 0x80045432: // TIOCGDEV
+      case 0x5419:     // TIOCGSOFTCAR
+      case 0x541A:     // TIOCSSOFTCAR
       case 0x80086601: // FS_IOC_GETFLAGS; kernel payload is u32.
       case 0x40086602: // FS_IOC_SETFLAGS.
       case 0x80087601: // FS_IOC_GETVERSION.

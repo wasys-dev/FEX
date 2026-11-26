@@ -1071,6 +1071,9 @@ uint32_t ioctl32(FEXCore::Core::CpuStateFrame* Frame, int fd, uint32_t request, 
   case 0x5761: // IOC_WATCH_QUEUE_SET_FILTER.
   case 0xc0046686: // FS_IOC_MEASURE_VERITY.
     return static_cast<uint32_t>(FEXWasmGuestIoctl(Frame, fd, request, static_cast<uint64_t>(args)));
+  case 0x80045430: // TIOCGPTN
+  case 0x40045431: // TIOCSPTLCK
+  case 0x80045439: // TIOCGPTLCK
   case 0x00005441: // TIOCGPTPEER (i386 scalar open flags)
     return static_cast<uint32_t>(FEXWasmGuestIoctl(Frame, fd, request, args));
   case 0x5409:     // TCSBRK
@@ -1078,6 +1081,9 @@ uint32_t ioctl32(FEXCore::Core::CpuStateFrame* Frame, int fd, uint32_t request, 
   case 0x540B:     // TCFLSH
   case 0x5425:     // TCSBRKP
   case 0x80045438: // TIOCGPKT uses an int result on both x86 ABIs.
+  case 0x80045432: // TIOCGDEV
+  case 0x5419:     // TIOCGSOFTCAR
+  case 0x541A:     // TIOCSSOFTCAR
     return static_cast<uint32_t>(FEXWasmGuestTerminalControl64(Frame, fd, request, args));
   // i386 uses fixed-width FIEMAP records and 32-bit scalar arguments. The
   // helpers translate the guest pointers and own their host-side buffers.
