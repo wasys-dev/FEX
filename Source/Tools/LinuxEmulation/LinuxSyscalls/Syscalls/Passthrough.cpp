@@ -483,11 +483,21 @@ static void RegisterCommon(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_IMPL(sched_get_priority_min, SyscallPassthrough1<SYSCALL_DEF(sched_get_priority_min)>);
   REGISTER_SYSCALL_IMPL(mlock, SyscallPassthrough2<SYSCALL_DEF(mlock)>);
   REGISTER_SYSCALL_IMPL(munlock, SyscallPassthrough2<SYSCALL_DEF(munlock)>);
-  REGISTER_SYSCALL_IMPL(pivot_root, SyscallPassthrough2<SYSCALL_DEF(pivot_root)>);
-  REGISTER_SYSCALL_IMPL(chroot, SyscallPassthrough1<SYSCALL_DEF(chroot)>);
   REGISTER_SYSCALL_IMPL(sync, SyscallPassthrough0<SYSCALL_DEF(sync)>);
   REGISTER_SYSCALL_IMPL(acct, SyscallPassthrough1<SYSCALL_DEF(acct)>);
 #if ARCHITECTURE_wasm64
+  REGISTER_SYSCALL_IMPL_X64(chroot, [](FEXCore::Core::CpuStateFrame* Frame, uint64_t Path) -> uint64_t {
+    return FEXWasmChroot(Frame, &FEX::HLE::_SyscallHandler->FM, Path);
+  });
+  REGISTER_SYSCALL_IMPL_X32(chroot, [](FEXCore::Core::CpuStateFrame* Frame, uint32_t Path) -> uint64_t {
+    return FEXWasmChroot(Frame, &FEX::HLE::_SyscallHandler->FM, static_cast<uint64_t>(Path));
+  });
+  REGISTER_SYSCALL_IMPL_X64(pivot_root, [](FEXCore::Core::CpuStateFrame* Frame, uint64_t NewRoot, uint64_t PutOld) -> uint64_t {
+    return FEXWasmPivotRoot(Frame, &FEX::HLE::_SyscallHandler->FM, NewRoot, PutOld);
+  });
+  REGISTER_SYSCALL_IMPL_X32(pivot_root, [](FEXCore::Core::CpuStateFrame* Frame, uint32_t NewRoot, uint32_t PutOld) -> uint64_t {
+    return FEXWasmPivotRoot(Frame, &FEX::HLE::_SyscallHandler->FM, static_cast<uint64_t>(NewRoot), static_cast<uint64_t>(PutOld));
+  });
   REGISTER_SYSCALL_IMPL_X64(mount,
                             [](FEXCore::Core::CpuStateFrame* Frame, const char* Source, const char* Target, const char* Filesystem,
                                unsigned long Flags, const void* Data) -> uint64_t {
@@ -513,6 +523,8 @@ static void RegisterCommon(FEX::HLE::SyscallHandler* Handler) {
     return FEXWasmUmount2(Frame, &FEX::HLE::_SyscallHandler->FM, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(Target)), Flags);
   });
 #else
+  REGISTER_SYSCALL_IMPL(pivot_root, SyscallPassthrough2<SYSCALL_DEF(pivot_root)>);
+  REGISTER_SYSCALL_IMPL(chroot, SyscallPassthrough1<SYSCALL_DEF(chroot)>);
   REGISTER_SYSCALL_IMPL(mount, SyscallPassthrough5<SYSCALL_DEF(mount)>);
   REGISTER_SYSCALL_IMPL(umount2, SyscallPassthrough2<SYSCALL_DEF(umount2)>);
 #endif
