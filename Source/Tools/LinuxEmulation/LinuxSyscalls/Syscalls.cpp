@@ -210,7 +210,13 @@ static fextl::string GetShebangInterpFilename(const fextl::string& Filename) {
 
 uint64_t ExecveHandler(FEXCore::Core::CpuStateFrame* Frame, const char* pathname, char* const* argv, char* const* envp, ExecveAtArgs Args) {
   auto SyscallHandler = FEX::HLE::_SyscallHandler;
+#if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
+  if (!IsWasmBorrowedForkFrame(Frame)) {
+    Frame->Thread->CTX->FlushAndCloseCodeMap();
+  }
+#else
   Frame->Thread->CTX->FlushAndCloseCodeMap();
+#endif
 
   fextl::string Filename {};
 
@@ -520,6 +526,21 @@ uint64_t ExecveHandler(FEXCore::Core::CpuStateFrame* Frame, const char* pathname
   }
 
   const auto ExecHost = [&](const char* Path, char* const* Arguments) -> uint64_t {
+#if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
+    if (const auto Queued = TryQueueWasmBorrowedExec(Frame, Args.dirfd, Path, Arguments, EnvpPtr, Args.flags)) {
+      const int ExecError = errno;
+      CloseSeccompFD();
+      CloseFDExecFD();
+#if defined(ARCHITECTURE_wasm64)
+      if (RelativeELF.FD >= 0) {
+        close(RelativeELF.FD);
+        RelativeELF.FD = -1;
+      }
+#endif
+      errno = ExecError;
+      return *Queued;
+    }
+#endif
 #if defined(ARCHITECTURE_wasm64)
     const uint64_t Result = FEXWasm::HostSyscall(SYS_execveat, Args.dirfd, reinterpret_cast<long>(Path), reinterpret_cast<long>(Arguments),
                                                  reinterpret_cast<long>(EnvpPtr), Args.flags);
