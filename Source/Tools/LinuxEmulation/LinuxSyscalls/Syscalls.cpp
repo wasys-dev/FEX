@@ -27,6 +27,8 @@ $end_info$
 #include "FEXWasm/GuestExecFilename.h"
 #include "FEXWasm/GuestThreadArea.h"
 #include "FEXWasm/HostSyscall.h"
+#include "FEXWasm/GuestStackGrowth.h"
+#include "FEXWasm/UserCopyStackGrowth.h"
 #endif
 
 #include <FEXCore/Config/Config.h>
@@ -951,9 +953,20 @@ SyscallHandler::SyscallHandler(FEXCore::Context::Context* _CTX, FEX::HLE::Signal
   SignalDelegation->RegisterHostSignalHandler(SIGSEGV, HandleSegfault, true);
 
   ExtendedMetaData = FEX::VolatileMetadata::ParseExtendedVolatileMetadata(FEXCore::Config::Get_EXTENDEDVOLATILEMETADATA()());
+#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+  FEXCore::CPU::SetWasmUserCopyStackGrowthFunction(WasmTryGrowGuestStackForCopy);
+#endif
 }
 
 SyscallHandler::~SyscallHandler() {
+#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+  // The owning interpreter stops/destroys x86 threads before this manager.
+  // An older instance must not revoke a subsequently installed instance.
+  if (FEX::HLE::_SyscallHandler == this) {
+    FEXCore::CPU::SetWasmUserCopyStackGrowthFunction(nullptr);
+    FEX::HLE::_SyscallHandler = nullptr;
+  }
+#endif
 #if !(defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS)
   FEXCore::Allocator::munmap(reinterpret_cast<void*>(DataSpace), DataSpaceMappedSize);
 #endif
