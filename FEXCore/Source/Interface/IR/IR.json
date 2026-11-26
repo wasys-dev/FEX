@@ -3530,6 +3530,10 @@
         "HasSideEffects": true,
         "JITDispatch": false
       },
+      "WasmX87Remainder u8:$Nearest": {
+        "HasSideEffects": true,
+        "JITDispatch": false
+      },
       "WasmX87Wait": {
         "HasSideEffects": true,
         "JITDispatch": false

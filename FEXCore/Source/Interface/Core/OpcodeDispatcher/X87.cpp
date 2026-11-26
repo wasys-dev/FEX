@@ -780,6 +780,13 @@ void OpDispatchBuilder::FTST(OpcodeArgs) {
 }
 
 void OpDispatchBuilder::X87OpHelper(OpcodeArgs, FEXCore::IR::IROps IROp, bool ZeroC2) {
+#if defined(ARCHITECTURE_wasm64)
+  if (!ReducedPrecisionMode && (IROp == OP_F80FPREMSTACK || IROp == OP_F80FPREM1STACK)) {
+    _StackForceSlow();
+    _WasmX87Remainder(IROp == OP_F80FPREM1STACK);
+    return;
+  }
+#endif
   DeriveOp(Result, IROp, _F80SCALEStack());
   if (ZeroC2) {
     SetRFLAG<FEXCore::X86State::X87FLAG_C2_LOC>(Constant(0));
