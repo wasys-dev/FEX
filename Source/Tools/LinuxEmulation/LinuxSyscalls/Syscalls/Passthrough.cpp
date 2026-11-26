@@ -1030,6 +1030,8 @@ namespace x64 {
       // pulling linux/fs.h into this shared syscall-registration unit.
       case 0x80081272: // BLKGETSIZE64
       case 0x1260:     // BLKGETSIZE
+      case 0x1263:     // BLKRAGET
+      case 0x1265:     // BLKFRAGET
       case 0x1268:     // BLKSSZGET
       case 0x127B:     // BLKPBSZGET
       case 0x1278:     // BLKIOMIN
@@ -1038,6 +1040,7 @@ namespace x64 {
       case 0x125E:     // BLKROGET
       case 0x125D:     // BLKROSET
       case 0x1277:     // BLKDISCARD
+      case 0x127C:     // BLKDISCARDZEROES
       case 0x127E:     // BLKROTATIONAL
       case 0x127F:     // BLKZEROOUT
       case 0x80081280: // BLKGETDISKSEQ
@@ -1069,12 +1072,12 @@ namespace x64 {
       case 0x540B:     // TCFLSH
       case 0x5425:     // TCSBRKP
       case 0x80045438: // TIOCGPKT
-      case TIOCGEXCL: return FEXWasmGuestTerminalControl64(Frame, FD, Command, GuestArgument);
-      case 0xC020660B: // x86-64 UAPI FS_IOC_FIEMAP; GuestFileExtents checks this encoding against linux/fs.h.
-        return FEXWasmGuestFiemap64(Frame, static_cast<uint32_t>(FD), Command, GuestArgument);
       case 0x80045432: // TIOCGDEV
       case 0x5419:     // TIOCGSOFTCAR
       case 0x541A:     // TIOCSSOFTCAR
+      case TIOCGEXCL: return FEXWasmGuestTerminalControl64(Frame, FD, Command, GuestArgument);
+      case 0xC020660B: // x86-64 UAPI FS_IOC_FIEMAP; GuestFileExtents checks this encoding against linux/fs.h.
+        return FEXWasmGuestFiemap64(Frame, static_cast<uint32_t>(FD), Command, GuestArgument);
       case 0x80086601: // FS_IOC_GETFLAGS; kernel payload is u32.
       case 0x40086602: // FS_IOC_SETFLAGS.
       case 0x80087601: // FS_IOC_GETVERSION.

@@ -1098,6 +1098,8 @@ uint32_t ioctl32(FEXCore::Core::CpuStateFrame* Frame, int fd, uint32_t request, 
   // maps BLKGETSIZE64 to the host request and owns every output buffer.
   case 0x80041272: // BLKGETSIZE64 (i386 _IOR size 4)
   case 0x1260:     // BLKGETSIZE
+  case 0x1263:     // BLKRAGET
+  case 0x1265:     // BLKFRAGET
   case 0x1268:     // BLKSSZGET
   case 0x127B:     // BLKPBSZGET
   case 0x1278:     // BLKIOMIN
@@ -1106,6 +1108,7 @@ uint32_t ioctl32(FEXCore::Core::CpuStateFrame* Frame, int fd, uint32_t request, 
   case 0x125E:     // BLKROGET
   case 0x125D:     // BLKROSET
   case 0x1277:     // BLKDISCARD
+  case 0x127C:     // BLKDISCARDZEROES
   case 0x127E:     // BLKROTATIONAL
   case 0x127F:     // BLKZEROOUT
   case 0x80081280: // BLKGETDISKSEQ
