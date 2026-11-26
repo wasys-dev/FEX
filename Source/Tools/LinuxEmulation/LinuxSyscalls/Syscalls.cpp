@@ -1041,7 +1041,8 @@ void SyscallHandler::HandleSyscallImpl(FEXCore::Core::CpuStateFrame* Frame, uint
 
   const auto SyscallNum = GetArg(Is64Bit, Frame, 0);
 #if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
-  if (const auto Result = TryWasmBorrowedForkSyscall(Frame, SyscallNum, GetArg(Is64Bit, Frame, 1))) {
+  if (const auto Result = TryWasmBorrowedForkSyscall(Frame, SyscallNum, GetArg(Is64Bit, Frame, 1), GetArg(Is64Bit, Frame, 2),
+                                                  GetArg(Is64Bit, Frame, 3), GetArg(Is64Bit, Frame, 4))) {
     SetResult(Frame, *Result);
     return;
   }
