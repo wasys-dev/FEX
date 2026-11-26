@@ -1101,6 +1101,7 @@ uint32_t ioctl32(FEXCore::Core::CpuStateFrame* Frame, int fd, uint32_t request, 
   // i386 block ioctl requests use compat-sized result encodings. The helper
   // maps BLKGETSIZE64 to the host request and owns every output buffer.
   case 0x80041272: // BLKGETSIZE64 (i386 _IOR size 4)
+  case 0x80041270: // BLKBSZGET (i386 _IOR size 4)
   case 0x1260:     // BLKGETSIZE
   case 0x1263:     // BLKRAGET
   case 0x1265:     // BLKFRAGET

@@ -1033,6 +1033,7 @@ namespace x64 {
       // x86-64 Linux block ioctl request numbers, kept numeric here to avoid
       // pulling linux/fs.h into this shared syscall-registration unit.
       case 0x80081272: // BLKGETSIZE64
+      case 0x80081270: // BLKBSZGET
       case 0x1260:     // BLKGETSIZE
       case 0x1263:     // BLKRAGET
       case 0x1265:     // BLKFRAGET
