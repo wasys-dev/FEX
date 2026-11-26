@@ -27,6 +27,7 @@ $end_info$
 #include "FEXWasm/GuestFork.h"
 #endif
 #if defined(ARCHITECTURE_wasm64)
+#include "FEXWasm/GuestExec.h"
 #include "FEXWasm/GuestExecFilename.h"
 #include "FEXWasm/GuestThreadArea.h"
 #include "FEXWasm/HostSyscall.h"
@@ -316,6 +317,12 @@ uint64_t ExecveHandler(FEXCore::Core::CpuStateFrame* Frame, const char* pathname
   const bool RelativeExecDirect = RelativeDirFD && !IsFDExec;
 #endif
   const bool IsShebang = !ShebangInterpreter.empty();
+#if defined(ARCHITECTURE_wasm64)
+  if (!IsFDExec && !RelativeExecDirect && !IsShebang && !SyscallHandler->IsInterpreterInstalled() &&
+      (Type == ELFLoader::ELFContainer::ELFType::TYPE_X86_32 || Type == ELFLoader::ELFContainer::ELFType::TYPE_X86_64)) {
+    return FEXWasmExecNamedELF(Frame, Filename.c_str(), pathname, argv, envp, Args.flags);
+  }
+#endif
   if (IsShebang) {
     InterpreterType = ELFLoader::ELFContainer::GetELFType(ShebangInterpreter);
   }
