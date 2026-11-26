@@ -700,11 +700,21 @@ void OpDispatchBuilder::FCOMI(OpcodeArgs, IR::OpSize Width, bool Integer, OpDisp
   Ref arg {};
   Ref b {};
 
+#if defined(ARCHITECTURE_wasm64)
+  // The x87 decoder passes OP as ((primary_opcode - 0xD8) << 8) | ModRM.
+  // These encodings are FUCOM, FUCOMP, FUCOMPP, FUCOMI, and FUCOMIP from
+  // X87Tables; the FCOM variants are signaling compares.
+  const bool QuietCompare = Op->OP == 0x02E9 || (Op->OP >= 0x03E8 && Op->OP <= 0x03EF) ||
+                            (Op->OP >= 0x05E0 && Op->OP <= 0x05EF) || (Op->OP >= 0x07E8 && Op->OP <= 0x07EF);
+#else
+  constexpr bool QuietCompare = false;
+#endif
+
   Ref Res {};
   if (Op->Src[0].IsNone()) {
     // Implicit arg
     uint8_t Offset = Op->OP & 7;
-    Res = _F80CmpStack(Offset);
+    Res = _F80CmpStack(Offset, QuietCompare);
   } else {
     if (Width == OpSize::i16Bit || Width == OpSize::i32Bit || Width == OpSize::i64Bit) {
       // Memory arg
@@ -749,8 +759,12 @@ void OpDispatchBuilder::FCOMI(OpcodeArgs, IR::OpSize Width, bool Integer, OpDisp
   }
 
   // Set Invalid Operation flag when unordered (NaN comparison)
-  // The x87 exception flags are sticky. Preserve earlier result
-  SetRFLAG<FEXCore::X86State::X87FLAG_IE_LOC>(_Or(OpSize::i32Bit, GetRFLAG(FEXCore::X86State::X87FLAG_IE_LOC), HostFlag_Unordered));
+  // The x87 exception flags are sticky. Signaling compares raise IE for all
+  // unordered operands; the Wasm runtime helper handles sNaN and unsupported
+  // encodings for quiet compares and must not treat qNaN as invalid.
+  if (!QuietCompare || ReducedPrecisionMode) {
+    SetRFLAG<FEXCore::X86State::X87FLAG_IE_LOC>(_Or(OpSize::i32Bit, GetRFLAG(FEXCore::X86State::X87FLAG_IE_LOC), HostFlag_Unordered));
+  }
 
   if (PopTwice) {
     _PopStackDestroy();

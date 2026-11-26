@@ -3553,12 +3553,13 @@
         "DestSize": "OpSize::i32Bit",
         "X87": true
       },
-      "GPR = F80CmpStack u8:$SrcStack": {
+      "GPR = F80CmpStack u8:$SrcStack, i1:$Quiet{false}": {
         "Desc": [
           "Does a scalar unordered compare between the value at the top of the stack and the value in stack position TOP+$SrcStack and stores the flags in to a GPR",
           "Ordering flag result is true if either float input is NaN"
         ],
         "DestSize": "OpSize::i32Bit",
+        "HasSideEffects": true,
         "X87": true
       },
       "GPR = F80CmpValue FPR:$X80Src": {
@@ -3570,11 +3571,12 @@
         "HasSideEffects": true,
         "X87": true
       },
-      "GPR = F80Cmp FPR:$X80Src1, FPR:$X80Src2": {
+      "GPR = F80Cmp FPR:$X80Src1, FPR:$X80Src2, i1:$Quiet{false}": {
         "Desc": ["Does a scalar unordered compare and stores the flags in to a GPR",
                  "Ordering flag result is true if either float input is NaN"
                 ],
         "DestSize": "OpSize::i32Bit",
+        "HasSideEffects": true,
         "JITDispatch": false
       },
       "FPR = F80BCDLoad FPR:$X80Src": {

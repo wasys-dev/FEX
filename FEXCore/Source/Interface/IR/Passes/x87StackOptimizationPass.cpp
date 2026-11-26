@@ -1123,7 +1123,7 @@ void X87StackOptimization::Run(IREmitter* Emit) {
         if (ReducedPrecisionMode) {
           CmpNode = IREmit->_FCmp(OpSize::i64Bit, StackValue1, StackValue2, false, false);
         } else {
-          CmpNode = IREmit->_F80Cmp(StackValue1, StackValue2);
+          CmpNode = IREmit->_F80Cmp(StackValue1, StackValue2, Op->Quiet);
         }
 
         IREmit->ReplaceUsesWithAfter(CodeNode, CmpNode, CodeNode);
