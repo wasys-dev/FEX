@@ -218,6 +218,11 @@ public:
   }
 
 #if ARCHITECTURE_wasm64
+  bool IsOnlyWasmThread(const FEX::HLE::ThreadStateObject* Thread) {
+    std::lock_guard lk(ThreadCreationMutex);
+    return Threads.size() == 1 && Threads.front() == Thread;
+  }
+
   // Copies stable metadata for a currently tracked guest TID. The returned
   // snapshot can be used after the thread list lock is released.
   bool GetWasmThreadMetadata(uint32_t TID, WasmThreadMetadata& Metadata);

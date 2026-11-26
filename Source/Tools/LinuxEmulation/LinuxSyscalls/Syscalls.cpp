@@ -23,6 +23,9 @@ $end_info$
 #include "LinuxSyscalls/x32/Types.h"
 #include "LinuxSyscalls/x64/Types.h"
 #include "Thunks.h"
+#if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
+#include "FEXWasm/GuestFork.h"
+#endif
 #if defined(ARCHITECTURE_wasm64)
 #include "FEXWasm/GuestExecFilename.h"
 #include "FEXWasm/GuestThreadArea.h"
@@ -1016,6 +1019,12 @@ void SyscallHandler::HandleSyscallImpl(FEXCore::Core::CpuStateFrame* Frame, uint
   }
 
   const auto SyscallNum = GetArg(Is64Bit, Frame, 0);
+#if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
+  if (const auto Result = TryWasmBorrowedForkSyscall(Frame, SyscallNum, GetArg(Is64Bit, Frame, 1))) {
+    SetResult(Frame, *Result);
+    return;
+  }
+#endif
   if (SyscallNum >= Definitions.size()) {
     SetResult(Frame, -ENOSYS);
     return;
