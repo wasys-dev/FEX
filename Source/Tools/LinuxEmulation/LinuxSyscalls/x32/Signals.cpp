@@ -141,7 +141,15 @@ void RegisterSignals(FEX::HLE::SyscallHandler* Handler) {
     GuestSigAction newact {};
     GuestSigAction oldact {};
     newact.sigaction_handler.handler = reinterpret_cast<decltype(newact.sigaction_handler.handler)>(handler);
+#if ARCHITECTURE_wasm64
+    newact.sa_flags = static_cast<uint32_t>(SA_RESETHAND | SA_NODEFER);
+    const uint64_t Result = FEX::HLE::_SyscallHandler->GetSignalDelegator()->RegisterGuestSignalHandler(signum, &newact, &oldact);
+    if (Result != 0) {
+      return Result;
+    }
+#else
     FEX::HLE::_SyscallHandler->GetSignalDelegator()->RegisterGuestSignalHandler(signum, &newact, &oldact);
+#endif
     return static_cast<uint32_t>(reinterpret_cast<uint64_t>(oldact.sigaction_handler.handler));
   });
 

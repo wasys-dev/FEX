@@ -191,6 +191,9 @@ private:
     kernel_sigaction OldAction {};
     FEX::HLE::HostSignalDelegatorFunctionForGuest GuestHandler {};
     GuestSigAction GuestAction {};
+#if defined(ARCHITECTURE_wasm64)
+    bool WasmResetToDefault {};
+#endif
     DefaultBehaviourType DefaultBehaviour {DEFAULT_TERM};
 
     // Callbacks

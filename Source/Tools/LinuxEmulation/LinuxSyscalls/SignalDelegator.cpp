@@ -11,6 +11,7 @@ $end_info$
 
 #if defined(ARCHITECTURE_wasm64)
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/SignalActionLock.h"
 #include "FEXWasm/UserMemory.h"
 #endif
 
@@ -1186,7 +1187,11 @@ void SignalDelegator::RegisterFrontendHostSignalHandler(int Signal, HostSignalDe
 }
 
 uint64_t SignalDelegator::RegisterGuestSignalHandler(int Signal, const GuestSigAction* Action, GuestSigAction* OldAction) {
+#if defined(ARCHITECTURE_wasm64)
+  WasmSignalActionLock lk {GuestDelegatorMutex};
+#else
   std::lock_guard lk(GuestDelegatorMutex);
+#endif
 
   // Invalid signal specified
   if (Signal < 1 || Signal > MAX_SIGNALS) {
@@ -1206,6 +1211,9 @@ uint64_t SignalDelegator::RegisterGuestSignalHandler(int Signal, const GuestSigA
     }
 
     HostHandlers[Signal].GuestAction = *Action;
+#if defined(ARCHITECTURE_wasm64)
+    HostHandlers[Signal].WasmResetToDefault = false;
+#endif
     // Only attempt to install a new thunk handler if we were installing a new guest action
     if (!InstallHostThunk(Signal)) {
       UpdateHostThunk(Signal);
@@ -1216,7 +1224,11 @@ uint64_t SignalDelegator::RegisterGuestSignalHandler(int Signal, const GuestSigA
 }
 
 void SignalDelegator::CheckXIDHandler() {
+#if defined(ARCHITECTURE_wasm64)
+  WasmSignalActionLock lk {GuestDelegatorMutex};
+#else
   std::lock_guard lk(GuestDelegatorMutex);
+#endif
   std::lock_guard lk2(HostDelegatorMutex);
 
   constexpr size_t SIGNAL_SETXID = 33;
