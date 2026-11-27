@@ -10,6 +10,7 @@ $end_info$
 #include "LinuxSyscalls/x32/Syscalls.h"
 
 #if defined(ARCHITECTURE_wasm64)
+#include "FEXWasm/GuestPath.h"
 #include "FEXWasm/GuestReadlink.h"
 #include "FEXWasm/GuestPathOps.h"
 #include "FEXWasm/GuestXAttr.h"
@@ -17,6 +18,7 @@ $end_info$
 #include "FEXWasm/GuestNodeCreation.h"
 #include "FEXWasm/GuestXattrAt.h"
 #include <cstdint>
+#include <limits.h>
 #endif
 
 #include <stddef.h>
@@ -119,6 +121,14 @@ void RegisterFS(FEX::HLE::SyscallHandler* Handler) {
   });
 
   REGISTER_SYSCALL_IMPL(creat, [](FEXCore::Core::CpuStateFrame* Frame, const char* pathname, mode_t mode) -> uint64_t {
+#if defined(ARCHITECTURE_wasm64)
+    char HostPath[PATH_MAX];
+    const int PathError = FEXWasmCopyGuestPath(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(pathname)), HostPath, sizeof(HostPath));
+    if (PathError != 0) {
+      return static_cast<uint64_t>(-PathError);
+    }
+    pathname = HostPath;
+#endif
     uint64_t Result = ::creat(pathname, mode);
     SYSCALL_ERRNO();
   });
