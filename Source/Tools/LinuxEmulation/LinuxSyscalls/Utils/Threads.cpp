@@ -12,8 +12,10 @@
 #ifdef ARCHITECTURE_wasm64
 #include <FEXWasm/Stack.h>
 #include <cerrno>
+#include <sched.h>
 #include <signal.h>
 #include <sys/syscall.h>
+#include <time.h>
 #include <unistd.h>
 #endif
 
@@ -258,12 +260,34 @@ namespace PThreads {
       if (BlockingSignals) {
         OldMask = HLE::ThreadManager::SetSignalMask(~0ULL);
       }
+#ifdef ARCHITECTURE_wasm64
+      int CreateResult = pthread_create(&Thread, &Attr, InitializeThread, this);
+      // Under Wasm64, an exiting guest thread wakes pthread_join via
+      // ClearGuestTID before its host pthread finishes teardown. Retry
+      // transient EAGAIN while the host worker slot is reclaimed.
+      for (int Retry = 0; CreateResult == EAGAIN && Retry < 200; ++Retry) {
+        ::sched_yield();
+        struct timespec Pause {0, 1000000L};
+        ::nanosleep(&Pause, nullptr);
+        CreateResult = pthread_create(&Thread, &Attr, InitializeThread, this);
+      }
+      if (CreateResult != 0) {
+        STracker->DeallocateStackObjectImmediately(Stack);
+        Stack = nullptr;
+        CreateFailed = true;
+      }
+#else
       pthread_create(&Thread, &Attr, InitializeThread, this);
+#endif
       if (BlockingSignals) {
         HLE::ThreadManager::SetSignalMask(OldMask);
       }
       pthread_attr_destroy(&Attr);
+#ifdef ARCHITECTURE_wasm64
+      if (ThreadName && !CreateFailed) {
+#else
       if (ThreadName) {
+#endif
         pthread_setname_np(Thread, ThreadName);
       }
     }
@@ -342,6 +366,12 @@ namespace PThreads {
       return ThreadObject;
     }
 
+#ifdef ARCHITECTURE_wasm64
+    bool IsCreateFailed() const {
+      return CreateFailed;
+    }
+#endif
+
   private:
     pthread_t Thread;
     StackTracker* STracker;
@@ -349,6 +379,9 @@ namespace PThreads {
     void* UserArg;
     void* Stack {};
     FEXCore::Threads::Flags Flags {};
+#ifdef ARCHITECTURE_wasm64
+    bool CreateFailed {false};
+#endif
 
     // Use FEXCore's UncheckedLongJump to avoid fortification checks.
     // This avoids a false positive since glibc does not understand stack pivots.
@@ -429,7 +462,15 @@ namespace PThreads {
 
   static fextl::unique_ptr<FEXCore::Threads::Thread>
   CreateThread_PThread(FEXCore::Threads::ThreadFunc Func, void* Arg, FEXCore::Threads::Flags Flags, const char* ThreadName) {
+#ifdef ARCHITECTURE_wasm64
+    auto ThreadObj = fextl::make_unique<PThread>(STracker, Func, Arg, Flags, ThreadName);
+    if (ThreadObj->IsCreateFailed()) {
+      return nullptr;
+    }
+    return ThreadObj;
+#else
     return fextl::make_unique<PThread>(STracker, Func, Arg, Flags, ThreadName);
+#endif
   }
 
   static void CleanupAfterFork_PThread() {

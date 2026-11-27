@@ -145,6 +145,13 @@ FEX::HLE::ThreadStateObject* CreateNewThread(FEXCore::Context::Context* CTX, FEX
     .Thread = NewThread,
   };
   NewThread->ExecutionThread = FEXCore::Threads::Thread::Create(ThreadHandler, &Arg);
+#ifdef ARCHITECTURE_wasm64
+  if (!NewThread->ExecutionThread) {
+    FEX::HLE::_SyscallHandler->TM.TrackThread(NewThread);
+    FEX::HLE::_SyscallHandler->TM.DestroyThread(NewThread, false);
+    return nullptr;
+  }
+#endif
 
   // Wait for the thread to have started.
   Arg.ThreadWaiting.Wait();

@@ -881,6 +881,11 @@ uint64_t CloneHandler(FEXCore::Core::CpuStateFrame* Frame, FEX::HLE::clone3_args
     return FEX::HLE::ForkGuest(Thread, Frame, args);
   } else {
     auto NewThread = FEX::HLE::CreateNewThread(Thread->CTX, Frame, args);
+#ifdef ARCHITECTURE_wasm64
+    if (!NewThread) {
+      return -EAGAIN;
+    }
+#endif
 
     // Return the new threads TID
     uint64_t Result = NewThread->ThreadInfo.TID;
