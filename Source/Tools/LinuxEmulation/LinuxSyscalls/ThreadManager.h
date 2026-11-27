@@ -231,15 +231,21 @@ public:
   }
 
   bool WaitForOnlyWasmThread(const FEX::HLE::ThreadStateObject* Thread) {
+    // glibc 2.34+ pthread_join wakes on __nptl_free_tcb/joinstate before the exiting
+    // worker runs __madvise and reaches SYS_exit to set WasmExiting; allow a ~50ms grace
+    // window before concluding another non-exiting guest thread is genuinely active.
+    constexpr int GraceAttempts = 500;
     for (int Attempt = 0; Attempt < 2000; ++Attempt) {
       {
         std::lock_guard lk(ThreadCreationMutex);
         if (Threads.size() == 1 && Threads.front() == Thread) {
           return true;
         }
-        for (const auto* Other : Threads) {
-          if (Other != Thread && !Other->WasmExiting.load(std::memory_order_acquire)) {
-            return false;
+        if (Attempt >= GraceAttempts) {
+          for (const auto* Other : Threads) {
+            if (Other != Thread && !Other->WasmExiting.load(std::memory_order_acquire)) {
+              return false;
+            }
           }
         }
       }
