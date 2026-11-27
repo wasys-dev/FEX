@@ -16,6 +16,7 @@ $end_info$
 #include <FEXCore/Utils/MathUtils.h>
 
 #if defined(ARCHITECTURE_wasm64)
+#include <algorithm>
 #include <FEXWasm/SignalFrame32.h>
 #include <FEXWasm/SignalFrame64.h>
 #include <FEXWasm/UserMemory.h>
@@ -525,6 +526,25 @@ uint64_t SignalDelegator::SetupFrame_x64(FEXCore::Core::InternalThreadState* Thr
 
   uint64_t HostStackLocation = NewGuestSP;
 
+#if defined(ARCHITECTURE_wasm64)
+  if (SupportsAVX) {
+    NewGuestSP -= sizeof(FEXCore::x86_64::xstate);
+    NewGuestSP = FEXCore::AlignDown(NewGuestSP, std::max<size_t>(alignof(FEXCore::x86_64::xstate), 64));
+  } else {
+    NewGuestSP -= sizeof(FEXCore::x86_64::_libc_fpstate);
+    NewGuestSP = FEXCore::AlignDown(NewGuestSP, std::max<size_t>(alignof(FEXCore::x86_64::_libc_fpstate), 16));
+  }
+
+  uint64_t FPStateLocation = NewGuestSP;
+
+  NewGuestSP -= sizeof(siginfo_t);
+  NewGuestSP = FEXCore::AlignDown(NewGuestSP, alignof(siginfo_t));
+  uint64_t SigInfoLocation = NewGuestSP;
+
+  NewGuestSP -= sizeof(FEXCore::x86_64::ucontext_t);
+  NewGuestSP = FEXCore::AlignDown(NewGuestSP, std::max<size_t>(alignof(FEXCore::x86_64::ucontext_t), 16));
+  uint64_t UContextLocation = NewGuestSP;
+#else
   if (SupportsAVX) {
     NewGuestSP -= sizeof(FEXCore::x86_64::xstate);
     NewGuestSP = FEXCore::AlignDown(NewGuestSP, alignof(FEXCore::x86_64::xstate));
@@ -542,6 +562,7 @@ uint64_t SignalDelegator::SetupFrame_x64(FEXCore::Core::InternalThreadState* Thr
   NewGuestSP -= sizeof(FEXCore::x86_64::ucontext_t);
   NewGuestSP = FEXCore::AlignDown(NewGuestSP, alignof(FEXCore::x86_64::ucontext_t));
   uint64_t UContextLocation = NewGuestSP;
+#endif
 
 #if defined(ARCHITECTURE_wasm64)
   if (UContextLocation < sizeof(uint64_t)) {
