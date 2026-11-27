@@ -419,7 +419,8 @@ int main(int argc, char** argv, char** const envp) {
   std::string GuestExecFilenameStorage;
   bool HasGuestExecFilename {};
   const int GuestExecFilenameError = FEX::HLE::ConsumeWasmGuestExecFilename(
-    envp, ExecutedWithFD || FEXFD != -1, GuestExecFilenameStorage, HasGuestExecFilename);
+    envp, ExecutedWithFD || FEXFD != -1, GuestExecFilenameStorage, HasGuestExecFilename,
+    FEXFD, ExecutedWithFD ? static_cast<int>(getauxval(AT_EXECFD)) : -1);
   if (GuestExecFilenameError != 0) {
     return -GuestExecFilenameError;
   }
