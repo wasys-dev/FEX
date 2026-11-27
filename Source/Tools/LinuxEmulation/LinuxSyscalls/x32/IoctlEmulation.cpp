@@ -18,6 +18,7 @@
 #include "FEXWasm/GuestIoctl.h"
 #include "FEXWasm/GuestInterfaceList.h"
 #include "FEXWasm/GuestNetworkIoctl.h"
+#include "FEXWasm/GuestSocketIoctl.h"
 #include "FEXWasm/GuestTerminalControl.h"
 #include "FEXWasm/GuestSocketTimestampIoctl.h"
 #endif
@@ -1084,12 +1085,17 @@ uint32_t ioctl32(FEXCore::Core::CpuStateFrame* Frame, int fd, uint32_t request, 
   case 0x5409:     // TCSBRK
   case 0x540A:     // TCXONC
   case 0x540B:     // TCFLSH
+  case 0x540E:     // TIOCSCTTY
+  case 0x540F:     // TIOCGPGRP
+  case 0x5410:     // TIOCSPGRP
   case 0x5425:     // TCSBRKP
   case 0x80045438: // TIOCGPKT uses an int result on both x86 ABIs.
   case 0x80045432: // TIOCGDEV
   case 0x5419:     // TIOCGSOFTCAR
   case 0x541A:     // TIOCSSOFTCAR
     return static_cast<uint32_t>(FEXWasmGuestTerminalControl64(Frame, fd, request, args));
+  case 0x5411:     // TIOCOUTQ (SIOCOUTQ)
+    return static_cast<uint32_t>(FEXWasmGuestSocketIoctl64(Frame, fd, request, static_cast<uint64_t>(args)));
   // i386 uses fixed-width FIEMAP records and 32-bit scalar arguments. The
   // helpers translate the guest pointers and own their host-side buffers.
   case 0xC020660B: // FS_IOC_FIEMAP
