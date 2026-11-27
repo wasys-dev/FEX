@@ -390,6 +390,40 @@ void OpDispatchBuilder::FSUB(OpcodeArgs, IR::OpSize Width, bool Integer, bool Re
 }
 
 Ref OpDispatchBuilder::GetX87FTW_Helper() {
+#if defined(ARCHITECTURE_wasm64)
+  if (!ReducedPrecisionMode) {
+    _SyncStackToSlow();
+    Ref Abridged = _LoadContextGPR(OpSize::i8Bit, offsetof(FEXCore::Core::CPUState, AbridgedFTW));
+    Ref Zero32 = Constant(0);
+    Ref Zero64 = Constant(0);
+    Ref EmptyTag = Constant(static_cast<uint32_t>(FPState::X87Tag::Empty));
+    Ref ZeroTag = Constant(static_cast<uint32_t>(FPState::X87Tag::Zero));
+    Ref SpecialTag = Constant(static_cast<uint32_t>(FPState::X87Tag::Special));
+    Ref ValidTag = Constant(static_cast<uint32_t>(FPState::X87Tag::Valid));
+    Ref FTW = Zero32;
+
+    for (unsigned i = 0; i < 8; ++i) {
+      Ref Sig = _LoadContextGPR(OpSize::i64Bit, offsetof(FEXCore::Core::CPUState, mm[i]));
+      Ref ExpRaw = _LoadContextGPR(OpSize::i16Bit, offsetof(FEXCore::Core::CPUState, mm[i]) + 8);
+      Ref Exp = _And(OpSize::i32Bit, ExpRaw, Constant(0x7fff));
+      Ref ExpIsZero = _Select(OpSize::i32Bit, OpSize::i32Bit, CondClass::EQ, Exp, Zero32, Constant(1), Zero32);
+      Ref SigIsZero = _Select(OpSize::i32Bit, OpSize::i64Bit, CondClass::EQ, Sig, Zero64, Constant(1), Zero32);
+      Ref IsZero = _And(OpSize::i32Bit, ExpIsZero, SigIsZero);
+
+      Ref ExpIsMax = _Select(OpSize::i32Bit, OpSize::i32Bit, CondClass::EQ, Exp, Constant(0x7fff), Constant(1), Zero32);
+      Ref JBitMissing = _Select(OpSize::i32Bit, OpSize::i64Bit, CondClass::SGE, Sig, Zero64, Constant(1), Zero32);
+      Ref IsSpecial = _Or(OpSize::i32Bit, _Or(OpSize::i32Bit, ExpIsMax, ExpIsZero), JBitMissing);
+
+      Ref NonEmptyTag = _Select(OpSize::i32Bit, OpSize::i32Bit, CondClass::NEQ, IsSpecial, Zero32, SpecialTag, ValidTag);
+      NonEmptyTag = _Select(OpSize::i32Bit, OpSize::i32Bit, CondClass::NEQ, IsZero, Zero32, ZeroTag, NonEmptyTag);
+
+      Ref Bit = _And(OpSize::i32Bit, _Lshr(OpSize::i32Bit, Abridged, Constant(i)), Constant(1));
+      Ref Tag = _Select(OpSize::i32Bit, OpSize::i32Bit, CondClass::NEQ, Bit, Zero32, NonEmptyTag, EmptyTag);
+      FTW = _Orlshl(OpSize::i32Bit, FTW, Tag, i * 2);
+    }
+    return FTW;
+  }
+#endif
   // AbridgedFTWIndex has 1-bit per slot (8 slots). Duplicate each bit to get
   // 2-bits per slot (16-bit result). Duplicating bits is equivalent to
   // Morton interleaving a number with itself. To interleave efficiently two
