@@ -25,6 +25,7 @@ $end_info$
 #include "FEXWasm/GuestThreadArea.h"
 #include "FEXWasm/GuestRobustList.h"
 #include "FEXWasm/GuestAuxv.h"
+#include "FEXWasm/UserMemory.h"
 #endif
 
 #include <FEXCore/Core/Context.h>
@@ -614,12 +615,20 @@ void RegisterThread(FEX::HLE::SyscallHandler* Handler) {
       Result = 0;
       break;
     case 0x1003: // ARCH_GET_FS
+#if ARCHITECTURE_wasm64
+      Result = FEXWasmCopyToUser(reinterpret_cast<void*>(addr), &Frame->State.fs_cached, sizeof(uint64_t)) == 0 ? 0 : -EFAULT;
+#else
       *reinterpret_cast<uint64_t*>(addr) = Frame->State.fs_cached;
       Result = 0;
+#endif
       break;
     case 0x1004: // ARCH_GET_GS
+#if ARCHITECTURE_wasm64
+      Result = FEXWasmCopyToUser(reinterpret_cast<void*>(addr), &Frame->State.gs_cached, sizeof(uint64_t)) == 0 ? 0 : -EFAULT;
+#else
       *reinterpret_cast<uint64_t*>(addr) = Frame->State.gs_cached;
       Result = 0;
+#endif
       break;
     case 0x3001:        // ARCH_CET_STATUS
       Result = -EINVAL; // We don't support CET, return EINVAL
