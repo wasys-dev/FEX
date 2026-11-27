@@ -414,7 +414,13 @@ uint64_t GetCycleCounterFrequency() {
   return 1'000'000'000;
 }
 
-void CPUIDEmu::SetupHostHybridFlag() {}
+void CPUIDEmu::SetupHostHybridFlag() {
+  PerCPUData.resize(std::max<size_t>(Cores, 1));
+  for (auto& Data : PerCPUData) {
+    Data.IsBig = true;
+    Data.ProductName = "WebAssembly";
+  }
+}
 
 #else
 uint64_t GetCycleCounterFrequency() {
