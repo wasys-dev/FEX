@@ -207,6 +207,17 @@ void OpDispatchBuilder::FADD(OpcodeArgs, IR::OpSize Width, bool Integer, OpDispa
   if (Op->Src[0].IsNone()) { // Implicit argument case
     auto Offset = Op->OP & 7;
     auto St0 = 0;
+#if defined(ARCHITECTURE_wasm64)
+    if (!ReducedPrecisionMode) {
+      _StackForceSlow();
+      const uint8_t Dst = (ResInST0 == OpResult::RES_STI) ? Offset : St0;
+      const uint8_t Src1 = (ResInST0 == OpResult::RES_STI) ? Offset : St0;
+      const uint8_t Src2 = (ResInST0 == OpResult::RES_STI) ? St0 : Offset;
+      const uint8_t Pop = (Op->TableInfo->Flags & X86Tables::InstFlags::FLAGS_POP) != 0 ? 1 : 0;
+      _WasmX87BinaryStack(0, Dst, Src1, Src2, Pop);
+      return;
+    }
+#endif
     if (ResInST0 == OpResult::RES_STI) {
       _F80AddStack(Offset, St0);
     } else {
@@ -237,6 +248,17 @@ void OpDispatchBuilder::FMUL(OpcodeArgs, IR::OpSize Width, bool Integer, OpDispa
   if (Op->Src[0].IsNone()) { // Implicit argument case
     auto offset = Op->OP & 7;
     auto st0 = 0;
+#if defined(ARCHITECTURE_wasm64)
+    if (!ReducedPrecisionMode) {
+      _StackForceSlow();
+      const uint8_t Dst = (ResInST0 == OpResult::RES_STI) ? offset : st0;
+      const uint8_t Src1 = (ResInST0 == OpResult::RES_STI) ? offset : st0;
+      const uint8_t Src2 = (ResInST0 == OpResult::RES_STI) ? st0 : offset;
+      const uint8_t Pop = (Op->TableInfo->Flags & X86Tables::InstFlags::FLAGS_POP) != 0 ? 1 : 0;
+      _WasmX87BinaryStack(2, Dst, Src1, Src2, Pop);
+      return;
+    }
+#endif
     if (ResInST0 == OpResult::RES_STI) {
       _F80MulStack(offset, st0);
     } else {
@@ -273,6 +295,15 @@ void OpDispatchBuilder::FDIV(OpcodeArgs, IR::OpSize Width, bool Integer, bool Re
     const uint8_t St0 = 0;
     const uint8_t Result = (ResInST0 == OpResult::RES_STI) ? Offset : St0;
 
+#if defined(ARCHITECTURE_wasm64)
+    if (!ReducedPrecisionMode) {
+      _StackForceSlow();
+      const bool Swap = Reverse ^ (ResInST0 == OpResult::RES_STI);
+      const uint8_t Pop = (Op->TableInfo->Flags & X86Tables::InstFlags::FLAGS_POP) != 0 ? 1 : 0;
+      _WasmX87BinaryStack(3, Result, Swap ? Offset : St0, Swap ? St0 : Offset, Pop);
+      return;
+    }
+#endif
     if (Reverse ^ (ResInST0 == OpResult::RES_STI)) {
       _F80DivStack(Result, Offset, St0);
     } else {
@@ -314,6 +345,15 @@ void OpDispatchBuilder::FSUB(OpcodeArgs, IR::OpSize Width, bool Integer, bool Re
     const auto St0 = 0;
     const auto Result = (ResInST0 == OpResult::RES_STI) ? Offset : St0;
 
+#if defined(ARCHITECTURE_wasm64)
+    if (!ReducedPrecisionMode) {
+      _StackForceSlow();
+      const bool Swap = Reverse ^ (ResInST0 == OpResult::RES_STI);
+      const uint8_t Pop = (Op->TableInfo->Flags & X86Tables::InstFlags::FLAGS_POP) != 0 ? 1 : 0;
+      _WasmX87BinaryStack(1, Result, Swap ? Offset : St0, Swap ? St0 : Offset, Pop);
+      return;
+    }
+#endif
     if (Reverse ^ (ResInST0 == OpResult::RES_STI)) {
       _F80SubStack(Result, Offset, St0);
     } else {
@@ -798,6 +838,11 @@ void OpDispatchBuilder::X87OpHelper(OpcodeArgs, FEXCore::IR::IROps IROp, bool Ze
   if (!ReducedPrecisionMode && (IROp == OP_F80FPREMSTACK || IROp == OP_F80FPREM1STACK)) {
     _StackForceSlow();
     _WasmX87Remainder(IROp == OP_F80FPREM1STACK);
+    return;
+  }
+  if (!ReducedPrecisionMode && IROp == OP_F80SQRTSTACK) {
+    _StackForceSlow();
+    _WasmX87Sqrt();
     return;
   }
 #endif
