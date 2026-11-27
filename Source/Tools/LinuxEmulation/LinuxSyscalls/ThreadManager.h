@@ -24,6 +24,7 @@ $end_info$
 
 #include <atomic>
 #if defined(ARCHITECTURE_wasm64)
+#include "FEXWasm/GuestMemoryCache.h"
 #include "FEXWasm/TailCache.h"
 #endif
 #include <condition_variable>
@@ -225,6 +226,9 @@ public:
   void TrackThread(FEX::HLE::ThreadStateObject* Thread) {
     std::lock_guard lk(ThreadCreationMutex);
     Threads.emplace_back(Thread);
+#if defined(ARCHITECTURE_wasm64)
+    FEXCore::CPU::FEXWasmTrackActiveThread();
+#endif
   }
 
 #if ARCHITECTURE_wasm64
