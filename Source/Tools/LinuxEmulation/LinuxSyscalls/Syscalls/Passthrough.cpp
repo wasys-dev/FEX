@@ -1007,6 +1007,7 @@ namespace x64 {
       case 0x5760: // IOC_WATCH_QUEUE_SET_SIZE.
       case 0x5761: // IOC_WATCH_QUEUE_SET_FILTER.
       case 0xc0046686: // FS_IOC_MEASURE_VERITY.
+      case 0x8008b705: // NS_GET_MNTNS_ID.
       case TIOCGWINSZ:
       case TIOCSWINSZ:
       case FIOCLEX:
