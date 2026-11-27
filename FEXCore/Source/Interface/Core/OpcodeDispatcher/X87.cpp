@@ -741,6 +741,13 @@ void OpDispatchBuilder::FCOMI(OpcodeArgs, IR::OpSize Width, bool Integer, OpDisp
   Ref b {};
 
 #if defined(ARCHITECTURE_wasm64)
+  const bool WillPop = PopTwice || (Op->TableInfo->Flags & X86Tables::InstFlags::FLAGS_POP) != 0;
+  if (!ReducedPrecisionMode && WillPop) {
+    _StackForceSlow();
+  }
+#endif
+
+#if defined(ARCHITECTURE_wasm64)
   // The x87 decoder passes OP as ((primary_opcode - 0xD8) << 8) | ModRM.
   // These encodings are FUCOM, FUCOMP, FUCOMPP, FUCOMI, and FUCOMIP from
   // X87Tables; the FCOM variants are signaling compares.
@@ -806,6 +813,26 @@ void OpDispatchBuilder::FCOMI(OpcodeArgs, IR::OpSize Width, bool Integer, OpDisp
     SetRFLAG<FEXCore::X86State::X87FLAG_IE_LOC>(_Or(OpSize::i32Bit, GetRFLAG(FEXCore::X86State::X87FLAG_IE_LOC), HostFlag_Unordered));
   }
 
+#if defined(ARCHITECTURE_wasm64)
+  if (!ReducedPrecisionMode && WillPop) {
+    const auto Pending = GetRFLAG(FEXCore::X86State::X87FLAG_ES_LOC);
+    auto PopBlock = CreateNewCodeBlockAfter(GetCurrentBlock());
+    auto SkipPopBlock = CreateNewCodeBlockAfter(PopBlock);
+    CondJump(Pending, Constant(0), SkipPopBlock, PopBlock, CondClass::NEQ);
+    SetCurrentCodeBlock(PopBlock);
+    StartNewBlock();
+    if (PopTwice) {
+      _PopStackDestroy();
+      _PopStackDestroy();
+    } else {
+      _PopStackDestroy();
+    }
+    Jump(SkipPopBlock);
+    SetCurrentCodeBlock(SkipPopBlock);
+    StartNewBlock();
+    return;
+  }
+#endif
   if (PopTwice) {
     _PopStackDestroy();
     _PopStackDestroy();
