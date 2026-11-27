@@ -52,6 +52,7 @@ $end_info$
 #include "FEXWasm/GuestKcmp.h"
 #include "FEXWasm/GuestLandlock.h"
 #include "FEXWasm/GuestMemoryLock.h"
+#include "FEXWasm/GuestMiscSyscalls.h"
 #include "FEXWasm/GuestFanotify.h"
 #include "FEXWasm/GuestMountQuery.h"
 #include "FEXWasm/GuestMountOperations.h"
@@ -621,7 +622,16 @@ static void RegisterCommon(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_IMPL(io_submit, SyscallPassthrough3<SYSCALL_DEF(io_submit)>);
   REGISTER_SYSCALL_IMPL(io_cancel, SyscallPassthrough3<SYSCALL_DEF(io_cancel)>);
 #endif
+#if ARCHITECTURE_wasm64
+  REGISTER_SYSCALL_IMPL_X64(remap_file_pages, FEXWasmGuestRemapFilePages64);
+  REGISTER_SYSCALL_IMPL_X32(remap_file_pages, [](FEXCore::Core::CpuStateFrame* Frame, uint32_t Addr, uint32_t Size, int32_t Prot,
+                                                 uint32_t Pgoff, uint32_t Flags) -> uint64_t {
+    return FEXWasmGuestRemapFilePages64(Frame, static_cast<uint64_t>(Addr), static_cast<uint64_t>(Size), Prot,
+                                        static_cast<uint64_t>(Pgoff), Flags);
+  });
+#else
   REGISTER_SYSCALL_IMPL(remap_file_pages, SyscallPassthrough5<SYSCALL_DEF(remap_file_pages)>);
+#endif
 #if ARCHITECTURE_wasm64
   REGISTER_SYSCALL_IMPL(timer_getoverrun, FEXWasmGuestTimerGetoverrun);
   REGISTER_SYSCALL_IMPL(timer_delete, FEXWasmGuestTimerDelete);
@@ -874,7 +884,11 @@ static void RegisterCommon(FEX::HLE::SyscallHandler* Handler) {
 #else
   REGISTER_SYSCALL_IMPL(memfd_create, SyscallPassthrough2<SYSCALL_DEF(memfd_create)>);
 #endif
+#if ARCHITECTURE_wasm64
+  REGISTER_SYSCALL_IMPL(membarrier, FEXWasmGuestMembarrier64);
+#else
   REGISTER_SYSCALL_IMPL(membarrier, SyscallPassthrough2<SYSCALL_DEF(membarrier)>);
+#endif
 #if ARCHITECTURE_wasm64
   REGISTER_SYSCALL_IMPL_X64(mlock2, FEXWasmGuestMlock264);
   REGISTER_SYSCALL_IMPL_X32(mlock2, [](FEXCore::Core::CpuStateFrame* Frame, uint32_t Addr, uint32_t Len, uint32_t Flags) -> uint64_t {
@@ -898,8 +912,13 @@ static void RegisterCommon(FEX::HLE::SyscallHandler* Handler) {
 #else
   REGISTER_SYSCALL_IMPL(pkey_mprotect, SyscallPassthrough4<SYSCALL_DEF(pkey_mprotect)>);
 #endif
+#if ARCHITECTURE_wasm64
+  REGISTER_SYSCALL_IMPL(pkey_alloc, FEXWasmGuestPkeyAlloc64);
+  REGISTER_SYSCALL_IMPL(pkey_free, FEXWasmGuestPkeyFree64);
+#else
   REGISTER_SYSCALL_IMPL(pkey_alloc, SyscallPassthrough2<SYSCALL_DEF(pkey_alloc)>);
   REGISTER_SYSCALL_IMPL(pkey_free, SyscallPassthrough1<SYSCALL_DEF(pkey_free)>);
+#endif
   // io_uring can't be emulated as it can pass `epoll_event` objects around.
   // These are 12-byte packed structs on x86/x86-64, but on other architectures are 16-byte.
   // This means the `data` member is at offset 4 on x86, but offset 8 on other architectures, corrupting the data.
@@ -1411,8 +1430,13 @@ namespace x64 {
 #else
     REGISTER_SYSCALL_IMPL_X64(sched_rr_get_interval, SyscallPassthrough2<SYSCALL_DEF(sched_rr_get_interval)>);
 #endif
+#if ARCHITECTURE_wasm64
+    REGISTER_SYSCALL_IMPL_X64(mlockall, FEXWasmGuestMlockall64);
+    REGISTER_SYSCALL_IMPL_X64(munlockall, FEXWasmGuestMunlockall64);
+#else
     REGISTER_SYSCALL_IMPL_X64(mlockall, SyscallPassthrough1<SYSCALL_DEF(mlockall)>);
     REGISTER_SYSCALL_IMPL_X64(munlockall, SyscallPassthrough0<SYSCALL_DEF(munlockall)>);
+#endif
 #if ARCHITECTURE_wasm64
     REGISTER_SYSCALL_IMPL_X64(adjtimex, FEXWasmGuestAdjtimex64);
 #else
