@@ -9,6 +9,7 @@ $end_info$
 #include "LinuxSyscalls/Syscalls.h"
 #if ARCHITECTURE_wasm64
 #include "LinuxSyscalls/WasmSyscallNumbers.h"
+#include "FEXWasm/GuestAIO.h"
 #include "FEXWasm/GuestIO.h"
 #include "FEXWasm/GuestIOVector.h"
 #include "FEXWasm/GuestFileExtents.h"
@@ -563,10 +564,33 @@ static void RegisterCommon(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_IMPL(sched_setaffinity, SyscallPassthrough3<SYSCALL_DEF(sched_setaffinity)>);
   REGISTER_SYSCALL_IMPL(sched_getaffinity, SyscallPassthrough3<SYSCALL_DEF(sched_getaffinity)>);
 #endif
+#if ARCHITECTURE_wasm64
+  REGISTER_SYSCALL_IMPL_X64(io_setup, [](FEXCore::Core::CpuStateFrame* Frame, uint32_t nr_events, uint64_t ctxp) -> uint64_t {
+    return FEXWasmGuestIoSetup(Frame, nr_events, ctxp, false);
+  });
+  REGISTER_SYSCALL_IMPL_X32(io_setup, [](FEXCore::Core::CpuStateFrame* Frame, uint32_t nr_events, uint32_t ctxp) -> uint64_t {
+    return FEXWasmGuestIoSetup(Frame, nr_events, ctxp, true);
+  });
+  REGISTER_SYSCALL_IMPL_X64(io_destroy, FEXWasmGuestIoDestroy);
+  REGISTER_SYSCALL_IMPL_X32(io_destroy, [](FEXCore::Core::CpuStateFrame* Frame, uint32_t ctx) -> uint64_t {
+    return FEXWasmGuestIoDestroy(Frame, ctx);
+  });
+  REGISTER_SYSCALL_IMPL_X64(io_submit, [](FEXCore::Core::CpuStateFrame* Frame, uint64_t ctx, int64_t nr, uint64_t iocbpp) -> uint64_t {
+    return FEXWasmGuestIoSubmit(Frame, ctx, nr, iocbpp, false);
+  });
+  REGISTER_SYSCALL_IMPL_X32(io_submit, [](FEXCore::Core::CpuStateFrame* Frame, uint32_t ctx, int32_t nr, uint32_t iocbpp) -> uint64_t {
+    return FEXWasmGuestIoSubmit(Frame, ctx, nr, iocbpp, true);
+  });
+  REGISTER_SYSCALL_IMPL_X64(io_cancel, FEXWasmGuestIoCancel);
+  REGISTER_SYSCALL_IMPL_X32(io_cancel, [](FEXCore::Core::CpuStateFrame* Frame, uint32_t ctx, uint32_t iocb, uint32_t result) -> uint64_t {
+    return FEXWasmGuestIoCancel(Frame, ctx, iocb, result);
+  });
+#else
   REGISTER_SYSCALL_IMPL(io_setup, SyscallPassthrough2<SYSCALL_DEF(io_setup)>);
   REGISTER_SYSCALL_IMPL(io_destroy, SyscallPassthrough1<SYSCALL_DEF(io_destroy)>);
   REGISTER_SYSCALL_IMPL(io_submit, SyscallPassthrough3<SYSCALL_DEF(io_submit)>);
   REGISTER_SYSCALL_IMPL(io_cancel, SyscallPassthrough3<SYSCALL_DEF(io_cancel)>);
+#endif
   REGISTER_SYSCALL_IMPL(remap_file_pages, SyscallPassthrough5<SYSCALL_DEF(remap_file_pages)>);
 #if ARCHITECTURE_wasm64
   REGISTER_SYSCALL_IMPL(timer_getoverrun, FEXWasmGuestTimerGetoverrun);
@@ -1288,7 +1312,14 @@ namespace x64 {
 #else
     REGISTER_SYSCALL_IMPL_X64(futex, SyscallPassthrough6<SYSCALL_DEF(futex)>);
 #endif
+#if ARCHITECTURE_wasm64
+    REGISTER_SYSCALL_IMPL_X64(
+      io_getevents, [](FEXCore::Core::CpuStateFrame* Frame, uint64_t ctx, int64_t min_nr, int64_t nr, uint64_t events, uint64_t timeout) -> uint64_t {
+        return FEXWasmGuestIoGetevents(Frame, ctx, min_nr, nr, events, timeout, true);
+      });
+#else
     REGISTER_SYSCALL_IMPL_X64(io_getevents, SyscallPassthrough5<SYSCALL_DEF(io_getevents)>);
+#endif
 #if ARCHITECTURE_wasm64
     REGISTER_SYSCALL_IMPL_X64(semtimedop, FEXWasmGuestSemtimedop64);
 #else
@@ -1455,7 +1486,15 @@ namespace x64 {
     REGISTER_SYSCALL_IMPL_X64(preadv2, SyscallPassthrough6<SYSCALL_DEF(preadv2)>);
     REGISTER_SYSCALL_IMPL_X64(pwritev2, SyscallPassthrough6<SYSCALL_DEF(pwritev2)>);
 #endif
+#if ARCHITECTURE_wasm64
+    REGISTER_SYSCALL_IMPL_X64(
+      io_pgetevents, [](FEXCore::Core::CpuStateFrame* Frame, uint64_t ctx, int64_t min_nr, int64_t nr, uint64_t events,
+                        uint64_t timeout, uint64_t usig) -> uint64_t {
+        return FEXWasmGuestIoPgetevents(Frame, ctx, min_nr, nr, events, timeout, usig, true, false);
+      });
+#else
     REGISTER_SYSCALL_IMPL_X64(io_pgetevents, SyscallPassthrough6<SYSCALL_DEF(io_pgetevents)>);
+#endif
 #if ARCHITECTURE_wasm64
     REGISTER_SYSCALL_IMPL_X64(pidfd_send_signal, FEXWasmGuestPidfdSendSignal64);
 #else
@@ -1614,7 +1653,15 @@ namespace x32 {
 #else
     REGISTER_SYSCALL_IMPL_X32(ppoll_time64, SyscallPassthrough5<SYSCALL_DEF(ppoll)>);
 #endif
+#if ARCHITECTURE_wasm64
+    REGISTER_SYSCALL_IMPL_X32(
+      io_pgetevents_time64, [](FEXCore::Core::CpuStateFrame* Frame, uint32_t ctx, int32_t min_nr, int32_t nr, uint32_t events,
+                               uint32_t timeout, uint32_t usig) -> uint64_t {
+        return FEXWasmGuestIoPgetevents(Frame, ctx, min_nr, nr, events, timeout, usig, true, true);
+      });
+#else
     REGISTER_SYSCALL_IMPL_X32(io_pgetevents_time64, SyscallPassthrough6<SYSCALL_DEF(io_pgetevents)>);
+#endif
 #if ARCHITECTURE_wasm64
     REGISTER_SYSCALL_IMPL_X32(process_madvise,
                               [](FEXCore::Core::CpuStateFrame* Frame, int32_t PidFD, uint32_t GuestIOV, uint32_t VLen, int32_t Advice,
