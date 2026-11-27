@@ -875,7 +875,13 @@ void OpDispatchBuilder::X87OpHelper(OpcodeArgs, FEXCore::IR::IROps IROp, bool Ze
 #endif
   DeriveOp(Result, IROp, _F80SCALEStack());
   if (ZeroC2) {
+#if defined(ARCHITECTURE_wasm64)
+    if (ReducedPrecisionMode || (IROp != OP_F80SINSTACK && IROp != OP_F80COSSTACK && IROp != OP_F80PTANSTACK)) {
+      SetRFLAG<FEXCore::X86State::X87FLAG_C2_LOC>(Constant(0));
+    }
+#else
     SetRFLAG<FEXCore::X86State::X87FLAG_C2_LOC>(Constant(0));
+#endif
   }
 }
 
