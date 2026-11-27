@@ -32,6 +32,10 @@ $end_info$
 
 #include <signal.h>
 #include <linux/seccomp.h>
+#if ARCHITECTURE_wasm64
+#include <sched.h>
+#include <time.h>
+#endif
 
 namespace FEX::HLE {
 class SignalDelegator;
@@ -104,6 +108,9 @@ struct ThreadStateObject : public FEXCore::Allocator::FEXAllocOperators {
 
   // Thread signaling information
   std::atomic<SignalEvent> SignalReason {SignalEvent::Nothing};
+#if ARCHITECTURE_wasm64
+  std::atomic<bool> WasmExiting {false};
+#endif
 
   // Thread pause handling
   std::atomic_bool ThreadSleeping {false};
@@ -221,6 +228,26 @@ public:
   bool IsOnlyWasmThread(const FEX::HLE::ThreadStateObject* Thread) {
     std::lock_guard lk(ThreadCreationMutex);
     return Threads.size() == 1 && Threads.front() == Thread;
+  }
+
+  bool WaitForOnlyWasmThread(const FEX::HLE::ThreadStateObject* Thread) {
+    for (int Attempt = 0; Attempt < 2000; ++Attempt) {
+      {
+        std::lock_guard lk(ThreadCreationMutex);
+        if (Threads.size() == 1 && Threads.front() == Thread) {
+          return true;
+        }
+        for (const auto* Other : Threads) {
+          if (Other != Thread && !Other->WasmExiting.load(std::memory_order_acquire)) {
+            return false;
+          }
+        }
+      }
+      ::sched_yield();
+      const struct timespec SleepTime {.tv_sec = 0, .tv_nsec = 100'000};
+      ::nanosleep(&SleepTime, nullptr);
+    }
+    return false;
   }
 
   // Copies stable metadata for a currently tracked guest TID. The returned

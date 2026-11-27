@@ -528,6 +528,7 @@ void RegisterThread(FEX::HLE::SyscallHandler* Handler) {
 
     if (ThreadObject->ThreadInfo.clear_child_tid) {
 #if defined(ARCHITECTURE_wasm64)
+      ThreadObject->WasmExiting.store(true, std::memory_order_release);
       FEX::HLE::ClearGuestTID(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(ThreadObject->ThreadInfo.clear_child_tid)));
 #else
       auto Addr = std::atomic_ref<int32_t>(*ThreadObject->ThreadInfo.clear_child_tid);
@@ -535,6 +536,11 @@ void RegisterThread(FEX::HLE::SyscallHandler* Handler) {
       syscall(SYSCALL_DEF(futex), ThreadObject->ThreadInfo.clear_child_tid, FUTEX_WAKE, ~0ULL, 0, 0, 0);
 #endif
     }
+#if defined(ARCHITECTURE_wasm64)
+    else {
+      ThreadObject->WasmExiting.store(true, std::memory_order_release);
+    }
+#endif
 
     ThreadObject->StatusCode = status;
 
