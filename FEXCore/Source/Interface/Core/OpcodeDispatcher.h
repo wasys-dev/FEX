@@ -752,6 +752,9 @@ public:
   void X87FNSTSW(OpcodeArgs, bool DestRAX);
   void X87FRSTOR(OpcodeArgs);
   void X87FSTCW(OpcodeArgs);
+#if defined(ARCHITECTURE_wasm64)
+  void X87FWAIT(OpcodeArgs);
+#endif
   void X87FXAM(OpcodeArgs);
   void X87FXTRACT(OpcodeArgs);
   void X87FYL2X(OpcodeArgs, bool IsFYL2XP1);

@@ -880,6 +880,16 @@ void OpDispatchBuilder::FNCLEX(OpcodeArgs) {
 #endif
 }
 
+#if defined(ARCHITECTURE_wasm64)
+void OpDispatchBuilder::X87FWAIT(OpcodeArgs) {
+  // A fault handler must see the stack contents accumulated before FWAIT.
+  _SyncStackToSlow();
+  const auto Invalid = GetRFLAG(FEXCore::X86State::X87FLAG_IE_LOC);
+  const Ref ControlWord = _LoadContextGPR(OpSize::i16Bit, offsetof(FEXCore::Core::CPUState, FCW));
+  _WasmCheckX87PendingInvalid(Invalid, ControlWord);
+}
+#endif
+
 void OpDispatchBuilder::FNINIT(OpcodeArgs) {
   _SyncStackToSlow(); // Invalidate x87 register caches
 

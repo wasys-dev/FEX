@@ -50,7 +50,11 @@ constexpr inline DispatchTableEntry OpDispatch_BaseOpTable[] = {
 
   {0x98, 1, &OpDispatchBuilder::CDQOp},
   {0x99, 1, &OpDispatchBuilder::CQOOp},
+#if defined(ARCHITECTURE_wasm64)
+  {0x9B, 1, &OpDispatchBuilder::X87FWAIT},
+#else
   {0x9B, 1, &OpDispatchBuilder::NOPOp},
+#endif
   {0x9C, 1, &OpDispatchBuilder::PUSHFOp},
   {0x9D, 1, &OpDispatchBuilder::POPFOp},
   {0x9E, 1, &OpDispatchBuilder::SAHFOp},

@@ -580,6 +580,12 @@
         "JITDispatch": false
       },
 
+      "WasmCheckX87PendingInvalid GPR:$Invalid, GPR:$ControlWord": {
+        "Desc": ["Wasm-only FWAIT check for an unmasked pending x87 invalid operation."],
+        "HasSideEffects": true,
+        "JITDispatch": false
+      },
+
       "SSA:$Value1, SSA:$Value2 = LoadMemPair RegisterClass:$Class, OpSize:#Size, GPR:$Addr, u32:$Offset": {
         "Desc": ["Load a pair of values from memory."],
         "DestSize": "Size",
