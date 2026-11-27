@@ -92,7 +92,9 @@ struct HostFeatures {
   // Portable backend capability for unsigned-by-signed byte dot products.
   uint32_t SupportsVectorByteDot : 1 {};
   uint32_t SupportsWasmAddr32Rep : 1 {};
-  uint32_t pad                   : 15 {};
+  uint32_t SupportsBMI1          : 1 {};
+  uint32_t SupportsBMI2          : 1 {};
+  uint32_t pad                   : 13 {};
 
   // MIDR information
   // Also used for determining number of CPU cores for CPUID

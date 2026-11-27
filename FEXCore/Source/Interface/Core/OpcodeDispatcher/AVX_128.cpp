@@ -134,16 +134,20 @@ void OpDispatchBuilder::AVX128_VMOVAPS(OpcodeArgs) {
   const auto Is128Bit = SrcSize == Core::CPUState::XMM_SSE_REG_SIZE;
 
 #if defined(ARCHITECTURE_wasm64)
-  // The VEX aligned move encodings require alignment matching the vector
-  // width. Keep register-to-register moves free of address checks and check a
-  // memory operand before any part of a load/store is emitted.
-  const auto Alignment = Is128Bit ? 16 : 32;
-  if (IsOperandMem(Op->Src[0], true)) {
-    const Ref Address = MakeSegmentAddress(Op, Op->Src[0]);
-    _WasmCheckAlignment(Address, Alignment);
-  } else if (IsOperandMem(Op->Dest, false)) {
-    const Ref Address = MakeSegmentAddress(Op, Op->Dest);
-    _WasmCheckAlignment(Address, Alignment);
+  // The VEX aligned move encodings (VMOVAPS/VMOVAPD 0x28/0x29, VMOVDQA 0x16F/0x17F)
+  // require alignment matching the vector width; unaligned encodings (VMOVUPS/VMOVUPD/VMOVDQU)
+  // must not fault on unaligned addresses.
+  const bool IsAlignedMove =
+    (Op->OP & 0xFF) == 0x28 || (Op->OP & 0xFF) == 0x29 || Op->OP == 0x16F || Op->OP == 0x17F;
+  if (IsAlignedMove) {
+    const auto Alignment = Is128Bit ? 16 : 32;
+    if (IsOperandMem(Op->Src[0], true)) {
+      const Ref Address = MakeSegmentAddress(Op, Op->Src[0]);
+      _WasmCheckAlignment(Address, Alignment);
+    } else if (IsOperandMem(Op->Dest, false)) {
+      const Ref Address = MakeSegmentAddress(Op, Op->Dest);
+      _WasmCheckAlignment(Address, Alignment);
+    }
   }
 #endif
 
