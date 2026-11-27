@@ -113,6 +113,7 @@ void RegisterInfo(FEX::HLE::SyscallHandler* Handler) {
     ptrace, [](FEXCore::Core::CpuStateFrame* Frame, int /*enum __ptrace_request*/ request, pid_t pid, void* addr, void* data) -> uint64_t {
       uint64_t Result {};
 
+#if !defined(ARCHITECTURE_wasm64)
       switch (request) {
       case PTRACE_PEEKTEXT:
       case PTRACE_PEEKDATA:
@@ -125,6 +126,7 @@ void RegisterInfo(FEX::HLE::SyscallHandler* Handler) {
         SYSCALL_ERRNO();
       default: break;
       }
+#endif
       // We don't support this
       return -EPERM;
     });

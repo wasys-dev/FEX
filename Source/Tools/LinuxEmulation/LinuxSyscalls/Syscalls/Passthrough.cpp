@@ -49,6 +49,7 @@ $end_info$
 #include "FEXWasm/GuestSchedulerAttributes.h"
 #include "FEXWasm/GuestInotify.h"
 #include "FEXWasm/GuestFileHandle.h"
+#include "FEXWasm/GuestKcmp.h"
 #include "FEXWasm/GuestLandlock.h"
 #include "FEXWasm/GuestFanotify.h"
 #include "FEXWasm/GuestMountQuery.h"
@@ -810,7 +811,15 @@ static void RegisterCommon(FEX::HLE::SyscallHandler* Handler) {
 #else
   REGISTER_SYSCALL_IMPL(getcpu, SyscallPassthrough3<SYSCALL_DEF(getcpu)>);
 #endif
+#if ARCHITECTURE_wasm64
+  REGISTER_SYSCALL_IMPL_X64(kcmp, FEXWasmGuestKcmp64);
+  REGISTER_SYSCALL_IMPL_X32(kcmp, [](FEXCore::Core::CpuStateFrame* Frame, int32_t Pid1, int32_t Pid2, int32_t Type, uint32_t Idx1,
+                                     uint32_t Idx2) -> uint64_t {
+    return FEXWasmGuestKcmp64(Frame, Pid1, Pid2, Type, static_cast<uint64_t>(Idx1), static_cast<uint64_t>(Idx2));
+  });
+#else
   REGISTER_SYSCALL_IMPL(kcmp, SyscallPassthrough5<SYSCALL_DEF(kcmp)>);
+#endif
 #if ARCHITECTURE_wasm64
   REGISTER_SYSCALL_IMPL_X64(sched_setattr, FEXWasmGuestSchedSetattr64);
   REGISTER_SYSCALL_IMPL_X32(sched_setattr, [](FEXCore::Core::CpuStateFrame* Frame, int32_t PID, uint32_t Attr, uint32_t Flags) -> uint64_t {
