@@ -186,6 +186,9 @@ void* aligned_alloc(size_t a, size_t s);
 void aligned_free(void* ptr);
 
 FEX_DEFAULT_VISIBILITY extern void InitializeThread();
+#if defined(ARCHITECTURE_wasm64)
+FEX_DEFAULT_VISIBILITY extern void FinalizeThread();
+#endif
 
 #ifndef _WIN32
 void SetupAllocatorHooks(void* (*)(void* addr, size_t length, int prot, int flags, int fd, off_t offset), int (*)(void* addr, size_t length));

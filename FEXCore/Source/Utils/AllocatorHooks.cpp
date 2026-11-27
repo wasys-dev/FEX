@@ -99,6 +99,12 @@ void InitializeThread() {
   rpmalloc_thread_initialize();
 }
 
+#if defined(ARCHITECTURE_wasm64)
+void FinalizeThread() {
+  rpmalloc_thread_finalize();
+}
+#endif
+
 #ifndef _WIN32
 [[nodiscard]]
 constexpr uint64_t AlignUp(uint64_t value, uint64_t size) {
@@ -203,6 +209,9 @@ void SetupAllocatorHooks(vma_name_hook_type NameHook) {
 
 #else
 void InitializeThread() {}
+#if defined(ARCHITECTURE_wasm64)
+void FinalizeThread() {}
+#endif
 
 void* malloc(size_t size) {
   return ::malloc(size);
