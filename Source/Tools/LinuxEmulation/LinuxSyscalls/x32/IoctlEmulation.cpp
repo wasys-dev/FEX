@@ -81,12 +81,20 @@ namespace BasicHandler {
       return static_cast<uint32_t>(FEXWasmGuestSocketTimestampIoctl32(Frame, static_cast<int32_t>(fd), cmd, args));
     case SIOCGIFCONF:
       return static_cast<uint32_t>(FEXWasmGuestInterfaceList32(Frame, fd, static_cast<uint64_t>(args)));
+    case 0x8901: // FIOSETOWN
+    case 0x8902: // SIOCSPGRP
+    case 0x8903: // FIOGETOWN
+    case 0x8904: // SIOCGPGRP
+    case 0x8905: // SIOCATMARK
+    case 0x894B: // SIOCOUTQNSD
+      return static_cast<uint32_t>(FEXWasmGuestSocketIoctl64(Frame, fd, cmd, static_cast<uint64_t>(args)));
     default:
-      break;
+      return static_cast<uint32_t>(FEXWasmGuestUnhandledIoctl(Frame, fd, cmd, static_cast<uint64_t>(args)));
     }
-#endif
+#else
     uint64_t Result = ::ioctl(fd, cmd, args);
     SYSCALL_ERRNO();
+#endif
   }
 } // namespace BasicHandler
 

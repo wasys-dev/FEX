@@ -12,6 +12,7 @@ $end_info$
 #include "FEXWasm/GuestAIO.h"
 #include "FEXWasm/GuestIO.h"
 #include "FEXWasm/GuestIOVector.h"
+#include "FEXWasm/GuestNuma.h"
 #include "FEXWasm/GuestFileExtents.h"
 #include "FEXWasm/GuestResidency.h"
 #include "FEXWasm/GuestMappingSync.h"
@@ -600,9 +601,36 @@ static void RegisterCommon(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_IMPL(timer_delete, SyscallPassthrough1<SYSCALL_DEF(timer_delete)>);
 #endif
   REGISTER_SYSCALL_IMPL(tgkill, SyscallPassthrough3<SYSCALL_DEF(tgkill)>);
+#if ARCHITECTURE_wasm64
+  REGISTER_SYSCALL_IMPL_X64(mbind, [](FEXCore::Core::CpuStateFrame* Frame, uint64_t Addr, uint64_t Len, int32_t Mode,
+                                      uint64_t Nodemask, uint64_t Maxnode, uint32_t Flags) -> uint64_t {
+    return FEXWasmGuestMbind(Frame, Addr, Len, Mode, Nodemask, Maxnode, Flags, false);
+  });
+  REGISTER_SYSCALL_IMPL_X32(mbind, [](FEXCore::Core::CpuStateFrame* Frame, uint32_t Addr, uint32_t Len, int32_t Mode,
+                                      uint32_t Nodemask, uint32_t Maxnode, uint32_t Flags) -> uint64_t {
+    return FEXWasmGuestMbind(Frame, Addr, Len, Mode, Nodemask, Maxnode, Flags, true);
+  });
+  REGISTER_SYSCALL_IMPL_X64(set_mempolicy, [](FEXCore::Core::CpuStateFrame* Frame, int32_t Mode, uint64_t Nodemask,
+                                              uint64_t Maxnode) -> uint64_t {
+    return FEXWasmGuestSetMempolicy(Frame, Mode, Nodemask, Maxnode, false);
+  });
+  REGISTER_SYSCALL_IMPL_X32(set_mempolicy, [](FEXCore::Core::CpuStateFrame* Frame, int32_t Mode, uint32_t Nodemask,
+                                              uint32_t Maxnode) -> uint64_t {
+    return FEXWasmGuestSetMempolicy(Frame, Mode, Nodemask, Maxnode, true);
+  });
+  REGISTER_SYSCALL_IMPL_X64(get_mempolicy, [](FEXCore::Core::CpuStateFrame* Frame, uint64_t ModeOut, uint64_t NodemaskOut,
+                                              uint64_t Maxnode, uint64_t Addr, uint64_t Flags) -> uint64_t {
+    return FEXWasmGuestGetMempolicy(Frame, ModeOut, NodemaskOut, Maxnode, Addr, Flags, false);
+  });
+  REGISTER_SYSCALL_IMPL_X32(get_mempolicy, [](FEXCore::Core::CpuStateFrame* Frame, uint32_t ModeOut, uint32_t NodemaskOut,
+                                              uint32_t Maxnode, uint32_t Addr, uint32_t Flags) -> uint64_t {
+    return FEXWasmGuestGetMempolicy(Frame, ModeOut, NodemaskOut, Maxnode, Addr, Flags, true);
+  });
+#else
   REGISTER_SYSCALL_IMPL(mbind, SyscallPassthrough6<SYSCALL_DEF(mbind)>);
   REGISTER_SYSCALL_IMPL(set_mempolicy, SyscallPassthrough3<SYSCALL_DEF(set_mempolicy)>);
   REGISTER_SYSCALL_IMPL(get_mempolicy, SyscallPassthrough5<SYSCALL_DEF(get_mempolicy)>);
+#endif
 #if ARCHITECTURE_wasm64
   REGISTER_SYSCALL_IMPL_X64(mq_unlink, FEXWasmGuestMqUnlink64);
   REGISTER_SYSCALL_IMPL_X32(mq_unlink, [](FEXCore::Core::CpuStateFrame* Frame, std::uint32_t GuestName) -> std::uint64_t {
@@ -635,7 +663,18 @@ static void RegisterCommon(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_IMPL(inotify_add_watch, SyscallPassthrough3<SYSCALL_DEF(inotify_add_watch)>);
 #endif
   REGISTER_SYSCALL_IMPL(inotify_rm_watch, SyscallPassthrough2<SYSCALL_DEF(inotify_rm_watch)>);
+#if ARCHITECTURE_wasm64
+  REGISTER_SYSCALL_IMPL_X64(migrate_pages, [](FEXCore::Core::CpuStateFrame* Frame, int32_t Pid, uint64_t Maxnode,
+                                              uint64_t OldNodes, uint64_t NewNodes) -> uint64_t {
+    return FEXWasmGuestMigratePages(Frame, Pid, Maxnode, OldNodes, NewNodes, false);
+  });
+  REGISTER_SYSCALL_IMPL_X32(migrate_pages, [](FEXCore::Core::CpuStateFrame* Frame, int32_t Pid, uint32_t Maxnode,
+                                              uint32_t OldNodes, uint32_t NewNodes) -> uint64_t {
+    return FEXWasmGuestMigratePages(Frame, Pid, Maxnode, OldNodes, NewNodes, true);
+  });
+#else
   REGISTER_SYSCALL_IMPL(migrate_pages, SyscallPassthrough4<SYSCALL_DEF(migrate_pages)>);
+#endif
 #if ARCHITECTURE_wasm64
   REGISTER_SYSCALL_IMPL(mkdirat, [](FEXCore::Core::CpuStateFrame* Frame, int DirFD, const char* Path, mode_t Mode) -> uint64_t {
     return FEX::HLE::FEXWasmMkdirat(Frame, DirFD, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(Path)), Mode);
@@ -711,7 +750,18 @@ static void RegisterCommon(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_IMPL(splice, SyscallPassthrough6<SYSCALL_DEF(splice)>);
 #endif
   REGISTER_SYSCALL_IMPL(tee, SyscallPassthrough4<SYSCALL_DEF(tee)>);
+#if ARCHITECTURE_wasm64
+  REGISTER_SYSCALL_IMPL_X64(move_pages, [](FEXCore::Core::CpuStateFrame* Frame, int32_t Pid, uint64_t Count, uint64_t Pages,
+                                           uint64_t Nodes, uint64_t Status, int32_t Flags) -> uint64_t {
+    return FEXWasmGuestMovePages(Frame, Pid, Count, Pages, Nodes, Status, Flags, false);
+  });
+  REGISTER_SYSCALL_IMPL_X32(move_pages, [](FEXCore::Core::CpuStateFrame* Frame, int32_t Pid, uint32_t Count, uint32_t Pages,
+                                           uint32_t Nodes, uint32_t Status, int32_t Flags) -> uint64_t {
+    return FEXWasmGuestMovePages(Frame, Pid, Count, Pages, Nodes, Status, Flags, true);
+  });
+#else
   REGISTER_SYSCALL_IMPL(move_pages, SyscallPassthrough6<SYSCALL_DEF(move_pages)>);
+#endif
   REGISTER_SYSCALL_IMPL(timerfd_create, SyscallPassthrough2<SYSCALL_DEF(timerfd_create)>);
 #if ARCHITECTURE_wasm64
   REGISTER_SYSCALL_IMPL(accept4, FEXWasmGuestAccept4);
@@ -1023,7 +1073,12 @@ namespace x64 {
         return FEXWasmGuestFileBlockInfo64(Frame, static_cast<uint32_t>(FD), Command, GuestArgument);
       case SIOCOUTQ:
       case SIOCATMARK:
-      case SIOCOUTQNSD: return FEXWasmGuestSocketIoctl64(Frame, FD, Command, GuestArgument);
+      case SIOCOUTQNSD:
+      case 0x8901: // FIOSETOWN
+      case 0x8902: // SIOCSPGRP
+      case 0x8903: // FIOGETOWN
+      case 0x8904: // SIOCGPGRP
+        return FEXWasmGuestSocketIoctl64(Frame, FD, Command, GuestArgument);
       case FIONREAD:
       case FIONBIO:
       case FIOASYNC:
@@ -1155,7 +1210,7 @@ namespace x64 {
       case 0xc0189436U: // x86-64 FIDEDUPERANGE, checked by GuestFileClone.
         return FEXWasmGuestFileCloneIoctl64(Frame, FD, Command, GuestArgument);
       case SIOCGIFCONF: return FEXWasmGuestInterfaceList64(Frame, FD, GuestArgument);
-      default: return SyscallPassthrough3<SYSCALL_DEF(ioctl)>(Frame, static_cast<uint64_t>(FD), Command, GuestArgument);
+      default: return FEXWasmGuestUnhandledIoctl(Frame, FD, Command, GuestArgument);
       }
     });
 #else
