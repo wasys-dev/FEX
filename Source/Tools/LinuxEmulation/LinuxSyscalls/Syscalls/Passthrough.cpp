@@ -51,6 +51,7 @@ $end_info$
 #include "FEXWasm/GuestFileHandle.h"
 #include "FEXWasm/GuestKcmp.h"
 #include "FEXWasm/GuestLandlock.h"
+#include "FEXWasm/GuestMemoryLock.h"
 #include "FEXWasm/GuestFanotify.h"
 #include "FEXWasm/GuestMountQuery.h"
 #include "FEXWasm/GuestMountOperations.h"
@@ -484,10 +485,26 @@ static void RegisterCommon(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_IMPL(sched_getscheduler, SyscallPassthrough1<SYSCALL_DEF(sched_getscheduler)>);
   REGISTER_SYSCALL_IMPL(sched_get_priority_max, SyscallPassthrough1<SYSCALL_DEF(sched_get_priority_max)>);
   REGISTER_SYSCALL_IMPL(sched_get_priority_min, SyscallPassthrough1<SYSCALL_DEF(sched_get_priority_min)>);
+#if ARCHITECTURE_wasm64
+  REGISTER_SYSCALL_IMPL_X64(mlock, FEXWasmGuestMlock64);
+  REGISTER_SYSCALL_IMPL_X32(mlock, [](FEXCore::Core::CpuStateFrame* Frame, uint32_t Addr, uint32_t Len) -> uint64_t {
+    return FEXWasmGuestMlock64(Frame, static_cast<uint64_t>(Addr), static_cast<uint64_t>(Len));
+  });
+  REGISTER_SYSCALL_IMPL_X64(munlock, FEXWasmGuestMunlock64);
+  REGISTER_SYSCALL_IMPL_X32(munlock, [](FEXCore::Core::CpuStateFrame* Frame, uint32_t Addr, uint32_t Len) -> uint64_t {
+    return FEXWasmGuestMunlock64(Frame, static_cast<uint64_t>(Addr), static_cast<uint64_t>(Len));
+  });
+  REGISTER_SYSCALL_IMPL(sync, SyscallPassthrough0<SYSCALL_DEF(sync)>);
+  REGISTER_SYSCALL_IMPL_X64(acct, FEXWasmGuestAcct64);
+  REGISTER_SYSCALL_IMPL_X32(acct, [](FEXCore::Core::CpuStateFrame* Frame, uint32_t GuestFilename) -> uint64_t {
+    return FEXWasmGuestAcct64(Frame, static_cast<uint64_t>(GuestFilename));
+  });
+#else
   REGISTER_SYSCALL_IMPL(mlock, SyscallPassthrough2<SYSCALL_DEF(mlock)>);
   REGISTER_SYSCALL_IMPL(munlock, SyscallPassthrough2<SYSCALL_DEF(munlock)>);
   REGISTER_SYSCALL_IMPL(sync, SyscallPassthrough0<SYSCALL_DEF(sync)>);
   REGISTER_SYSCALL_IMPL(acct, SyscallPassthrough1<SYSCALL_DEF(acct)>);
+#endif
 #if ARCHITECTURE_wasm64
   REGISTER_SYSCALL_IMPL_X64(chroot, [](FEXCore::Core::CpuStateFrame* Frame, uint64_t Path) -> uint64_t {
     return FEXWasmChroot(Frame, &FEX::HLE::_SyscallHandler->FM, Path);
@@ -531,8 +548,19 @@ static void RegisterCommon(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_IMPL(mount, SyscallPassthrough5<SYSCALL_DEF(mount)>);
   REGISTER_SYSCALL_IMPL(umount2, SyscallPassthrough2<SYSCALL_DEF(umount2)>);
 #endif
+#if ARCHITECTURE_wasm64
+  REGISTER_SYSCALL_IMPL_X64(swapon, FEXWasmGuestSwapon64);
+  REGISTER_SYSCALL_IMPL_X32(swapon, [](FEXCore::Core::CpuStateFrame* Frame, uint32_t GuestPath, int32_t SwapFlags) -> uint64_t {
+    return FEXWasmGuestSwapon64(Frame, static_cast<uint64_t>(GuestPath), SwapFlags);
+  });
+  REGISTER_SYSCALL_IMPL_X64(swapoff, FEXWasmGuestSwapoff64);
+  REGISTER_SYSCALL_IMPL_X32(swapoff, [](FEXCore::Core::CpuStateFrame* Frame, uint32_t GuestPath) -> uint64_t {
+    return FEXWasmGuestSwapoff64(Frame, static_cast<uint64_t>(GuestPath));
+  });
+#else
   REGISTER_SYSCALL_IMPL(swapon, SyscallPassthrough2<SYSCALL_DEF(swapon)>);
   REGISTER_SYSCALL_IMPL(swapoff, SyscallPassthrough1<SYSCALL_DEF(swapoff)>);
+#endif
   REGISTER_SYSCALL_IMPL(gettid, SyscallPassthrough0<SYSCALL_DEF(gettid)>);
 #if ARCHITECTURE_wasm64
   REGISTER_SYSCALL_IMPL(
@@ -847,14 +875,29 @@ static void RegisterCommon(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_IMPL(memfd_create, SyscallPassthrough2<SYSCALL_DEF(memfd_create)>);
 #endif
   REGISTER_SYSCALL_IMPL(membarrier, SyscallPassthrough2<SYSCALL_DEF(membarrier)>);
+#if ARCHITECTURE_wasm64
+  REGISTER_SYSCALL_IMPL_X64(mlock2, FEXWasmGuestMlock264);
+  REGISTER_SYSCALL_IMPL_X32(mlock2, [](FEXCore::Core::CpuStateFrame* Frame, uint32_t Addr, uint32_t Len, uint32_t Flags) -> uint64_t {
+    return FEXWasmGuestMlock264(Frame, static_cast<uint64_t>(Addr), static_cast<uint64_t>(Len), Flags);
+  });
+#else
   REGISTER_SYSCALL_IMPL(mlock2, SyscallPassthrough3<SYSCALL_DEF(mlock2)>);
+#endif
 #if ARCHITECTURE_wasm64
   REGISTER_SYSCALL_IMPL_X64(copy_file_range, FEXWasmGuestCopyFileRange64);
   REGISTER_SYSCALL_IMPL_X32(copy_file_range, FEXWasmGuestCopyFileRange32);
 #else
   REGISTER_SYSCALL_IMPL(copy_file_range, SyscallPassthrough6<SYSCALL_DEF(copy_file_range)>);
 #endif
+#if ARCHITECTURE_wasm64
+  REGISTER_SYSCALL_IMPL_X64(pkey_mprotect, FEXWasmGuestPkeyMprotect64);
+  REGISTER_SYSCALL_IMPL_X32(pkey_mprotect, [](FEXCore::Core::CpuStateFrame* Frame, uint32_t Addr, uint32_t Len, int32_t Prot,
+                                              int32_t Pkey) -> uint64_t {
+    return FEXWasmGuestPkeyMprotect64(Frame, static_cast<uint64_t>(Addr), static_cast<uint64_t>(Len), Prot, Pkey);
+  });
+#else
   REGISTER_SYSCALL_IMPL(pkey_mprotect, SyscallPassthrough4<SYSCALL_DEF(pkey_mprotect)>);
+#endif
   REGISTER_SYSCALL_IMPL(pkey_alloc, SyscallPassthrough2<SYSCALL_DEF(pkey_alloc)>);
   REGISTER_SYSCALL_IMPL(pkey_free, SyscallPassthrough1<SYSCALL_DEF(pkey_free)>);
   // io_uring can't be emulated as it can pass `epoll_event` objects around.
@@ -972,7 +1015,17 @@ static void RegisterCommon(FEX::HLE::SyscallHandler* Handler) {
     REGISTER_SYSCALL_IMPL(futex_waitv, UnimplementedSyscallSafe);
   }
   if (Handler->IsHostKernelVersionAtLeast(5, 17, 0)) {
+#if ARCHITECTURE_wasm64
+    REGISTER_SYSCALL_IMPL_X64(set_mempolicy_home_node, FEXWasmGuestSetMempolicyHomeNode64);
+    REGISTER_SYSCALL_IMPL_X32(set_mempolicy_home_node,
+                              [](FEXCore::Core::CpuStateFrame* Frame, uint32_t Start, uint32_t Len, uint32_t HomeNode,
+                                 uint32_t Flags) -> uint64_t {
+                                return FEXWasmGuestSetMempolicyHomeNode64(Frame, static_cast<uint64_t>(Start), static_cast<uint64_t>(Len),
+                                                                         static_cast<uint64_t>(HomeNode), static_cast<uint64_t>(Flags));
+                              });
+#else
     REGISTER_SYSCALL_IMPL(set_mempolicy_home_node, SyscallPassthrough4<SYSCALL_DEF(set_mempolicy_home_node)>);
+#endif
   } else {
     REGISTER_SYSCALL_IMPL(set_mempolicy_home_node, UnimplementedSyscallSafe);
   }
@@ -1053,7 +1106,14 @@ static void RegisterCommon(FEX::HLE::SyscallHandler* Handler) {
     REGISTER_SYSCALL_IMPL(lsm_list_modules, UnimplementedSyscallSafe);
   }
   if (Handler->IsHostKernelVersionAtLeast(6, 10, 0)) {
+#if ARCHITECTURE_wasm64
+    REGISTER_SYSCALL_IMPL_X64(mseal, FEXWasmGuestMseal64);
+    REGISTER_SYSCALL_IMPL_X32(mseal, [](FEXCore::Core::CpuStateFrame* Frame, uint32_t Addr, uint32_t Len, uint32_t Flags) -> uint64_t {
+      return FEXWasmGuestMseal64(Frame, static_cast<uint64_t>(Addr), static_cast<uint64_t>(Len), static_cast<uint64_t>(Flags));
+    });
+#else
     REGISTER_SYSCALL_IMPL(mseal, SyscallPassthrough3<SYSCALL_DEF(mseal)>);
+#endif
   } else {
     REGISTER_SYSCALL_IMPL(mseal, UnimplementedSyscallSafe);
   }

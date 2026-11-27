@@ -111,9 +111,9 @@ void RegisterInfo(FEX::HLE::SyscallHandler* Handler) {
   });
   REGISTER_SYSCALL_IMPL(
     ptrace, [](FEXCore::Core::CpuStateFrame* Frame, int /*enum __ptrace_request*/ request, pid_t pid, void* addr, void* data) -> uint64_t {
+#if !defined(ARCHITECTURE_wasm64)
       uint64_t Result {};
 
-#if !defined(ARCHITECTURE_wasm64)
       switch (request) {
       case PTRACE_PEEKTEXT:
       case PTRACE_PEEKDATA:
