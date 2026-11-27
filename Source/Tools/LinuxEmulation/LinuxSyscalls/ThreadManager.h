@@ -23,6 +23,9 @@ $end_info$
 #include <FEXCore/Utils/TypeDefines.h>
 
 #include <atomic>
+#if defined(ARCHITECTURE_wasm64)
+#include "FEXWasm/TailCache.h"
+#endif
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -290,6 +293,9 @@ public:
     // Thread object isn't valid very early in frontend's initialization.
     // To be more optimal the frontend should provide this code with a valid Thread object earlier.
     auto CodeInvalidationlk = FEXCore::GuardSignalDeferringSectionWithFallback(CTX->GetCodeInvalidationMutex(), CallingThread);
+#if defined(ARCHITECTURE_wasm64)
+    FEXCore::CPU::FEXWasmBumpTailCacheEpoch();
+#endif
     CTX->InvalidateCodeBuffersCodeRange(Start, Length);
     for (auto& Thread : Threads) {
       CTX->InvalidateThreadCachedCodeRange(Thread->Thread, Start, Length);
@@ -304,6 +310,9 @@ public:
     // Thread object isn't valid very early in frontend's initialization.
     // To be more optimal the frontend should provide this code with a valid Thread object earlier.
     auto CodeInvalidationlk = FEXCore::GuardSignalDeferringSectionWithFallback(CTX->GetCodeInvalidationMutex(), CallingThread);
+#if defined(ARCHITECTURE_wasm64)
+    FEXCore::CPU::FEXWasmBumpTailCacheEpoch();
+#endif
     CTX->InvalidateCodeBuffersCodeRange(Start, Length);
     for (auto& Thread : Threads) {
       CTX->InvalidateThreadCachedCodeRange(Thread->Thread, Start, Length);
