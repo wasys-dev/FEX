@@ -906,6 +906,15 @@ void OpDispatchBuilder::X87OpHelper(OpcodeArgs, FEXCore::IR::IROps IROp, bool Ze
     _WasmX87Sqrt();
     return;
   }
+  if (!ReducedPrecisionMode &&
+      (IROp == OP_F80SINSTACK || IROp == OP_F80COSSTACK || IROp == OP_F80PTANSTACK || IROp == OP_F80SINCOSSTACK)) {
+    _StackForceSlow();
+    const uint8_t Kind = IROp == OP_F80SINSTACK  ? 0 :
+                         IROp == OP_F80COSSTACK  ? 1 :
+                         IROp == OP_F80PTANSTACK ? 2 : 3;
+    _WasmX87Trig(Kind);
+    return;
+  }
 #endif
   DeriveOp(Result, IROp, _F80SCALEStack());
   if (ZeroC2) {

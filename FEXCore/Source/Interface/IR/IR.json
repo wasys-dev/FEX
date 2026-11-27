@@ -3557,6 +3557,10 @@
         "HasSideEffects": true,
         "JITDispatch": false
       },
+      "WasmX87Trig u8:$Kind": {
+        "HasSideEffects": true,
+        "JITDispatch": false
+      },
       "WasmX87BinaryStack u8:$Op, u8:$DstStack, u8:$SrcStack1, u8:$SrcStack2, u8:$Pop": {
         "HasSideEffects": true,
         "JITDispatch": false
