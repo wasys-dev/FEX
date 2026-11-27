@@ -961,13 +961,17 @@ uint64_t SignalDelegator::SetupRTFrame_ia32(FEXCore::Core::InternalThreadState* 
 
   uint64_t FPStateLocation = NewGuestSP;
 
+#if defined(ARCHITECTURE_wasm64)
+  NewGuestSP = FEXCore::AlignDown(NewGuestSP - sizeof(RTSigFrame_i32) + 4, 16) - 4;
+#else
   NewGuestSP -= sizeof(RTSigFrame_i32);
   NewGuestSP = FEXCore::AlignDown(NewGuestSP, alignof(RTSigFrame_i32));
+#endif
 
   uint64_t SigFrameLocation = NewGuestSP;
 #if defined(ARCHITECTURE_wasm64)
   constexpr size_t MaxRealtimeSignalFrameSize = sizeof(RTSigFrame_i32) + sizeof(FEXCore::x86::xstate) + sizeof(uint64_t) +
-                                                alignof(RTSigFrame_i32) - 1 + alignof(FEXCore::x86::xstate) - 1 + alignof(uint64_t) - 1;
+                                                15 + alignof(FEXCore::x86::xstate) - 1 + alignof(uint64_t) - 1;
   static_assert(MaxRealtimeSignalFrameSize <= FEX::HLE::WasmSignalFrame32ScratchSize);
   if (OriginalGuestSP > UINT32_MAX || SigFrameLocation > UINT32_MAX || FPStateLocation > UINT32_MAX ||
       HostStackLocation > std::numeric_limits<uint64_t>::max() - sizeof(uint64_t) || HostStackLocation + sizeof(uint64_t) > OriginalGuestSP) {
