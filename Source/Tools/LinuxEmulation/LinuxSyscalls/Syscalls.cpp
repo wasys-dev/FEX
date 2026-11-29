@@ -32,6 +32,7 @@ $end_info$
 #include "FEXWasm/GuestThreadArea.h"
 #include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/GuestStackGrowth.h"
+#include "FEXWasm/GuestSyscallUserDispatch.h"
 #include "FEXWasm/UserCopyStackGrowth.h"
 #endif
 
@@ -1051,6 +1052,24 @@ void SyscallHandler::HandleSyscallImpl(FEXCore::Core::CpuStateFrame* Frame, uint
     }
   }
 
+#if ARCHITECTURE_wasm64
+  if (FEXWasmTrySyscallUserDispatch(Frame, JITPC) != 0) {
+    auto Thread = FEX::HLE::ThreadManager::GetStateObjectFromCPUState(Frame);
+    const uint64_t TrapPC = Is64Bit ? (JITPC + 2) : static_cast<uint32_t>(JITPC + 2);
+    Thread->Thread->CurrentFrame->State.rip = TrapPC;
+    siginfo_t Info {
+      .si_signo = SIGSYS,
+      .si_errno = 0,
+      .si_code = 2, // SYS_USER_DISPATCH
+    };
+    Info.si_call_addr = reinterpret_cast<void*>(TrapPC);
+    Info.si_syscall = static_cast<int>(GetArg(Is64Bit, Frame, 0));
+    Info.si_arch = 0xC000003E; // AUDIT_ARCH_X86_64
+    SignalDelegation->QueueSignal(::getpid(), ::gettid(), SIGSYS, &Info, true);
+    return;
+  }
+#endif
+
   const auto SyscallNum = GetArg(Is64Bit, Frame, 0);
 #if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
   if (const auto Result = TryWasmBorrowedForkSyscall(Frame, SyscallNum, GetArg(Is64Bit, Frame, 1), GetArg(Is64Bit, Frame, 2),
@@ -1151,13 +1170,15 @@ void SyscallHandler::HandleSyscall(FEXCore::Core::CpuStateFrame* Frame) {
   }
 
 #if ARCHITECTURE_wasm64
-  if (Frame->WasmSignalRestoreGeneration != SignalRestoreGeneration) {
+  auto Thread = FEX::HLE::ThreadManager::GetStateObjectFromCPUState(Frame);
+  if (Frame->WasmSignalRestoreGeneration != SignalRestoreGeneration ||
+      Thread->Thread->CurrentFrame->State.rip != JITPC) {
     return;
   }
-#endif
-
+#else
   // Skip past the `syscall` or `int 0x80` instruction. Both of which are 2-bytes.
   auto Thread = FEX::HLE::ThreadManager::GetStateObjectFromCPUState(Frame);
+#endif
 #if ARCHITECTURE_wasm64
   auto& RIP = Thread->Thread->CurrentFrame->State.rip;
   if (Is64Bit) {

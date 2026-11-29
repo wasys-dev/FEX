@@ -24,6 +24,7 @@ $end_info$
 #include "FEXWasm/GuestThreadTID.h"
 #include "FEXWasm/GuestThreadArea.h"
 #include "FEXWasm/GuestRobustList.h"
+#include "FEXWasm/GuestSyscallUserDispatch.h"
 #include "FEXWasm/GuestAuxv.h"
 #include "FEXWasm/UserMemory.h"
 #endif
@@ -572,6 +573,11 @@ void RegisterThread(FEX::HLE::SyscallHandler* Handler) {
                           case PR_GET_PDEATHSIG:
                           case PR_GET_TID_ADDRESS:
                           case PR_GET_CHILD_SUBREAPER: return FEXWasmGuestProcessQuery64(Frame, option, arg2, arg3, arg4, arg5);
+#ifndef PR_SET_SYSCALL_USER_DISPATCH
+#define PR_SET_SYSCALL_USER_DISPATCH 59
+#endif
+                          case PR_SET_SYSCALL_USER_DISPATCH:
+                            return FEXWasmSetSyscallUserDispatch64(Frame, arg2, arg3, arg4, arg5);
 #endif
                           case PR_SET_SECCOMP: {
                             uint32_t Operation {};
