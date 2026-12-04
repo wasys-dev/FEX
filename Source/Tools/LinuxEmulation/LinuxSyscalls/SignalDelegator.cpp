@@ -16,6 +16,8 @@ $end_info$
 
 namespace FEX::HLE {
 void FEXWasmApplyHostSignalMaskIfChanged(uint64_t Mask);
+void FEXWasmApplyHostSignalMaskIfChanged(uint64_t Mask, uint64_t InstalledHostHandlerMask);
+void FEXWasmFlushDeferredHostSignalMask();
 }
 #endif
 
@@ -843,6 +845,9 @@ bool SignalDelegator::UpdateHostThunk(int Signal) {
   if (SignalHandler.GuestAction.sigaction_handler.handler == SIG_IGN && HostHandlers[Signal].Required.load(std::memory_order_relaxed) == false) {
     // We are ignoring this signal on the guest
     // Which means we need to ignore it on the host as well
+#if defined(ARCHITECTURE_wasm64)
+    FEX::HLE::FEXWasmFlushDeferredHostSignalMask();
+#endif
     SignalHandler.HostAction.handler = SIG_IGN;
   }
 
@@ -850,6 +855,9 @@ bool SignalDelegator::UpdateHostThunk(int Signal) {
   if (SignalHandler.GuestAction.sigaction_handler.handler == SIG_DFL && HostHandlers[Signal].Required.load(std::memory_order_relaxed) == false) {
     // Default handler on guest and default handler on host
     // With coredump and terminate then expect fireworks, but that is what the guest wants
+#if defined(ARCHITECTURE_wasm64)
+    FEX::HLE::FEXWasmFlushDeferredHostSignalMask();
+#endif
     SignalHandler.HostAction.handler = SIG_DFL;
   }
 
@@ -924,12 +932,18 @@ bool SignalDelegator::UpdateHostThunk(int Signal) {
 }
 
 void SignalDelegator::UninstallHostHandler(int Signal) {
+#if defined(ARCHITECTURE_wasm64)
+  FEX::HLE::FEXWasmFlushDeferredHostSignalMask();
+#endif
   SignalHandler& SignalHandler = HostHandlers[Signal];
 
   ::syscall(SYS_rt_sigaction, Signal, &SignalHandler.OldAction, nullptr, 8);
 }
 
 void SignalDelegator::QueueSignal(pid_t tgid, pid_t tid, int Signal, siginfo_t* info, bool IgnoreMask) {
+#if defined(ARCHITECTURE_wasm64)
+  FEX::HLE::FEXWasmFlushDeferredHostSignalMask();
+#endif
   bool WasIgnored {};
   bool WasMasked {};
   SignalHandler& SignalHandler = HostHandlers[Signal];
@@ -1382,6 +1396,9 @@ uint64_t SignalDelegator::GuestSigProcMask(FEX::HLE::ThreadStateObject* Thread, 
     }
 
     uint64_t HostMask = Thread->SignalInfo.CurrentSignalMask.Val;
+#if defined(ARCHITECTURE_wasm64)
+    uint64_t InstalledHandlerMask = 0;
+#endif
     // Now actually set the host mask
     // This will hide from the guest that we are not actually setting all of the masks it wants
     for (size_t i = 0; i < MAX_SIGNALS; ++i) {
@@ -1389,10 +1406,16 @@ uint64_t SignalDelegator::GuestSigProcMask(FEX::HLE::ThreadStateObject* Thread, 
         // If it is a required host signal then we can't mask it
         HostMask &= ~(1ULL << i);
       }
+#if defined(ARCHITECTURE_wasm64)
+      if (HostHandlers[i + 1].Installed && (i + 1) != SIGKILL && (i + 1) != SIGSTOP &&
+          HostHandlers[i + 1].HostAction.handler != SIG_DFL && HostHandlers[i + 1].HostAction.handler != SIG_IGN) {
+        InstalledHandlerMask |= (1ULL << i);
+      }
+#endif
     }
 
 #if defined(ARCHITECTURE_wasm64)
-    FEX::HLE::FEXWasmApplyHostSignalMaskIfChanged(HostMask);
+    FEX::HLE::FEXWasmApplyHostSignalMaskIfChanged(HostMask, InstalledHandlerMask);
 #else
     ::syscall(SYS_rt_sigprocmask, SIG_SETMASK, &HostMask, nullptr, 8);
 #endif
@@ -1445,6 +1468,7 @@ uint64_t SignalDelegator::GuestSigPending(FEX::HLE::ThreadStateObject* Thread, u
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Thread->Thread->CurrentFrame};
 
   uint64_t PendingSignals = Thread->SignalInfo.PendingSignals;
+  FEX::HLE::FEXWasmFlushDeferredHostSignalMask();
   sigset_t HostSet {};
   if (sigpending(&HostSet) == 0) {
     uint64_t HostSignals {};
@@ -1520,6 +1544,9 @@ static uint64_t GuestSigSuspendMask(FEX::HLE::ThreadStateObject* Thread, uint64_
 
   // Spin this in a loop until we aren't sigsuspended
   // This can happen in the case that the guest has sent signal that we can't block
+#if defined(ARCHITECTURE_wasm64)
+  FEX::HLE::FEXWasmFlushDeferredHostSignalMask();
+#endif
   uint64_t Result = sigsuspend(&HostSet);
 
   // Restore Previous signal mask we are emulating
@@ -1569,6 +1596,9 @@ uint64_t SignalDelegator::GuestSigSuspendValue(FEX::HLE::ThreadStateObject* Thre
 #endif
 
 uint64_t SignalDelegator::GuestSigTimedWait(uint64_t* set, siginfo_t* info, const struct timespec* timeout, size_t sigsetsize) {
+#if defined(ARCHITECTURE_wasm64)
+  FEX::HLE::FEXWasmFlushDeferredHostSignalMask();
+#endif
   uint64_t Result = ::syscall(SYS_rt_sigtimedwait, set, info, timeout, sigsetsize);
 
   return Result == -1 ? -errno : Result;

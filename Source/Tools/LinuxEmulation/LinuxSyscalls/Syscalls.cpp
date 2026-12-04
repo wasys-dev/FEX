@@ -33,6 +33,9 @@ $end_info$
 #include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/GuestStackGrowth.h"
 #include "FEXWasm/GuestSyscallUserDispatch.h"
+namespace FEX::HLE {
+void FEXWasmFlushDeferredHostSignalMask();
+}
 #include "FEXWasm/UserCopyStackGrowth.h"
 #endif
 
@@ -550,6 +553,7 @@ uint64_t ExecveHandler(FEXCore::Core::CpuStateFrame* Frame, const char* pathname
     }
 #endif
 #if defined(ARCHITECTURE_wasm64)
+    FEX::HLE::FEXWasmFlushDeferredHostSignalMask();
     const uint64_t Result = FEXWasm::HostSyscall(SYS_execveat, Args.dirfd, reinterpret_cast<long>(Path), reinterpret_cast<long>(Arguments),
                                                  reinterpret_cast<long>(EnvpPtr), Args.flags);
 #else
