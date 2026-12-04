@@ -13,6 +13,10 @@ $end_info$
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/SignalActionLock.h"
 #include "FEXWasm/UserMemory.h"
+
+namespace FEX::HLE {
+void FEXWasmApplyHostSignalMaskIfChanged(uint64_t Mask);
+}
 #endif
 
 #include <FEXCore/Core/Context.h>
@@ -1388,7 +1392,7 @@ uint64_t SignalDelegator::GuestSigProcMask(FEX::HLE::ThreadStateObject* Thread, 
     }
 
 #if defined(ARCHITECTURE_wasm64)
-    ::syscall(static_cast<long>(SYS_rt_sigprocmask), static_cast<long>(SIG_SETMASK), reinterpret_cast<uintptr_t>(&HostMask), 0L, 8L);
+    FEX::HLE::FEXWasmApplyHostSignalMaskIfChanged(HostMask);
 #else
     ::syscall(SYS_rt_sigprocmask, SIG_SETMASK, &HostMask, nullptr, 8);
 #endif
