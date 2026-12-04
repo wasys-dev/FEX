@@ -5139,11 +5139,13 @@ void OpDispatchBuilder::INTOp(OpcodeArgs) {
     if (CTX->HostFeatures.HostType == FEXCore::HostFeatures::HostTypeEnum::Linux) {
       constexpr uint8_t SYSCALL_LITERAL = 0x80;
       if (Literal == SYSCALL_LITERAL) {
+#if !defined(ARCHITECTURE_wasm64)
         if (Is64BitMode) [[unlikely]] {
           LogMan::Msg::EFmt("[Unsupported] Trying to execute 32-bit syscall from a 64-bit process.");
           UnhandledOp(Op);
           return;
         }
+#endif
         // Syscall on linux
         SyscallOp(Op, false);
         return;

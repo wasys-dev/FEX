@@ -1070,6 +1070,16 @@ void SyscallHandler::HandleSyscallImpl(FEXCore::Core::CpuStateFrame* Frame, uint
   }
 #endif
 
+#if ARCHITECTURE_wasm64
+  if constexpr (Is64Bit) {
+    uint64_t Int80Result {};
+    if (FEXWasmTryInt80In64BitSyscall(Frame, JITPC, &Int80Result)) {
+      SetResult(Frame, Int80Result);
+      return;
+    }
+  }
+#endif
+
   const auto SyscallNum = GetArg(Is64Bit, Frame, 0);
 #if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
   if (const auto Result = TryWasmBorrowedForkSyscall(Frame, SyscallNum, GetArg(Is64Bit, Frame, 1), GetArg(Is64Bit, Frame, 2),
