@@ -63,7 +63,11 @@ void OpDispatchBuilder::SyscallOp(OpcodeArgs, bool IsSyscallInst) {
   }
 
   FlushRegisterCache();
+#if defined(ARCHITECTURE_wasm64)
+  _WasmSyscall(IsSyscallInst);
+#else
   _Syscall();
+#endif
 }
 
 void OpDispatchBuilder::ThunkOp(OpcodeArgs) {

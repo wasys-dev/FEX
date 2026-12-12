@@ -1019,9 +1019,11 @@ uint32_t SyscallHandler::CalculateGuestKernelVersion() {
 }
 
 template<bool Is64Bit>
-void SyscallHandler::HandleSyscallImpl(FEXCore::Core::CpuStateFrame* Frame, uint64_t JITPC) {
 #if ARCHITECTURE_wasm64
+void SyscallHandler::HandleSyscallImpl(FEXCore::Core::CpuStateFrame* Frame, uint64_t JITPC, WasmSyscallEntry Entry) {
   const uint64_t SignalRestoreGeneration = Frame->WasmSignalRestoreGeneration;
+#else
+void SyscallHandler::HandleSyscallImpl(FEXCore::Core::CpuStateFrame* Frame, uint64_t JITPC) {
 #endif
   auto SetResult = [=](FEXCore::Core::CpuStateFrame* Frame, uint64_t Result) {
 #if ARCHITECTURE_wasm64
@@ -1076,8 +1078,12 @@ void SyscallHandler::HandleSyscallImpl(FEXCore::Core::CpuStateFrame* Frame, uint
 
 #if ARCHITECTURE_wasm64
   if constexpr (Is64Bit) {
+    if (Entry == WasmSyscallEntry::Int80) {
+      SetResult(Frame, FEXWasmHandleInt80In64BitSyscall(Frame, JITPC));
+      return;
+    }
     uint64_t Int80Result {};
-    if (FEXWasmTryInt80In64BitSyscall(Frame, JITPC, &Int80Result)) {
+    if (Entry == WasmSyscallEntry::Unknown && FEXWasmTryInt80In64BitSyscall(Frame, JITPC, &Int80Result)) {
       SetResult(Frame, Int80Result);
       return;
     }
@@ -1153,6 +1159,10 @@ void SyscallHandler::HandleSyscallImpl(FEXCore::Core::CpuStateFrame* Frame, uint
 
 void SyscallHandler::HandleSyscall(FEXCore::Core::CpuStateFrame* Frame) {
 #if ARCHITECTURE_wasm64
+  HandleWasmSyscall(Frame, WasmSyscallEntry::Unknown);
+}
+
+void SyscallHandler::HandleWasmSyscall(FEXCore::Core::CpuStateFrame* Frame, WasmSyscallEntry Entry) {
   const uint64_t SignalRestoreGeneration = Frame->WasmSignalRestoreGeneration;
   if (Frame->WasmSyscallDepth == 0xFFFF'FFFFU) {
     ERROR_AND_DIE_FMT("Wasm syscall nesting depth overflow");
@@ -1176,12 +1186,20 @@ void SyscallHandler::HandleSyscall(FEXCore::Core::CpuStateFrame* Frame) {
 #endif
   const auto Is64Bit = Is64BitMode();
 
+#if ARCHITECTURE_wasm64
+  if (Is64Bit) {
+    HandleSyscallImpl<true>(Frame, JITPC, Entry);
+  } else {
+    HandleSyscallImpl<false>(Frame, JITPC, Entry);
+  }
+#else
   // TODO: At some point these will be runtime selectable based on `syscall` versus `int 0x80` entrypoint.
   if (Is64Bit) {
     HandleSyscallImpl<true>(Frame, JITPC);
   } else {
     HandleSyscallImpl<false>(Frame, JITPC);
   }
+#endif
 
 #if ARCHITECTURE_wasm64
   auto Thread = FEX::HLE::ThreadManager::GetStateObjectFromCPUState(Frame);

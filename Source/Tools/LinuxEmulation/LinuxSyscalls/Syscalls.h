@@ -139,6 +139,9 @@ public:
   virtual ~SyscallHandler();
 
   void HandleSyscall(FEXCore::Core::CpuStateFrame* Frame) final override;
+#if defined(ARCHITECTURE_wasm64)
+  void HandleWasmSyscall(FEXCore::Core::CpuStateFrame* Frame, WasmSyscallEntry Entry) final override;
+#endif
 
   void DefaultProgramBreak(uint64_t Base, uint64_t Size);
   void DeserializeSeccompFD(FEX::HLE::ThreadStateObject* Thread, int FD) {
@@ -418,7 +421,11 @@ private:
   };
 
   template<bool Is64Bit>
+#if defined(ARCHITECTURE_wasm64)
+  void HandleSyscallImpl(FEXCore::Core::CpuStateFrame* Frame, uint64_t JITPC, WasmSyscallEntry Entry);
+#else
   void HandleSyscallImpl(FEXCore::Core::CpuStateFrame* Frame, uint64_t JITPC);
+#endif
 };
 
 #define SYSCALL_ERRNO()              \
