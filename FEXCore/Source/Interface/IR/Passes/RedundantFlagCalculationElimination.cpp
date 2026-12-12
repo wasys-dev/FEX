@@ -101,6 +101,9 @@ struct BlockInfo {
   Ref Node;
   uint8_t Flags;
   bool InWorklist;
+#if defined(ARCHITECTURE_wasm64)
+  bool HasBackedge {};
+#endif
 };
 
 struct ControlFlowGraph {
@@ -136,6 +139,11 @@ struct ControlFlowGraph {
 
   void RecordEdge(uint32_t From, OrderedNodeWrapper To) {
     auto Info = Get(To);
+#if defined(ARCHITECTURE_wasm64)
+    // Node is assigned after recording a block's outgoing edges. Match
+    // the emitter's block order, including self-loops, regardless of ID.
+    Info->HasBackedge |= Info->Node != nullptr || Info == Get(From);
+#endif
     Info->Predecessors.push_back(From);
   }
 
@@ -613,6 +621,14 @@ bool DeadFlagCalculationEliminination::ProcessBlock(IREmitter* IREmit, IRListVie
   // For the purposes of global propagation, the content of our progress doesn't
   // matter -- only the difference in our final FlagsRead contributes to changes
   // in the predecessors.
+#if defined(ARCHITECTURE_wasm64)
+  // Wasm can yield before the first instruction at these boundaries.
+  // The dispatcher exposes the incoming flags even if the block itself
+  // overwrites them before any explicit read.
+  if (BlockIROp->EntryPoint || (BlockIROp->GuestBlockBoundary && CFG.Get(BlockIROp->ID)->HasBackedge)) {
+    FlagsRead = FLAG_ALL;
+  }
+#endif
   uint32_t OldFlagsRead = CFG.Get(BlockIROp->ID)->Flags;
   CFG.Get(BlockIROp->ID)->Flags = FlagsRead;
   return (OldFlagsRead != FlagsRead);
