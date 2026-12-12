@@ -163,6 +163,10 @@ void OpDispatchBuilder::SHA256RNDS2Op(OpcodeArgs) {
   // Hardcoded to XMM0
   auto XMM0 = LoadXMMRegister(0);
 
+#if defined(ARCHITECTURE_wasm64)
+  // Preserve the x86 state layout and round count for the scalar Wasm lowering.
+  auto Result = _WasmSHA256RNDS2(Dest, Src, XMM0);
+#else
   auto shuffle_abcd = [this](Ref Src1, Ref Src2) -> Ref {
     // Generates a suitable SHA256 `abcd` configuration from x86 format.
     auto Tmp = _VZip2(OpSize::i128Bit, OpSize::i64Bit, Src2, Src1);
@@ -184,6 +188,7 @@ void OpDispatchBuilder::SHA256RNDS2Op(OpcodeArgs) {
   auto A = _VSha256H(ABCD, EFGH, Key);
   auto B = _VSha256H2(EFGH, ABCD, Key);
   auto Result = shuffle_abcd(A, B);
+#endif
 
   StoreResult_WithAVXInsert(VectorOpType::SSE, RegClass::FPR, Op, Result);
 }
