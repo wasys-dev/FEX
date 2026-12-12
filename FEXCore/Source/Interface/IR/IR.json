@@ -3098,6 +3098,10 @@
         "Desc": ["Does vector scalar VSha256U1 instruction"],
         "DestSize": "FEXCore::IR::OpSize::i128Bit"
       },
+      "FPR = WasmSHA256RNDS2 FPR:$CDGH, FPR:$ABEF, FPR:$WK": {
+        "Desc": ["Wasm-only x86 SHA256RNDS2. Consume WK dwords 0 and 1 and return the updated ABEF."],
+        "DestSize": "FEXCore::IR::OpSize::i128Bit"
+      },
       "FPR = VSha256H FPR:$Src1, FPR:$Src2, FPR:$Src3": {
         "Desc": ["Does vector scalar VSha256H instruction"],
         "DestSize": "FEXCore::IR::OpSize::i128Bit",
