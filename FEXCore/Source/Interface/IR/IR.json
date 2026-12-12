@@ -349,6 +349,11 @@
         "Desc": ["Dispatches a guest syscall through to the SyscallHandler class"
                 ]
       },
+      "WasmSyscall i1:$IsSyscallInst": {
+        "Desc": ["Return to the Wasm dispatcher with the decoded SYSCALL or INT 80h entry path."],
+        "HasSideEffects": true,
+        "JITDispatch": false
+      },
 
       "Thunk GPR:$ArgPtr, SHA256Sum:$ThunkNameHash": {
         "HasSideEffects": true

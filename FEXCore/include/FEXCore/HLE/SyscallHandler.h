@@ -32,6 +32,13 @@ public:
 
   virtual void HandleSyscall(FEXCore::Core::CpuStateFrame* Frame) = 0;
 
+#if defined(ARCHITECTURE_wasm64)
+  enum class WasmSyscallEntry : uint8_t { Unknown, Syscall, Int80 };
+  virtual void HandleWasmSyscall(FEXCore::Core::CpuStateFrame* Frame, WasmSyscallEntry Entry) {
+    HandleSyscall(Frame);
+  }
+#endif
+
   virtual void MarkGuestExecutableRange(FEXCore::Core::InternalThreadState* Thread, uint64_t Start, uint64_t Length) {}
   virtual void InvalidateGuestCodeRange(FEXCore::Core::InternalThreadState* Thread, uint64_t Start, uint64_t Length) {}
   virtual void MarkOvercommitRange(uint64_t Start, uint64_t Length) {}
