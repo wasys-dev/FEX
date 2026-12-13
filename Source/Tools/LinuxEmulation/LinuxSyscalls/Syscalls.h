@@ -141,6 +141,9 @@ public:
   void HandleSyscall(FEXCore::Core::CpuStateFrame* Frame) final override;
 #if defined(ARCHITECTURE_wasm64)
   void HandleWasmSyscall(FEXCore::Core::CpuStateFrame* Frame, WasmSyscallEntry Entry) final override;
+  bool HasWasmSeccompFilter(FEXCore::Core::CpuStateFrame* Frame) const final override {
+    return SeccompEmulator.HasFilter(Frame);
+  }
 #endif
 
   void DefaultProgramBreak(uint64_t Base, uint64_t Size);

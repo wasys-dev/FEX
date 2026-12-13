@@ -37,6 +37,9 @@ public:
   virtual void HandleWasmSyscall(FEXCore::Core::CpuStateFrame* Frame, WasmSyscallEntry Entry) {
     HandleSyscall(Frame);
   }
+  virtual bool HasWasmSeccompFilter(FEXCore::Core::CpuStateFrame*) const {
+    return false;
+  }
 #endif
 
   virtual void MarkGuestExecutableRange(FEXCore::Core::InternalThreadState* Thread, uint64_t Start, uint64_t Length) {}
