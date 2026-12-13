@@ -1801,6 +1801,19 @@ void Decoder::DecodeLoop(const uint8_t* _InstStream, uint64_t GuestSizePause) {
           }
           BranchTargetInMultiblockRange();
         }
+#if defined(ARCHITECTURE_wasm64)
+        else if (CTX->Config.Multiblock &&
+                 GetGPROpSize() == IR::OpSize::i64Bit &&
+                 DecodeInst->OP == 0x05 &&
+                 DecodeInst->TableInfo->Name != nullptr &&
+                 std::strcmp(DecodeInst->TableInfo->Name, "SYSCALL") == 0) {
+          const uint64_t InstEnd = DecodeInst->PC + DecodeInst->InstSize;
+          if (InstEnd >= EntryPoint && InstEnd < SectionMaxAddress) {
+            AddBranchTarget(InstEnd);
+            BlockInfo.EntryPoints.emplace(InstEnd);
+          }
+        }
+#endif
 
         break;
       }
