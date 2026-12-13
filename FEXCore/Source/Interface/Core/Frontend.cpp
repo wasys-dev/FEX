@@ -1295,7 +1295,54 @@ void Decoder::BranchTargetInMultiblockRange() {
     break;
   case 0xC2: // RET imm
   case 0xC3: // RET
-  default: return; break;
+    return;
+  default: {
+#if defined(ARCHITECTURE_wasm64)
+    if (GPRSize == IR::OpSize::i64Bit && !ExecutableRangeWritable && DecodeInst->OPRaw == 0xFF &&
+        BlockInfo.EntryPoints.size() < 96) {
+      FEXCore::X86Tables::ModRMDecoded ModRM;
+      ModRM.Hex = DecodeInst->ModRM;
+      if (ModRM.reg == 4 && DecodeInst->Src[0].IsSIB() &&
+          DecodeInst->Src[0].Data.SIB.Base == FEXCore::X86State::REG_INVALID &&
+          DecodeInst->Src[0].Data.SIB.Scale == 8) {
+        const uint64_t TableAddr = static_cast<uint64_t>(DecodeInst->Src[0].Data.SIB.Offset);
+        constexpr uint64_t MaxJumpTableEntries = 32;
+        constexpr uint64_t MaxJumpDist = FEXCore::Utils::FEX_PAGE_SIZE * 4;
+        const uint64_t MaxTarget = std::min(InstEnd + MaxJumpDist, SectionMaxAddress);
+        uint64_t Targets[MaxJumpTableEntries];
+        uint64_t ValidCount = 0;
+        for (; ValidCount < MaxJumpTableEntries; ++ValidCount) {
+          uint64_t Candidate = 0;
+          if (!FEXCore::CPU::FEXWasmReadGuestReadOnlyData(Thread, TableAddr + ValidCount * sizeof(uint64_t),
+                                                          &Candidate, sizeof(Candidate))) {
+            break;
+          }
+          if (Candidate < EntryPoint || Candidate >= MaxTarget ||
+              Candidate < ExecutableRangeBase || Candidate >= ExecutableRangeEnd) {
+            break;
+          }
+          uint8_t Probe[2];
+          uint64_t FaultAddr = 0;
+          if (!FEXCore::CPU::FEXWasmReadGuestInstructionBytes(Thread, Candidate, Probe, sizeof(Probe), &FaultAddr) ||
+              (Probe[0] == 0x00 && Probe[1] == 0x00)) {
+            break;
+          }
+          Targets[ValidCount] = Candidate;
+        }
+        if (ValidCount >= 2) {
+          for (uint64_t i = 0; i < ValidCount && BlockInfo.EntryPoints.size() < 96; ++i) {
+            const uint64_t Target = Targets[i];
+            if (!VisitedBlocks.contains(Target)) {
+              AddBranchTarget(Target);
+            }
+            BlockInfo.EntryPoints.emplace(Target);
+          }
+        }
+      }
+    }
+#endif
+    return;
+  }
   }
 
   if (GPRSize == IR::OpSize::i32Bit) {
