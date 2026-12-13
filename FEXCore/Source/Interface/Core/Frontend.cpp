@@ -1234,6 +1234,46 @@ void Decoder::BranchTargetInMultiblockRange() {
 
     AddBranchTarget(InstEnd);
     BlockInfo.EntryPoints.emplace(InstEnd);
+#if defined(ARCHITECTURE_wasm64)
+    if (GetGPROpSize() == IR::OpSize::i64Bit && !ExecutableRangeWritable && DecodeInst->OP == 0xE8 &&
+        BlockInfo.EntryPoints.size() < 96) {
+      const uint64_t TargetRIP = InstEnd + DecodeInst->Src[0].Literal();
+      constexpr uint64_t MaxInlineCallDist = FEXCore::Utils::FEX_PAGE_SIZE * 16;
+      if (TargetRIP >= EntryPoint && TargetRIP < SectionMaxAddress &&
+          TargetRIP >= ExecutableRangeBase && TargetRIP < ExecutableRangeEnd &&
+          (TargetRIP - EntryPoint) < MaxInlineCallDist &&
+          !VisitedBlocks.contains(TargetRIP) && !BlockInfo.EntryPoints.contains(TargetRIP)) {
+        uint8_t Probe[64];
+        uint64_t FaultAddr = 0;
+        const uint64_t Avail = std::min<uint64_t>({sizeof(Probe), SectionMaxAddress - TargetRIP, ExecutableRangeEnd - TargetRIP});
+        if (Avail >= 4 && FEXCore::CPU::FEXWasmReadGuestInstructionBytes(Thread, TargetRIP, Probe, Avail, &FaultAddr) &&
+            !(Probe[0] == 0x00 && Probe[1] == 0x00)) {
+          bool LooksSmall = false;
+          for (uint64_t i = 0; i < Avail; ++i) {
+            if (i + 1 < Avail && Probe[i] == 0xCC && Probe[i + 1] == 0xCC) {
+              break;
+            }
+            if (Probe[i] == 0xE8 && i + 5 <= Avail) {
+              int32_t Rel32 = 0;
+              std::memcpy(&Rel32, &Probe[i + 1], sizeof(Rel32));
+              if (static_cast<int64_t>(i + 5) + Rel32 == 0) {
+                LooksSmall = false;
+                break;
+              }
+            }
+            if ((i < 48 && (Probe[i] == 0xC3 || Probe[i] == 0xE9)) ||
+                (i + 1 < Avail && Probe[i] == 0x0F && Probe[i + 1] == 0x05)) {
+              LooksSmall = true;
+            }
+          }
+          if (LooksSmall) {
+            AddBranchTarget(TargetRIP);
+            BlockInfo.EntryPoints.emplace(TargetRIP);
+          }
+        }
+      }
+    }
+#endif
     return;
   }
 
@@ -1881,7 +1921,7 @@ void Decoder::SetupDecodeInstructionsAtEntry(FEXCore::Core::InternalThreadState*
 #if defined(ARCHITECTURE_wasm64)
   // Bound each generated WebAssembly module. This is a compile-resource cap,
   // not a limit on guest execution: the dispatcher resumes at the next block.
-  constexpr uint64_t WasmMaxInstructionsPerBlock = 500;
+  constexpr uint64_t WasmMaxInstructionsPerBlock = 768;
   if (MaxInst > WasmMaxInstructionsPerBlock) {
     static std::atomic_flag WarnedAboutMaxInstLimit = ATOMIC_FLAG_INIT;
     if (!WarnedAboutMaxInstLimit.test_and_set(std::memory_order_relaxed)) {
