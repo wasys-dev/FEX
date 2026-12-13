@@ -1308,16 +1308,18 @@ void Decoder::BranchTargetInMultiblockRange() {
         const uint64_t TableAddr = static_cast<uint64_t>(DecodeInst->Src[0].Data.SIB.Offset);
         constexpr uint64_t MaxJumpTableEntries = 32;
         constexpr uint64_t MaxJumpDist = FEXCore::Utils::FEX_PAGE_SIZE * 4;
+        const uint64_t MinTarget =
+          std::max(ExecutableRangeBase, EntryPoint > MaxJumpDist ? EntryPoint - MaxJumpDist : uint64_t {0});
         const uint64_t MaxTarget = std::min(InstEnd + MaxJumpDist, SectionMaxAddress);
         uint64_t Targets[MaxJumpTableEntries];
         uint64_t ValidCount = 0;
-        for (; ValidCount < MaxJumpTableEntries; ++ValidCount) {
+        for (uint64_t Idx = 0; Idx < MaxJumpTableEntries; ++Idx) {
           uint64_t Candidate = 0;
-          if (!FEXCore::CPU::FEXWasmReadGuestReadOnlyData(Thread, TableAddr + ValidCount * sizeof(uint64_t),
+          if (!FEXCore::CPU::FEXWasmReadGuestReadOnlyData(Thread, TableAddr + Idx * sizeof(uint64_t),
                                                           &Candidate, sizeof(Candidate))) {
             break;
           }
-          if (Candidate < EntryPoint || Candidate >= MaxTarget ||
+          if (Candidate < MinTarget || Candidate >= MaxTarget ||
               Candidate < ExecutableRangeBase || Candidate >= ExecutableRangeEnd) {
             break;
           }
@@ -1327,7 +1329,9 @@ void Decoder::BranchTargetInMultiblockRange() {
               (Probe[0] == 0x00 && Probe[1] == 0x00)) {
             break;
           }
-          Targets[ValidCount] = Candidate;
+          if (Candidate >= EntryPoint) {
+            Targets[ValidCount++] = Candidate;
+          }
         }
         if (ValidCount >= 2) {
           for (uint64_t i = 0; i < ValidCount && BlockInfo.EntryPoints.size() < 96; ++i) {
