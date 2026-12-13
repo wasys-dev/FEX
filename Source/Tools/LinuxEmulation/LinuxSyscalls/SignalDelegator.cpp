@@ -18,6 +18,7 @@ namespace FEX::HLE {
 void FEXWasmApplyHostSignalMaskIfChanged(uint64_t Mask);
 void FEXWasmApplyHostSignalMaskIfChanged(uint64_t Mask, uint64_t InstalledHostHandlerMask);
 void FEXWasmFlushDeferredHostSignalMask();
+void FEXWasmNoteGuestSignalAction(int Signal, bool HasCustomHandler) noexcept;
 }
 #endif
 
@@ -1231,6 +1232,8 @@ uint64_t SignalDelegator::RegisterGuestSignalHandler(int Signal, const GuestSigA
     HostHandlers[Signal].GuestAction = *Action;
 #if defined(ARCHITECTURE_wasm64)
     HostHandlers[Signal].WasmResetToDefault = false;
+    const auto Handler = Action->sigaction_handler.handler;
+    FEX::HLE::FEXWasmNoteGuestSignalAction(Signal, Handler != SIG_DFL && Handler != SIG_IGN);
 #endif
     // Only attempt to install a new thunk handler if we were installing a new guest action
     if (!InstallHostThunk(Signal)) {
