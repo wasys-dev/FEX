@@ -48,6 +48,7 @@ void OpDispatchBuilder::SyscallOp(OpcodeArgs, bool IsSyscallInst) {
   auto NewRIP = GetRelocatedPC(Op, -Op->InstSize);
   _StoreContextGPR(GPRSize, NewRIP, offsetof(FEXCore::Core::CPUState, rip));
 
+#if !defined(ARCHITECTURE_wasm64)
   if (IsSyscallInst) {
     // If this is the `Syscall` instruction rather than `int 0x80` then we need to do some additional work.
     // RCX = RIP after this instruction
@@ -61,6 +62,7 @@ void OpDispatchBuilder::SyscallOp(OpcodeArgs, bool IsSyscallInst) {
     auto RIPAfterInst = GetRelocatedPC(Op);
     StoreGPRRegister(X86State::REG_RCX, RIPAfterInst, OpSize::i64Bit);
   }
+#endif
 
   FlushRegisterCache();
 #if defined(ARCHITECTURE_wasm64)
