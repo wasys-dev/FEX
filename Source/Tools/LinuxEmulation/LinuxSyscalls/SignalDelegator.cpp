@@ -9,17 +9,6 @@ $end_info$
 #include "LinuxSyscalls/SignalDelegator.h"
 #include "LinuxSyscalls/Syscalls.h"
 
-#if defined(ARCHITECTURE_wasm64)
-#include "Wasm64LinuxHooks.h"
-
-namespace FEX::HLE {
-void FEXWasmApplyHostSignalMaskIfChanged(uint64_t Mask);
-void FEXWasmApplyHostSignalMaskIfChanged(uint64_t Mask, uint64_t InstalledHostHandlerMask);
-void FEXWasmFlushDeferredHostSignalMask();
-void FEXWasmNoteGuestSignalAction(int Signal, bool HasCustomHandler) noexcept;
-}
-#endif
-
 #include <FEXCore/Core/Context.h>
 #include <FEXCore/Core/CoreState.h>
 #include <FEXCore/Core/SignalDelegator.h>
@@ -147,7 +136,6 @@ void SignalDelegator::SpillSRA(FEXCore::Core::InternalThreadState* Thread, void*
 #endif
 }
 
-#if !defined(ARCHITECTURE_wasm64)
 ArchHelpers::Context::ContextBackup* SignalDelegator::StoreThreadState(FEXCore::Core::InternalThreadState* Thread, int Signal, void* ucontext) {
   // We can end up getting a signal at any point in our host state
   // Jump to a handler that saves all state so we can safely return
@@ -528,31 +516,14 @@ bool SignalDelegator::HandleSignalPause(FEXCore::Core::InternalThreadState* Thre
   return false;
 }
 
-#endif
-
 void SignalDelegator::SignalThread(FEXCore::Core::InternalThreadState* Thread, SignalEvent Event) {
   auto ThreadObject = FEX::HLE::ThreadManager::GetStateObjectFromFEXCoreThread(Thread);
-#if defined(ARCHITECTURE_wasm64)
-  if (Event == SignalEvent::Stop) {
-    ThreadObject->SignalReason.store(Event);
-    ThreadObject->ThreadPaused.NotifyOne();
-  } else {
-    auto Previous = ThreadObject->SignalReason.load();
-    do {
-      if (Previous == SignalEvent::Stop) {
-        return;
-      }
-    } while (!ThreadObject->SignalReason.compare_exchange_weak(Previous, Event));
-  }
-#else
   ThreadObject->SignalReason.store(Event);
-#endif
   FHU::Syscalls::tgkill(ThreadObject->ThreadInfo.PID, ThreadObject->ThreadInfo.TID, SignalDelegator::SIGNAL_FOR_PAUSE);
 }
 
 /**  @} */
 
-#if !defined(ARCHITECTURE_wasm64)
 static bool IsAsyncSignal(const siginfo_t* Info, int Signal) {
   if (Info->si_code <= SI_USER) {
     // If the signal is not from the kernel then it is always async.
@@ -576,8 +547,6 @@ static bool IsAsyncSignal(const siginfo_t* Info, int Signal) {
   return true;
 }
 
-#endif
-
 uint64_t SignalDelegator::GetNewSigMask(int Signal) const {
   const SignalHandler& Handler = HostHandlers[Signal];
   // Set up a new mask based on this signals signal mask
@@ -599,7 +568,6 @@ uint64_t SignalDelegator::GetNewSigMask(int Signal) const {
   return NewMask;
 }
 
-#if !defined(ARCHITECTURE_wasm64)
 bool SignalDelegator::HandleFrontendSIGSEGV(FEXCore::Core::InternalThreadState* Thread, int Signal, void* Info, void* UContext) {
   auto SigInfo = *static_cast<siginfo_t*>(Info);
 
@@ -770,8 +738,6 @@ void SignalDelegator::HandleGuestSignal(FEX::HLE::ThreadStateObject* ThreadObjec
   }
 }
 
-#endif
-
 void SignalDelegator::SaveTelemetry() {
 #ifndef FEX_DISABLE_TELEMETRY
   if (!ApplicationName.empty()) {
@@ -844,9 +810,6 @@ bool SignalDelegator::UpdateHostThunk(int Signal) {
   if (SignalHandler.GuestAction.sigaction_handler.handler == SIG_IGN && HostHandlers[Signal].Required.load(std::memory_order_relaxed) == false) {
     // We are ignoring this signal on the guest
     // Which means we need to ignore it on the host as well
-#if defined(ARCHITECTURE_wasm64)
-    FEX::HLE::FEXWasmFlushDeferredHostSignalMask();
-#endif
     SignalHandler.HostAction.handler = SIG_IGN;
   }
 
@@ -854,73 +817,12 @@ bool SignalDelegator::UpdateHostThunk(int Signal) {
   if (SignalHandler.GuestAction.sigaction_handler.handler == SIG_DFL && HostHandlers[Signal].Required.load(std::memory_order_relaxed) == false) {
     // Default handler on guest and default handler on host
     // With coredump and terminate then expect fireworks, but that is what the guest wants
-#if defined(ARCHITECTURE_wasm64)
-    FEX::HLE::FEXWasmFlushDeferredHostSignalMask();
-#endif
     SignalHandler.HostAction.handler = SIG_DFL;
   }
 
-#if defined(ARCHITECTURE_wasm64)
-  constexpr uint64_t WasmSARestorerFlag = 0x04000000;
-  if (!WasmSignalRestorer) {
-    // Musl owns the hidden Wasm restorer function. Preserve the action that
-    // was installed before FEX, then let public sigaction install this first
-    // required handler so musl supplies its private SA_RESTORER trampoline.
-    kernel_sigaction PreviousAction {};
-    const int PreviousResult = ::syscall(SYS_rt_sigaction, Signal, nullptr, &PreviousAction, 8);
-    if (PreviousResult < 0) {
-      LogMan::Msg::AFmt("Failed to query prior host signal action for signal {}: {}", Signal, strerror(errno));
-      return false;
-    }
-    SignalHandler.OldAction = PreviousAction;
-
-    struct sigaction PublicAction {};
-    PublicAction.sa_sigaction = SignalHandlerThunk;
-    PublicAction.sa_flags = static_cast<int>(SignalHandler.HostAction.sa_flags | WasmSARestorerFlag);
-    if (sigemptyset(&PublicAction.sa_mask) < 0) {
-      LogMan::Msg::AFmt("Failed to initialize host signal mask for signal {}: {}", Signal, strerror(errno));
-      return false;
-    }
-    for (size_t MaskSignal = 1; MaskSignal < HostHandlers.size(); ++MaskSignal) {
-      if (SignalHandler.HostAction.sa_mask & (uint64_t {1} << (MaskSignal - 1))) {
-        if (sigaddset(&PublicAction.sa_mask, static_cast<int>(MaskSignal)) < 0) {
-          LogMan::Msg::AFmt("Failed to convert host signal mask for signal {}: {}", Signal, strerror(errno));
-          return false;
-        }
-      }
-    }
-
-    if (::sigaction(Signal, &PublicAction, nullptr) < 0) {
-      LogMan::Msg::AFmt("Failed to install host signal thunk for signal {} through musl: {}", Signal, strerror(errno));
-      return false;
-    }
-
-    kernel_sigaction InstalledAction {};
-    const int QueryResult = ::syscall(SYS_rt_sigaction, Signal, nullptr, &InstalledAction, 8);
-    if (QueryResult < 0 || !InstalledAction.restorer) {
-      const int Error = QueryResult < 0 ? errno : EINVAL;
-      LogMan::Msg::AFmt("Failed to query the Wasm signal restorer for signal {}: {}", Signal, strerror(Error));
-      if (::syscall(SYS_rt_sigaction, Signal, &SignalHandler.OldAction, nullptr, 8) < 0) {
-        LogMan::Msg::AFmt("Failed to restore prior host signal action for signal {}: {}", Signal, strerror(errno));
-      }
-      return false;
-    }
-
-    WasmSignalRestorer = InstalledAction.restorer;
-    SignalHandler.HostAction.restorer = WasmSignalRestorer;
-    SignalHandler.HostAction.sa_flags |= WasmSARestorerFlag;
-    return true;
-  }
-
-  SignalHandler.HostAction.restorer = WasmSignalRestorer;
-  SignalHandler.HostAction.sa_flags |= WasmSARestorerFlag;
-  const int Result =
-    ::syscall(SYS_rt_sigaction, Signal, &SignalHandler.HostAction, SignalHandler.Installed ? nullptr : &SignalHandler.OldAction, 8);
-#else
   // Only update the old action if we haven't ever been installed
   const int Result =
     ::syscall(SYS_rt_sigaction, Signal, &SignalHandler.HostAction, SignalHandler.Installed ? nullptr : &SignalHandler.OldAction, 8);
-#endif
   if (Result < 0) {
     // Signal 32 and 33 are consumed by glibc. We don't handle this atm
     LogMan::Msg::AFmt("Failed to install host signal thunk for signal {}: {}", Signal, strerror(errno));
@@ -931,18 +833,12 @@ bool SignalDelegator::UpdateHostThunk(int Signal) {
 }
 
 void SignalDelegator::UninstallHostHandler(int Signal) {
-#if defined(ARCHITECTURE_wasm64)
-  FEX::HLE::FEXWasmFlushDeferredHostSignalMask();
-#endif
   SignalHandler& SignalHandler = HostHandlers[Signal];
 
   ::syscall(SYS_rt_sigaction, Signal, &SignalHandler.OldAction, nullptr, 8);
 }
 
 void SignalDelegator::QueueSignal(pid_t tgid, pid_t tid, int Signal, siginfo_t* info, bool IgnoreMask) {
-#if defined(ARCHITECTURE_wasm64)
-  FEX::HLE::FEXWasmFlushDeferredHostSignalMask();
-#endif
   bool WasIgnored {};
   bool WasMasked {};
   SignalHandler& SignalHandler = HostHandlers[Signal];
@@ -988,14 +884,6 @@ SignalDelegator::SignalDelegator(FEXCore::Context::Context* _CTX, const std::str
   HostHandlers[SIGKILL].Installed = true;
   HostHandlers[SIGSTOP].Installed = true;
 
-#if defined(ARCHITECTURE_wasm64)
-  // Ignored signal dispositions survive exec and therefore arrive at a new
-  // FEX interpreter as host SIG_IGN. Import only that one-bit guest state;
-  // caught dispositions were reset by Linux and host function pointers,
-  // restorer, and mask are not guest ABI state.
-  ImportWasmIgnoredHostSignalActions();
-#endif
-
   if (HalfBarrierTSOEnabled()) {
     UnalignedHandlerType = FEXCore::ArchHelpers::Arm64::UnalignedHandlerType::HalfBarrier;
   } else {
@@ -1025,10 +913,7 @@ SignalDelegator::SignalDelegator(FEXCore::Context::Context* _CTX, const std::str
     HostHandlers[Signal].DefaultBehaviour = Behaviour;
   }
 
-  // Register frontend SIGILL handling for forced assertions only when the
-  // host signal context carries a native PC. Wasm engine traps are not Linux
-  // SIGILL signals and must not be routed through a fabricated host context.
-#if defined(ARCHITECTURE_x86_64) || defined(ARCHITECTURE_arm64)
+  // Register frontend SIGILL handler for forced assertion.
   RegisterFrontendHostSignalHandler(
     SIGILL,
     [](FEXCore::Core::InternalThreadState* Thread, int Signal, void* info, void* ucontext) -> bool {
@@ -1049,9 +934,6 @@ SignalDelegator::SignalDelegator(FEXCore::Context::Context* _CTX, const std::str
       return false;
     },
     true);
-#else
-  LOGMAN_THROW_A_FMT(!HostHandlers[SIGILL].FrontendHandler, "Wasm cannot register a native-context frontend SIGILL handler");
-#endif
 
   const auto PauseHandler = [](FEXCore::Core::InternalThreadState* Thread, int Signal, void* info, void* ucontext) -> bool {
     return FEX::HLE::ThreadManager::GetStateObjectFromFEXCoreThread(Thread)->SignalInfo.Delegator->HandleSignalPause(Thread, Signal, info, ucontext);
@@ -1111,8 +993,8 @@ SignalDelegator::SignalDelegator(FEXCore::Context::Context* _CTX, const std::str
 }
 
 SignalDelegator::~SignalDelegator() {
-  for (int i = 1; i <= MAX_SIGNALS; ++i) {
-    if (i == SIGKILL || i == SIGSTOP || !HostHandlers[i].Installed) {
+  for (int i = 0; i < MAX_SIGNALS; ++i) {
+    if (i == 0 || i == SIGKILL || i == SIGSTOP || !HostHandlers[i].Installed) {
       continue;
     }
     ::syscall(SYS_rt_sigaction, i, &HostHandlers[i].OldAction, nullptr, 8);
@@ -1120,7 +1002,6 @@ SignalDelegator::~SignalDelegator() {
   }
 }
 
-#if !defined(ARCHITECTURE_wasm64)
 void SignalDelegator::RegisterTLSState(FEX::HLE::ThreadStateObject* Thread) {
   FEXCore::Allocator::RegisterTLSData(Thread->Thread);
 
@@ -1175,8 +1056,6 @@ void SignalDelegator::UninstallTLSState(FEX::HLE::ThreadStateObject* Thread) {
   FEXCore::Allocator::UninstallTLSData(Thread->Thread);
 }
 
-#endif
-
 void SignalDelegator::FrontendRegisterHostSignalHandler(int Signal, bool Required) {
   // Linux signal handlers are per-process rather than per thread
   // Multiple threads could be calling in to this
@@ -1204,14 +1083,10 @@ void SignalDelegator::RegisterFrontendHostSignalHandler(int Signal, HostSignalDe
 }
 
 uint64_t SignalDelegator::RegisterGuestSignalHandler(int Signal, const GuestSigAction* Action, GuestSigAction* OldAction) {
-#if defined(ARCHITECTURE_wasm64)
-  WasmSignalActionLock lk {GuestDelegatorMutex};
-#else
   std::lock_guard lk(GuestDelegatorMutex);
-#endif
 
   // Invalid signal specified
-  if (Signal < 1 || Signal > MAX_SIGNALS) {
+  if (Signal > MAX_SIGNALS) {
     return -EINVAL;
   }
 
@@ -1228,11 +1103,6 @@ uint64_t SignalDelegator::RegisterGuestSignalHandler(int Signal, const GuestSigA
     }
 
     HostHandlers[Signal].GuestAction = *Action;
-#if defined(ARCHITECTURE_wasm64)
-    HostHandlers[Signal].WasmResetToDefault = false;
-    const auto Handler = Action->sigaction_handler.handler;
-    FEX::HLE::FEXWasmNoteGuestSignalAction(Signal, Handler != SIG_DFL && Handler != SIG_IGN);
-#endif
     // Only attempt to install a new thunk handler if we were installing a new guest action
     if (!InstallHostThunk(Signal)) {
       UpdateHostThunk(Signal);
@@ -1243,11 +1113,7 @@ uint64_t SignalDelegator::RegisterGuestSignalHandler(int Signal, const GuestSigA
 }
 
 void SignalDelegator::CheckXIDHandler() {
-#if defined(ARCHITECTURE_wasm64)
-  WasmSignalActionLock lk {GuestDelegatorMutex};
-#else
   std::lock_guard lk(GuestDelegatorMutex);
-#endif
   std::lock_guard lk2(HostDelegatorMutex);
 
   constexpr size_t SIGNAL_SETXID = 33;
@@ -1272,47 +1138,46 @@ void SignalDelegator::CheckXIDHandler() {
 }
 
 uint64_t SignalDelegator::RegisterGuestSigAltStack(FEX::HLE::ThreadStateObject* Thread, const stack_t* ss, stack_t* old_ss) {
-  const stack_t& GuestAltStack = Thread->SignalInfo.GuestAltStack;
-  const uint64_t AltStackBase = reinterpret_cast<uint64_t>(GuestAltStack.ss_sp);
-  const uint64_t GuestSP = Thread->Thread->CurrentFrame->State.gregs[FEXCore::X86State::REG_RSP];
+  bool UsingAltStack {};
+  uint64_t AltStackBase = reinterpret_cast<uint64_t>(Thread->SignalInfo.GuestAltStack.ss_sp);
+  uint64_t AltStackEnd = AltStackBase + Thread->SignalInfo.GuestAltStack.ss_size;
+  uint64_t GuestSP = Thread->Thread->CurrentFrame->State.gregs[FEXCore::X86State::REG_RSP];
 
-  // Match the kernel's on_sig_stack() for a downward-growing x86 stack. The
-  // subtraction avoids overflowing when an invalid stack range wraps around.
-  // SS_AUTODISARM makes the registered stack logically inactive while a
-  // handler runs on it, allowing that handler to replace the registration.
-  const bool AltStackEnabled = GuestAltStack.ss_size != 0;
-  const bool AutoDisarm = GuestAltStack.ss_flags & SS_AUTODISARM;
-  const bool UsingAltStack = AltStackEnabled && !AutoDisarm && GuestSP > AltStackBase && GuestSP - AltStackBase <= GuestAltStack.ss_size;
+  if (!(Thread->SignalInfo.GuestAltStack.ss_flags & SS_DISABLE) && GuestSP >= AltStackBase && GuestSP <= AltStackEnd) {
+    UsingAltStack = true;
+  }
 
   // If we have an old signal set then give it back
   if (old_ss) {
-    *old_ss = GuestAltStack;
-    // Linux reports the current state, not the mode bits supplied when the
-    // alternate stack was registered. SS_AUTODISARM is the persistent flag.
-    old_ss->ss_flags = (AltStackEnabled ? (UsingAltStack ? SS_ONSTACK : 0) : SS_DISABLE) | (GuestAltStack.ss_flags & SS_AUTODISARM);
+    *old_ss = Thread->SignalInfo.GuestAltStack;
+
+    if (UsingAltStack) {
+      // We are currently operating on the alt stack
+      // Let the guest know
+      old_ss->ss_flags |= SS_ONSTACK;
+    } else {
+      old_ss->ss_flags |= SS_DISABLE;
+    }
   }
 
-  // Now assign the new stack
+  // Now assign the new action
   if (ss) {
     // If we tried setting the alt stack while we are using it then throw an error
     if (UsingAltStack) {
       return -EPERM;
     }
 
-    // Linux keeps SS_AUTODISARM as a flag bit and accepts only these modes.
-    // In particular, don't mask SS_ONSTACK away: it is a valid mode by itself,
-    // while combinations such as SS_DISABLE | SS_ONSTACK are invalid.
-    const int RequestedMode = ss->ss_flags & ~SS_AUTODISARM;
-    if (RequestedMode != 0 && RequestedMode != SS_DISABLE && RequestedMode != SS_ONSTACK) {
+    // We need to check for invalid flags
+    // The only flag that can be passed is SS_AUTODISARM and SS_DISABLE
+    if ((ss->ss_flags & ~SS_ONSTACK) & // SS_ONSTACK is ignored
+        ~(SS_AUTODISARM | SS_DISABLE)) {
+      // A flag remained that isn't one of the supported ones?
       return -EINVAL;
     }
 
-    if (RequestedMode == SS_DISABLE) {
-      // Linux canonicalizes a disabled stack's address and size, retaining its
-      // persistent flags (currently SS_AUTODISARM).
+    if (ss->ss_flags & SS_DISABLE) {
+      // If SS_DISABLE Is specified then the rest of the details are ignored
       Thread->SignalInfo.GuestAltStack = *ss;
-      Thread->SignalInfo.GuestAltStack.ss_sp = nullptr;
-      Thread->SignalInfo.GuestAltStack.ss_size = 0;
       return 0;
     }
 
@@ -1340,41 +1205,7 @@ static void CheckForPendingSignals(const FEX::HLE::ThreadStateObject* Thread) {
   }
 }
 
-uint64_t SignalDelegator::GuestSigProcMask(FEX::HLE::ThreadStateObject* Thread, int how, const uint64_t* set, uint64_t* oldset,
-                                           SignalSetStorage Storage) {
-#if defined(ARCHITECTURE_wasm64)
-  if (Thread == nullptr || Thread->Thread == nullptr || Thread->Thread->CurrentFrame == nullptr) {
-    return -EFAULT;
-  }
-  FEXCore::Core::CpuStateFrame* Frame = Thread->Thread->CurrentFrame;
-  FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
-
-  uint64_t GuestSet {};
-  if (set != nullptr) {
-    switch (Storage) {
-    case SignalSetStorage::Guest32: {
-      uint32_t GuestSet32 {};
-      if (FEXWasmCopyFromUser(&GuestSet32, set, sizeof(GuestSet32)) != 0) {
-        return -EFAULT;
-      }
-      GuestSet = GuestSet32;
-      break;
-    }
-    case SignalSetStorage::Guest64:
-      if (FEXWasmCopyFromUser(&GuestSet, set, sizeof(GuestSet)) != 0) {
-        return -EFAULT;
-      }
-      break;
-    case SignalSetStorage::HostOwned64: GuestSet = *set; break;
-    default: return -EINVAL;
-    }
-    // Snapshot before any guest output; set and oldset may alias.
-    set = &GuestSet;
-  }
-#else
-  (void)Storage;
-#endif
-
+uint64_t SignalDelegator::GuestSigProcMask(FEX::HLE::ThreadStateObject* Thread, int how, const uint64_t* set, uint64_t* oldset) {
   // The order in which we handle signal mask setting is important here
   // old and new can point to the same location in memory.
   // Even if the pointers are to same memory location, we must store the original signal mask
@@ -1397,9 +1228,6 @@ uint64_t SignalDelegator::GuestSigProcMask(FEX::HLE::ThreadStateObject* Thread, 
     }
 
     uint64_t HostMask = Thread->SignalInfo.CurrentSignalMask.Val;
-#if defined(ARCHITECTURE_wasm64)
-    uint64_t InstalledHandlerMask = 0;
-#endif
     // Now actually set the host mask
     // This will hide from the guest that we are not actually setting all of the masks it wants
     for (size_t i = 0; i < MAX_SIGNALS; ++i) {
@@ -1407,43 +1235,13 @@ uint64_t SignalDelegator::GuestSigProcMask(FEX::HLE::ThreadStateObject* Thread, 
         // If it is a required host signal then we can't mask it
         HostMask &= ~(1ULL << i);
       }
-#if defined(ARCHITECTURE_wasm64)
-      if (HostHandlers[i + 1].Installed && (i + 1) != SIGKILL && (i + 1) != SIGSTOP &&
-          HostHandlers[i + 1].HostAction.handler != SIG_DFL && HostHandlers[i + 1].HostAction.handler != SIG_IGN) {
-        InstalledHandlerMask |= (1ULL << i);
-      }
-#endif
     }
 
-#if defined(ARCHITECTURE_wasm64)
-    FEX::HLE::FEXWasmApplyHostSignalMaskIfChanged(HostMask, InstalledHandlerMask);
-#else
     ::syscall(SYS_rt_sigprocmask, SIG_SETMASK, &HostMask, nullptr, 8);
-#endif
   }
 
   if (oldset) {
-#if defined(ARCHITECTURE_wasm64)
-    bool CopyFailed {};
-    switch (Storage) {
-    case SignalSetStorage::Guest32: {
-      uint32_t OldSet32 = static_cast<uint32_t>(OldSet);
-      CopyFailed = FEXWasmCopyToUser(oldset, &OldSet32, sizeof(OldSet32)) != 0;
-      break;
-    }
-    case SignalSetStorage::Guest64: CopyFailed = FEXWasmCopyToUser(oldset, &OldSet, sizeof(OldSet)) != 0; break;
-    case SignalSetStorage::HostOwned64: *oldset = OldSet; break;
-    default: return -EINVAL;
-    }
-    if (CopyFailed) {
-      // The mask change is not rolled back if copying the previous mask out
-      // fails, but newly unmasked signals still need processing.
-      CheckForPendingSignals(Thread);
-      return -EFAULT;
-    }
-#else
     *oldset = OldSet;
-#endif
   }
 
   CheckForPendingSignals(Thread);
@@ -1451,54 +1249,7 @@ uint64_t SignalDelegator::GuestSigProcMask(FEX::HLE::ThreadStateObject* Thread, 
   return 0;
 }
 
-uint64_t SignalDelegator::GuestSigPending(FEX::HLE::ThreadStateObject* Thread, uint64_t* set, size_t sigsetsize, SignalSetStorage Storage) {
-#if defined(ARCHITECTURE_wasm64)
-  size_t ExpectedSize {};
-  switch (Storage) {
-  case SignalSetStorage::Guest32: ExpectedSize = sizeof(uint32_t); break;
-  case SignalSetStorage::Guest64:
-  case SignalSetStorage::HostOwned64: ExpectedSize = sizeof(uint64_t); break;
-  default: return -EINVAL;
-  }
-  if (sigsetsize != ExpectedSize) {
-    return -EINVAL;
-  }
-  if (Thread == nullptr || Thread->Thread == nullptr || Thread->Thread->CurrentFrame == nullptr) {
-    return -EFAULT;
-  }
-  FEXCore::CPU::WasmGuestExecutionScope GuestScope {Thread->Thread->CurrentFrame};
-
-  uint64_t PendingSignals = Thread->SignalInfo.PendingSignals;
-  FEX::HLE::FEXWasmFlushDeferredHostSignalMask();
-  sigset_t HostSet {};
-  if (sigpending(&HostSet) == 0) {
-    uint64_t HostSignals {};
-    for (size_t i = 0; i < MAX_SIGNALS; ++i) {
-      if (sigismember(&HostSet, i + 1)) {
-        HostSignals |= (1ULL << i);
-      }
-    }
-
-    // Merge the real pending signal mask as well
-    PendingSignals |= HostSignals;
-  }
-
-  switch (Storage) {
-  case SignalSetStorage::Guest32: {
-    uint32_t PendingSignals32 = static_cast<uint32_t>(PendingSignals);
-    return FEXWasmCopyToUser(set, &PendingSignals32, sizeof(PendingSignals32)) == 0 ? 0 : -EFAULT;
-  }
-  case SignalSetStorage::Guest64: return FEXWasmCopyToUser(set, &PendingSignals, sizeof(PendingSignals)) == 0 ? 0 : -EFAULT;
-  case SignalSetStorage::HostOwned64:
-    if (set == nullptr) {
-      return -EFAULT;
-    }
-    *set = PendingSignals;
-    return 0;
-  default: return -EINVAL;
-  }
-#else
-  (void)Storage;
+uint64_t SignalDelegator::GuestSigPending(FEX::HLE::ThreadStateObject* Thread, uint64_t* set, size_t sigsetsize) {
   if (sigsetsize > sizeof(uint64_t)) {
     return -EINVAL;
   }
@@ -1518,22 +1269,25 @@ uint64_t SignalDelegator::GuestSigPending(FEX::HLE::ThreadStateObject* Thread, u
     *set |= HostSignals;
   }
   return 0;
-#endif
 }
 
-static uint64_t GuestSigSuspendMask(FEX::HLE::ThreadStateObject* Thread, uint64_t Set) {
+uint64_t SignalDelegator::GuestSigSuspend(FEX::HLE::ThreadStateObject* Thread, uint64_t* set, size_t sigsetsize) {
+  if (sigsetsize > sizeof(uint64_t)) {
+    return -EINVAL;
+  }
+
   uint64_t IgnoredSignalsMask = ~((1ULL << (SIGKILL - 1)) | (1ULL << (SIGSTOP - 1)));
 
   // Backup the mask
   Thread->SignalInfo.PreviousSuspendMask = Thread->SignalInfo.CurrentSignalMask;
   // Set the new mask
-  Thread->SignalInfo.CurrentSignalMask.Val = Set & IgnoredSignalsMask;
+  Thread->SignalInfo.CurrentSignalMask.Val = *set & IgnoredSignalsMask;
   sigset_t HostSet {};
 
   sigemptyset(&HostSet);
 
-  for (int32_t i = 0; i < SignalDelegator::MAX_SIGNALS; ++i) {
-    if (Set & (1ULL << i)) {
+  for (int32_t i = 0; i < MAX_SIGNALS; ++i) {
+    if (*set & (1ULL << i)) {
       sigaddset(&HostSet, i + 1);
     }
   }
@@ -1545,9 +1299,6 @@ static uint64_t GuestSigSuspendMask(FEX::HLE::ThreadStateObject* Thread, uint64_
 
   // Spin this in a loop until we aren't sigsuspended
   // This can happen in the case that the guest has sent signal that we can't block
-#if defined(ARCHITECTURE_wasm64)
-  FEX::HLE::FEXWasmFlushDeferredHostSignalMask();
-#endif
   uint64_t Result = sigsuspend(&HostSet);
 
   // Restore Previous signal mask we are emulating
@@ -1561,65 +1312,16 @@ static uint64_t GuestSigSuspendMask(FEX::HLE::ThreadStateObject* Thread, uint64_
   return Result == -1 ? -errno : Result;
 }
 
-uint64_t SignalDelegator::GuestSigSuspend(FEX::HLE::ThreadStateObject* Thread, uint64_t* set, size_t sigsetsize) {
-#if defined(ARCHITECTURE_wasm64)
-  if (sigsetsize != sizeof(uint64_t)) {
-    return -EINVAL;
-  }
-  if (Thread == nullptr || Thread->Thread == nullptr || Thread->Thread->CurrentFrame == nullptr) {
-    return -EFAULT;
-  }
-  FEXCore::CPU::WasmGuestExecutionScope GuestScope {Thread->Thread->CurrentFrame};
-
-  uint64_t GuestSet {};
-  if (FEXWasmCopyFromUser(&GuestSet, set, sizeof(GuestSet)) != 0) {
-    return -EFAULT;
-  }
-  // Snapshot input before changing the emulated mask; set may alias caller data
-  // that is later reused as output by a signal handler.
-  return GuestSigSuspendMask(Thread, GuestSet);
-#else
-  if (sigsetsize > sizeof(uint64_t)) {
-    return -EINVAL;
-  }
-  return GuestSigSuspendMask(Thread, *set);
-#endif
-}
-
-#if defined(ARCHITECTURE_wasm64)
-uint64_t SignalDelegator::GuestSigSuspendValue(FEX::HLE::ThreadStateObject* Thread, uint64_t set) {
-  if (Thread == nullptr || Thread->Thread == nullptr || Thread->Thread->CurrentFrame == nullptr) {
-    return -EFAULT;
-  }
-  FEXCore::CPU::WasmGuestExecutionScope GuestScope {Thread->Thread->CurrentFrame};
-  return GuestSigSuspendMask(Thread, set);
-}
-#endif
-
 uint64_t SignalDelegator::GuestSigTimedWait(uint64_t* set, siginfo_t* info, const struct timespec* timeout, size_t sigsetsize) {
-#if defined(ARCHITECTURE_wasm64)
-  FEX::HLE::FEXWasmFlushDeferredHostSignalMask();
-#endif
   uint64_t Result = ::syscall(SYS_rt_sigtimedwait, set, info, timeout, sigsetsize);
 
   return Result == -1 ? -errno : Result;
 }
 
 uint64_t SignalDelegator::GuestSignalFD(int fd, const uint64_t* set, size_t sigsetsize, int flags) {
-#if defined(ARCHITECTURE_wasm64)
-  if (sigsetsize != sizeof(uint64_t)) {
-    return -EINVAL;
-  }
-  uint64_t LocalSet {};
-  if (FEXWasmCopyFromUser(&LocalSet, set, sizeof(LocalSet)) != 0) {
-    return -EFAULT;
-  }
-  set = &LocalSet;
-#else
   if (sigsetsize > sizeof(uint64_t)) {
     return -EINVAL;
   }
-#endif
 
   sigset_t HostSet {};
   sigemptyset(&HostSet);

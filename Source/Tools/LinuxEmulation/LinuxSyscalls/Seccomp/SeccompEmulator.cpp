@@ -5,17 +5,14 @@ tags: LinuxSyscalls|syscalls-shared
 $end_info$
 */
 
-#include "LinuxSyscalls/Seccomp/SeccompEmulator.h"
-#if defined(ARCHITECTURE_wasm64)
-#include "Wasm64LinuxHooks.h"
-#else
 #include "LinuxSyscalls/Seccomp/BPFEmitter.h"
-#endif
+#include "LinuxSyscalls/Seccomp/SeccompEmulator.h"
 
 #include "LinuxSyscalls/x32/Syscalls.h"
 #include "LinuxSyscalls/x64/Syscalls.h"
 #include "LinuxSyscalls/SignalDelegator.h"
 
+#include <CodeEmitter/Emitter.h>
 #include <FEXCore/Core/CoreState.h>
 #include <FEXCore/fextl/fmt.h>
 #include <FEXCore/HLE/SyscallHandler.h>
@@ -28,93 +25,6 @@ $end_info$
 #include <linux/filter.h>
 #include <linux/seccomp.h>
 #include <sys/prctl.h>
-
-#if defined(ARCHITECTURE_wasm64)
-#include <cerrno>
-#include <cstdlib>
-#include <limits>
-#include <new>
-#include <span>
-#include <utility>
-#endif
-
-namespace {
-#if defined(ARCHITECTURE_wasm64)
-struct WasmSerializationHeader final {
-  char Magic[8];
-  uint32_t Version;
-  uint32_t FilterCount;
-  uint32_t SeccompMode;
-  uint32_t Reserved;
-};
-
-struct WasmSerializedFilter final {
-  uint32_t ProgramLength;
-  uint32_t ShouldLog;
-};
-
-constexpr char WasmSerializationMagic[] = "FEXWBP1";
-constexpr uint32_t WasmSerializationVersion = 1;
-static_assert(sizeof(WasmSerializationHeader) == 24);
-static_assert(sizeof(WasmSerializedFilter) == 8);
-static_assert(sizeof(sock_filter) == 8);
-
-bool WriteAll(int FD, const void* Buffer, size_t Size) {
-  auto* Data = static_cast<const uint8_t*>(Buffer);
-  while (Size) {
-    const auto Result = ::write(FD, Data, Size);
-    if (Result < 0 && errno == EINTR) {
-      continue;
-    }
-    if (Result <= 0) {
-      return false;
-    }
-
-    Data += Result;
-    Size -= static_cast<size_t>(Result);
-  }
-  return true;
-}
-
-bool ReadAll(int FD, void* Buffer, size_t Size) {
-  auto* Data = static_cast<uint8_t*>(Buffer);
-  while (Size) {
-    const auto Result = ::read(FD, Data, Size);
-    if (Result < 0 && errno == EINTR) {
-      continue;
-    }
-    if (Result <= 0) {
-      return false;
-    }
-
-    Data += Result;
-    Size -= static_cast<size_t>(Result);
-  }
-  return true;
-}
-
-bool IsAtEnd(int FD) {
-  char Extra;
-  for (;;) {
-    const auto Result = ::read(FD, &Extra, sizeof(Extra));
-    if (Result < 0 && errno == EINTR) {
-      continue;
-    }
-    return Result == 0;
-  }
-}
-
-[[noreturn]] void FailWasmSeccompTransfer(int FD, const char* Reason) {
-  // The caller cannot report a transfer error after exec without dropping the
-  // active policy, so never continue with a partially transferred filter set.
-  LogMan::Msg::EFmt("Wasm seccomp filter transfer failed: {}", Reason);
-  if (FD >= 0) {
-    close(FD);
-  }
-  std::abort();
-}
-#endif
-} // namespace
 
 // seccomp
 //
@@ -277,15 +187,12 @@ void SeccompEmulator::FreeSeccompFilters(FEX::HLE::ThreadStateObject* Thread) {
         return false;
       }
 
-#if !defined(ARCHITECTURE_wasm64)
       FEXCore::Allocator::munmap(reinterpret_cast<void*>(Filter.Func), Filter.MappedSize);
-#endif
       return true;
     });
   }
 }
 
-#if !defined(ARCHITECTURE_wasm64)
 struct SerializedFilter {
   size_t CodeSize;
   uint32_t FilterInstructions;
@@ -298,70 +205,9 @@ struct SerializationHeader {
   uint32_t SeccompMode;
   SerializedFilter Filters[];
 };
-#endif
 
 std::optional<int> SeccompEmulator::SerializeFilters(FEXCore::Core::CpuStateFrame* Frame) {
   auto Thread = FEX::HLE::ThreadManager::GetStateObjectFromCPUState(Frame);
-#if defined(ARCHITECTURE_wasm64)
-  auto lk = FEXCore::MaskSignalsAndLockMutex(FilterMutex);
-  if (Thread->SeccompMode == SECCOMP_MODE_DISABLED) {
-    // Didn't have seccomp enabled.
-    return std::nullopt;
-  }
-
-  if (Thread->Filters.empty() || Thread->Filters.size() > std::numeric_limits<uint32_t>::max()) {
-    FailWasmSeccompTransfer(-1, "invalid filter count while serializing");
-  }
-
-  int FD = memfd_create("seccomp_filters", MFD_ALLOW_SEALING);
-  if (FD == -1) {
-    FailWasmSeccompTransfer(FD, "couldn't create memfd");
-  }
-
-  WasmSerializationHeader Header {
-    .Version = WasmSerializationVersion,
-    .FilterCount = static_cast<uint32_t>(Thread->Filters.size()),
-    .SeccompMode = Thread->SeccompMode,
-    .Reserved = 0,
-  };
-  memcpy(Header.Magic, WasmSerializationMagic, sizeof(Header.Magic));
-
-  if (!WriteAll(FD, &Header, sizeof(Header))) {
-    FailWasmSeccompTransfer(FD, "couldn't write header");
-  }
-
-  for (auto& Filter : Thread->Filters) {
-    if (Filter->Program.empty() || Filter->Program.size() > BPF_MAXINSNS) {
-      FailWasmSeccompTransfer(FD, "invalid BPF program while serializing");
-    }
-
-    WasmSerializedFilter SFilter {
-      .ProgramLength = static_cast<uint32_t>(Filter->Program.size()),
-      .ShouldLog = Filter->ShouldLog ? 1U : 0U,
-    };
-
-    if (!WriteAll(FD, &SFilter, sizeof(SFilter))) {
-      FailWasmSeccompTransfer(FD, "couldn't write filter header");
-    }
-
-    const auto ProgramSize = Filter->Program.size() * sizeof(sock_filter);
-    if (!WriteAll(FD, Filter->Program.data(), ProgramSize)) {
-      FailWasmSeccompTransfer(FD, "couldn't write filter program");
-    }
-  }
-
-  // Reset FD to start.
-  if (lseek(FD, 0, SEEK_SET) == -1) {
-    FailWasmSeccompTransfer(FD, "couldn't rewind serialized filters");
-  }
-
-  // Seal everything about this FD.
-  if (fcntl(FD, F_ADD_SEALS, F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE | F_SEAL_FUTURE_WRITE) == -1) {
-    FailWasmSeccompTransfer(FD, "couldn't seal serialized filters");
-  }
-
-  return FD;
-#else
   if (Thread->SeccompMode == SECCOMP_MODE_DISABLED) {
     // Didn't have seccomp enabled.
     return std::nullopt;
@@ -417,106 +263,11 @@ std::optional<int> SeccompEmulator::SerializeFilters(FEXCore::Core::CpuStateFram
   }
 
   return FD;
-#endif
 }
 
 void SeccompEmulator::DeserializeFilters(FEXCore::Core::CpuStateFrame* Frame, int FD) {
   auto Thread = FEX::HLE::ThreadManager::GetStateObjectFromCPUState(Frame);
 
-#if defined(ARCHITECTURE_wasm64)
-  try {
-    if (lseek(FD, 0, SEEK_SET) == -1) {
-      FailWasmSeccompTransfer(FD, "couldn't seek to serialized filters");
-    }
-
-    WasmSerializationHeader Header {};
-    if (!ReadAll(FD, &Header, sizeof(Header))) {
-      FailWasmSeccompTransfer(FD, "couldn't read serialized header");
-    }
-
-    if (memcmp(Header.Magic, WasmSerializationMagic, sizeof(Header.Magic)) != 0 ||
-        Header.Version != WasmSerializationVersion || Header.Reserved != 0 ||
-        (Header.SeccompMode != SECCOMP_MODE_STRICT && Header.SeccompMode != SECCOMP_MODE_FILTER)) {
-      FailWasmSeccompTransfer(FD, "invalid serialized header");
-    }
-
-    constexpr size_t MaxFilterCount = (BPF_MAX_INSNS_PER_PATH + BPF_MULTIFILTERPENALTY) / (BPF_MULTIFILTERPENALTY + 1);
-    if (Header.FilterCount == 0 || Header.FilterCount > MaxFilterCount) {
-      FailWasmSeccompTransfer(FD, "invalid serialized filter count");
-    }
-
-    fextl::list<SeccompFilterInfo> StagedFilters;
-    uint64_t StagedInstructions {};
-    for (uint32_t i = 0; i < Header.FilterCount; ++i) {
-      WasmSerializedFilter FilterHeader {};
-      if (!ReadAll(FD, &FilterHeader, sizeof(FilterHeader))) {
-        FailWasmSeccompTransfer(FD, "couldn't read serialized filter header");
-      }
-
-      if (FilterHeader.ProgramLength == 0 || FilterHeader.ProgramLength > BPF_MAXINSNS || FilterHeader.ShouldLog > 1 ||
-          StagedInstructions > BPF_MAX_INSNS_PER_PATH - FilterHeader.ProgramLength) {
-        FailWasmSeccompTransfer(FD, "invalid serialized BPF program size or flags");
-      }
-
-      fextl::vector<sock_filter> Program;
-      Program.resize(FilterHeader.ProgramLength);
-      const auto ProgramSize = Program.size() * sizeof(sock_filter);
-      if (!ReadAll(FD, Program.data(), ProgramSize)) {
-        FailWasmSeccompTransfer(FD, "couldn't read serialized BPF program");
-      }
-
-      const auto ProgramSpan = std::span<const sock_filter> {Program.data(), Program.size()};
-      if (FEXCore::CPU::ValidateSeccompBPF(ProgramSpan) != 0) {
-        FailWasmSeccompTransfer(FD, "serialized BPF program failed validation");
-      }
-
-      StagedInstructions += FilterHeader.ProgramLength;
-      StagedFilters.emplace_back(SeccompFilterInfo {
-        .Program = std::move(Program),
-        .RefCount = 1,
-        .FilterInstructions = FilterHeader.ProgramLength,
-        .ShouldLog = FilterHeader.ShouldLog != 0,
-      });
-    }
-
-    if (!IsAtEnd(FD)) {
-      FailWasmSeccompTransfer(FD, "trailing or unreadable serialized data");
-    }
-
-    auto lk = FEXCore::MaskSignalsAndLockMutex(FilterMutex);
-    const size_t NewFilterCount = StagedFilters.size();
-    if (Thread->Filters.size() > BPF_MAX_INSNS_PER_PATH - NewFilterCount ||
-        TotalFilterInstructions > BPF_MAX_INSNS_PER_PATH ||
-        StagedInstructions > BPF_MAX_INSNS_PER_PATH - TotalFilterInstructions) {
-      FailWasmSeccompTransfer(FD, "serialized filter chain exceeds instruction limit");
-    }
-
-    const uint64_t TotalInstructions = TotalFilterInstructions + StagedInstructions;
-    const size_t ExistingFilterCount = Thread->Filters.size();
-    const size_t NewPenaltyCount = ExistingFilterCount + NewFilterCount - 1;
-    if (NewPenaltyCount > (BPF_MAX_INSNS_PER_PATH - TotalInstructions) / BPF_MULTIFILTERPENALTY) {
-      FailWasmSeccompTransfer(FD, "serialized filter chain exceeds instruction limit");
-    }
-
-    Thread->Filters.reserve(ExistingFilterCount + NewFilterCount);
-    Filters.splice(Filters.end(), StagedFilters);
-
-    auto Filter = Filters.end();
-    for (size_t i = 0; i < NewFilterCount; ++i) {
-      --Filter;
-    }
-    for (size_t i = 0; i < NewFilterCount; ++i, ++Filter) {
-      Thread->Filters.emplace_back(&*Filter);
-    }
-
-    TotalFilterInstructions += StagedInstructions;
-    CurrentKillSignal = Header.SeccompMode == SECCOMP_MODE_STRICT ? SIGKILL : SIGSYS;
-    Thread->SeccompMode = Header.SeccompMode;
-    close(FD);
-  } catch (const std::bad_alloc&) {
-    FailWasmSeccompTransfer(FD, "out of memory while staging serialized filters");
-  }
-#else
   SerializationHeader Header;
   int Res = read(FD, &Header, sizeof(Header));
   if (Res == -1 || Res != sizeof(Header)) {
@@ -562,7 +313,6 @@ void SeccompEmulator::DeserializeFilters(FEXCore::Core::CpuStateFrame* Frame, in
 
   Thread->SeccompMode = Header.SeccompMode;
   close(FD);
-#endif
 }
 
 SeccompEmulator::ExecuteFilterResult
@@ -571,39 +321,15 @@ SeccompEmulator::ExecuteFilter(FEXCore::Core::CpuStateFrame* Frame, uint64_t JIT
     // Seccomp not installed. Allow it.
     return {false, 0};
   }
-  auto Thread = FEX::HLE::ThreadManager::GetStateObjectFromCPUState(Frame);
-  const auto Is64Bit = Is64BitMode();
-#if defined(ARCHITECTURE_wasm64)
-  // Wasm passes the guest address of the syscall instruction. Linux seccomp
-  // reports the x86 instruction pointer after the two-byte syscall opcode.
-  const uint64_t GuestRIP = Is64Bit ? JITPC : static_cast<uint32_t>(JITPC);
-  const uint64_t RIP = Is64Bit ? GuestRIP + 2 : static_cast<uint32_t>(GuestRIP + 2);
-#else
   // Reconstruct the RIP from the JITPC.
+  auto Thread = FEX::HLE::ThreadManager::GetStateObjectFromCPUState(Frame);
   const uint64_t RIP = Thread->Thread->CTX->RestoreRIPFromHostPC(Frame->Thread, JITPC);
-#endif
 
-  const auto Arch = Is64Bit ? AUDIT_ARCH_X86_64 : AUDIT_ARCH_I386;
+  const auto Arch = Is64BitMode() ? AUDIT_ARCH_X86_64 : AUDIT_ARCH_I386;
   bool ShouldLog {};
   uint32_t SeccompResult {};
 
   {
-#if defined(ARCHITECTURE_wasm64)
-    const struct seccomp_data Data {
-      .nr = static_cast<int32_t>(Args->Argument[0]),
-      .arch = Arch,
-      .instruction_pointer = RIP,
-      .args =
-        {
-          Args->Argument[1],
-          Args->Argument[2],
-          Args->Argument[3],
-          Args->Argument[4],
-          Args->Argument[5],
-          Args->Argument[6],
-        },
-    };
-#else
     BPFEmitter::WorkingBuffer Data {
       .Data =
         {
@@ -621,20 +347,14 @@ SeccompEmulator::ExecuteFilter(FEXCore::Core::CpuStateFrame* Frame, uint64_t JIT
             },
         },
     };
-#endif
 
     bool HasResult {};
     // seccomp filters are executed from latest added to oldest.
     for (auto it = Thread->Filters.rbegin(); it != Thread->Filters.rend(); ++it) {
-#if defined(ARCHITECTURE_wasm64)
-      const auto ProgramSpan = std::span<const sock_filter> {(*it)->Program.data(), (*it)->Program.size()};
-      const uint32_t CurrentResult = FEXCore::CPU::ExecuteSeccompBPF(ProgramSpan, Data);
-#else
       // Explicitly zero scratch memory.
       memset(&Data.ScratchMemory, 0, sizeof(Data.ScratchMemory));
 
-      const uint32_t CurrentResult = (*it)->Func(0, 0, 0, 0, &Data);
-#endif
+      uint32_t CurrentResult = (*it)->Func(0, 0, 0, 0, &Data);
 
       if (!HasResult) {
         SeccompResult = CurrentResult;
@@ -805,12 +525,9 @@ uint64_t SeccompEmulator::SetModeStrict(FEXCore::Core::CpuStateFrame* Frame, uin
     .len = (unsigned short)(sizeof(strict_filter_x32) / sizeof(strict_filter_x32[0])),
     .filter = const_cast<struct sock_filter*>(strict_filter_x32),
   };
-  const sock_fprog* prog = Is64BitMode() ? &prog_x64 : &prog_x32;
-  const auto Result = SetModeFilter(Frame, 0, prog);
-  if (Result != 0) {
-    return Result;
-  }
   CurrentKillSignal = SIGKILL;
+  const sock_fprog* prog = Is64BitMode() ? &prog_x64 : &prog_x32;
+  SetModeFilter(Frame, 0, prog);
   Thread->SeccompMode = SECCOMP_MODE_STRICT;
 
   return 0;
@@ -844,8 +561,8 @@ uint64_t SeccompEmulator::CanDoTSync(FEXCore::Core::CpuStateFrame* Frame) {
 
     // Walk each filter and ensure the entry points are the same and in the same order.
     for (size_t i = 0; i < ParentThread->Filters.size(); ++i) {
-      if (Thread->Filters[i] != ParentThread->Filters[i]) {
-        /// Filter object mismatch, not the same filter.
+      if (Thread->Filters[i]->Func != ParentThread->Filters[i]->Func) {
+        /// Entry point mismatch, not the same filter.
         /// Not tsync compatible.
         return Thread->ThreadInfo.TID;
       }
@@ -912,54 +629,23 @@ uint64_t SeccompEmulator::SetModeFilter(FEXCore::Core::CpuStateFrame* Frame, uin
     return -EACCES;
   }
 
-#if defined(ARCHITECTURE_wasm64)
-  sock_fprog UserProgram {};
-  if (FaultSafeUserMemAccess::CopyFromUser(&UserProgram, prog, sizeof(UserProgram)) != 0) {
-    return -EFAULT;
-  }
-  const uint16_t ProgramLength = UserProgram.len;
-#else
-  const uint16_t ProgramLength = prog->len;
-#endif
-
-  if (ProgramLength > BPF_MAXINSNS || ProgramLength == 0) {
+  if (prog->len > BPF_MAXINSNS || prog->len == 0) {
     // operation specified SECCOMP_SET_MODE_FILTER, but the filter program pointed to by args was not valid or the length of the filter
     // program was zero or exceeded BPF_MAXINSNS (4096) instructions.
     return -EINVAL;
   }
 
-#if defined(ARCHITECTURE_wasm64)
-  fextl::vector<sock_filter> Program;
-  try {
-    Program.resize(ProgramLength);
-    const auto ProgramSize = Program.size() * sizeof(sock_filter);
-    if (FaultSafeUserMemAccess::CopyFromUser(Program.data(), UserProgram.filter, ProgramSize) != 0) {
-      return -EFAULT;
-    }
-  } catch (const std::bad_alloc&) {
-    return -ENOMEM;
-  }
-#endif
-
   // Don't interrupt me while I'm jitting.
   auto lk = FEXCore::MaskSignalsAndLockMutex(FilterMutex);
 
-  const size_t TotalFinalInstructions = TotalFilterInstructions + ProgramLength + Thread->Filters.size() * BPF_MULTIFILTERPENALTY;
+  const size_t TotalFinalInstructions = TotalFilterInstructions + prog->len + Thread->Filters.size() * BPF_MULTIFILTERPENALTY;
   if (TotalFinalInstructions > BPF_MAX_INSNS_PER_PATH) {
     return -ENOMEM;
   }
 
   if constexpr (false) {
     // Useful for debugging seccomp problems.
-#if defined(ARCHITECTURE_wasm64)
-    const sock_fprog SnapshotProgram {
-      .len = ProgramLength,
-      .filter = Program.data(),
-    };
-    DumpProgram(&SnapshotProgram);
-#else
     DumpProgram(prog);
-#endif
   }
 
   if (DoingTsync) {
@@ -975,55 +661,12 @@ uint64_t SeccompEmulator::SetModeFilter(FEXCore::Core::CpuStateFrame* Frame, uin
     }
   }
 
-#if defined(ARCHITECTURE_wasm64)
-  try {
-    const auto ProgramSpan = std::span<const sock_filter> {Program.data(), Program.size()};
-    if (FEXCore::CPU::ValidateSeccompBPF(ProgramSpan) != 0) {
-      return -EINVAL;
-    }
-  } catch (const std::bad_alloc&) {
-    return -ENOMEM;
-  }
-#endif
-
-  const bool LoggingEnabled = flags & SECCOMP_FILTER_FLAG_LOG;
-#if defined(ARCHITECTURE_wasm64)
-  SeccompFilterInfo* NewFilter {};
-  try {
-    const size_t NewFilterCount = Thread->Filters.size() + 1;
-    Thread->Filters.reserve(NewFilterCount);
-    if (DoingTsync) {
-      auto Threads = SyscallHandler->TM.GetThreads();
-      for (auto& OtherThread : *Threads) {
-        if (OtherThread != Thread) {
-          OtherThread->Filters.reserve(NewFilterCount);
-        }
-      }
-    }
-    NewFilter = &Filters.emplace_back(SeccompFilterInfo {
-      .Program = std::move(Program),
-      .RefCount = 1,
-      .FilterInstructions = ProgramLength,
-      .ShouldLog = LoggingEnabled,
-    });
-  } catch (const std::bad_alloc&) {
-    return -ENOMEM;
-  }
-
-  TotalFilterInstructions += ProgramLength;
-
-  // Append the filter to the thread.
-  Thread->Filters.emplace_back(NewFilter);
-  Thread->SeccompMode = SECCOMP_MODE_FILTER;
-  if (flags & SECCOMP_FILTER_FLAG_TSYNC) {
-    TSyncFilters(Frame);
-  }
-#else
   BPFEmitter emit {};
+  const bool LoggingEnabled = flags & SECCOMP_FILTER_FLAG_LOG;
   auto Result = emit.JITFilter(flags, prog);
   if (Result == 0) {
-    auto& it = Filters.emplace_back(SeccompFilterInfo {(SeccompFilterFunc)emit.GetFunc(), 1, emit.AllocationSize(), ProgramLength, LoggingEnabled});
-    TotalFilterInstructions += ProgramLength;
+    auto& it = Filters.emplace_back(SeccompFilterInfo {(SeccompFilterFunc)emit.GetFunc(), 1, emit.AllocationSize(), prog->len, LoggingEnabled});
+    TotalFilterInstructions += prog->len;
 
     // Append the filter to the thread.
     Thread->Filters.emplace_back(&it);
@@ -1034,8 +677,6 @@ uint64_t SeccompEmulator::SetModeFilter(FEXCore::Core::CpuStateFrame* Frame, uin
   }
 
   return Result;
-#endif
-  return 0;
 }
 
 // Equivalent to seccomp(SECCOMP_GET_ACTION_AVAIL, ...);

@@ -2,15 +2,15 @@
 add_compile_options(-fno-operator-names)
 
 set(SECCOMP_EMULATOR_SOURCES
-  LinuxSyscalls/Seccomp/SeccompEmulator.cpp
   LinuxSyscalls/Seccomp/Dumper.cpp)
 if (NOT ARCHITECTURE_wasm64)
   # The Wasm backend validates and interprets classic BPF without ARM codegen.
-  list(APPEND SECCOMP_EMULATOR_SOURCES LinuxSyscalls/Seccomp/BPFEmitter.cpp)
+  list(APPEND SECCOMP_EMULATOR_SOURCES
+    LinuxSyscalls/Seccomp/SeccompEmulator.cpp
+    LinuxSyscalls/Seccomp/BPFEmitter.cpp)
 endif()
 
 add_library(LinuxEmulation STATIC
-  VDSO_Emulation.cpp
   ArchHelpers/MContext.cpp
   GdbServer/Info.cpp
   LinuxSyscalls/GdbServer.cpp
@@ -19,11 +19,7 @@ add_library(LinuxEmulation STATIC
   LinuxSyscalls/FileManagement.cpp
   LinuxSyscalls/LinuxAllocator.cpp
   ${SECCOMP_EMULATOR_SOURCES}
-  LinuxSyscalls/SignalDelegator.cpp
   LinuxSyscalls/SyscallsVMATracking.cpp
-  LinuxSyscalls/ThreadManager.cpp
-  LinuxSyscalls/SignalDelegator/GuestFramesManagement.cpp
-  LinuxSyscalls/Utils/Threads.cpp
   LinuxSyscalls/x32/Syscalls.cpp
   LinuxSyscalls/x32/NotImplemented.cpp
   LinuxSyscalls/x64/Info.cpp
@@ -38,6 +34,11 @@ add_library(LinuxEmulation STATIC
 if (NOT ARCHITECTURE_wasm64)
   target_sources(LinuxEmulation PRIVATE
     Thunks.cpp
+    VDSO_Emulation.cpp
+    LinuxSyscalls/SignalDelegator.cpp
+    LinuxSyscalls/ThreadManager.cpp
+    LinuxSyscalls/SignalDelegator/GuestFramesManagement.cpp
+    LinuxSyscalls/Utils/Threads.cpp
     LinuxSyscalls/Syscalls.cpp
     LinuxSyscalls/SyscallsSMCTracking.cpp
     LinuxSyscalls/x32/EPoll.cpp

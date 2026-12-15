@@ -15,53 +15,13 @@ $end_info$
 #include <FEXCore/Utils/FPState.h>
 #include <FEXCore/Utils/MathUtils.h>
 
-#if defined(ARCHITECTURE_wasm64)
-#include <algorithm>
-#include "Wasm64LinuxHooks.h"
-#endif
-
-#include <array>
-#include <bit>
 #include <csignal>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <limits>
-#include <type_traits>
 
 namespace FEX::HLE {
 constexpr uint32_t X86_SA_RESTORER = 0x04000000;
-
-#if defined(ARCHITECTURE_wasm64)
-template<typename T>
-static T CopyGuestObject(uint64_t Address) {
-  static_assert(std::is_trivially_copyable_v<T>);
-  std::array<std::byte, sizeof(T)> Bytes {};
-  if (FEXWasmCopyFromUser(Bytes.data(), reinterpret_cast<const void*>(Address), Bytes.size()) != 0) {
-    ERROR_AND_DIE_FMT("Guest signal context is outside readable Wasm linear memory");
-  }
-  return std::bit_cast<T>(Bytes);
-}
-
-static uint64_t FilterGuestSignalMask(uint64_t Mask) {
-  constexpr uint64_t UnmaskableSignals = (1ULL << (SIGKILL - 1)) | (1ULL << (SIGSTOP - 1));
-  return Mask & ~UnmaskableSignals;
-}
-
-static void SetGuestSignalMask(FEXCore::x86_64::sigset_t& GuestMask, uint64_t Mask) {
-  static_assert(sizeof(GuestMask.val) == 16 * sizeof(uint64_t));
-  GuestMask.val[0] = FilterGuestSignalMask(Mask);
-  for (size_t Word = 1; Word < 16; ++Word) {
-    GuestMask.val[Word] = 0;
-  }
-}
-
-static uint64_t GetGuestSignalMask(const FEXCore::x86_64::sigset_t& GuestMask) {
-  static_assert(sizeof(GuestMask.val) == 16 * sizeof(uint64_t));
-  return FilterGuestSignalMask(GuestMask.val[0]);
-}
-#endif
-
 // Total number of layouts that siginfo supports.
 enum class SigInfoLayout {
   LAYOUT_KILL,
@@ -128,21 +88,12 @@ static uint32_t ConvertSignalToTrapNo(int Signal, siginfo_t* HostSigInfo) {
 }
 
 static uint32_t ConvertSignalToError(void* ucontext, int Signal, siginfo_t* HostSigInfo) {
-#if defined(ARCHITECTURE_wasm64)
-  static_cast<void>(ucontext);
-#endif
   switch (Signal) {
   case SIGSEGV:
     if (HostSigInfo->si_code == SEGV_MAPERR || HostSigInfo->si_code == SEGV_ACCERR) {
       // Protection fault
       // Always a user fault for us
-#if defined(ARCHITECTURE_wasm64)
-      // The Wasm host context has no native PC or page-fault error field. Synchronous JIT
-      // faults are translated from SynchronousFaultData before reaching this path.
-      ERROR_AND_DIE_FMT("Cannot derive guest page-fault flags from a Wasm host SIGSEGV context");
-#else
       return ArchHelpers::Context::GetProtectFlags(ucontext);
-#endif
     }
     break;
   }
@@ -173,37 +124,21 @@ static void SetXStateInfo(T* xstate, bool is_avx_enabled) {
 
 void SignalDelegator::RestoreFrame_x64(FEXCore::Core::InternalThreadState* Thread, ArchHelpers::Context::ContextBackup* Context,
                                        FEXCore::Core::CpuStateFrame* Frame, void* ucontext) {
-#if defined(ARCHITECTURE_wasm64)
-  auto guest_uctx_storage = CopyGuestObject<FEXCore::x86_64::ucontext_t>(Context->UContextLocation);
-  auto* guest_uctx = &guest_uctx_storage;
-  Context->sa_mask = GetGuestSignalMask(guest_uctx->uc_sigmask);
-#else
   auto* guest_uctx = reinterpret_cast<FEXCore::x86_64::ucontext_t*>(Context->UContextLocation);
-#endif
-#if defined(ARCHITECTURE_wasm64)
-  static_cast<void>(ucontext);
-#endif
   [[maybe_unused]] auto* guest_siginfo = reinterpret_cast<siginfo_t*>(Context->SigInfoLocation);
 
   // If the guest modified the RIP then we need to take special precautions here
-#if defined(ARCHITECTURE_wasm64)
-  const bool RestoreGuestState = true;
-#else
-  const bool RestoreGuestState = Context->OriginalRIP != guest_uctx->uc_mcontext.gregs[FEXCore::x86_64::FEX_REG_RIP] || Context->FaultToTopAndGeneratedException;
-#endif
-  if (RestoreGuestState) {
+  if (Context->OriginalRIP != guest_uctx->uc_mcontext.gregs[FEXCore::x86_64::FEX_REG_RIP] || Context->FaultToTopAndGeneratedException) {
 
     // Restore previous `InSyscallInfo` structure.
     Frame->InSyscallInfo = Context->InSyscallInfo;
 
     // Hack! Go back to the top of the dispatcher top
     // This is only safe inside the JIT rather than anything outside of it
-#if !defined(ARCHITECTURE_wasm64)
     ArchHelpers::Context::SetPc(ucontext, Config.AbsoluteLoopTopAddressFillSRA);
     ArchHelpers::Context::SetFillSRASingleInst(ucontext, false);
     // Set our state register to point to our guest thread data
     ArchHelpers::Context::SetState(ucontext, reinterpret_cast<uint64_t>(Frame));
-#endif
 
     Frame->State.rip = guest_uctx->uc_mcontext.gregs[FEXCore::x86_64::FEX_REG_RIP];
 
@@ -236,16 +171,7 @@ void SignalDelegator::RestoreFrame_x64(FEXCore::Core::InternalThreadState* Threa
     COPY_REG(RCX);
     COPY_REG(RSP);
 #undef COPY_REG
-#if defined(ARCHITECTURE_wasm64)
-    FEXCore::x86_64::xstate xstate_storage {};
-    const size_t xstate_size = SupportsAVX ? sizeof(xstate_storage) : sizeof(xstate_storage.fpstate);
-    if (FEXWasmCopyFromUser(&xstate_storage, guest_uctx->uc_mcontext.fpregs, xstate_size) != 0) {
-      ERROR_AND_DIE_FMT("Guest x86-64 floating-point context is outside readable Wasm linear memory");
-    }
-    auto* xstate = &xstate_storage;
-#else
     auto* xstate = reinterpret_cast<FEXCore::x86_64::xstate*>(guest_uctx->uc_mcontext.fpregs);
-#endif
     auto* fpstate = &xstate->fpstate;
 
     if (SupportsAVX) {
@@ -269,9 +195,6 @@ void SignalDelegator::RestoreFrame_x64(FEXCore::Core::InternalThreadState* Threa
     Frame->State.flags[FEXCore::X86State::X87FLAG_C2_LOC] = (fpstate->fsw >> 10) & 1;
     Frame->State.flags[FEXCore::X86State::X87FLAG_C3_LOC] = (fpstate->fsw >> 14) & 1;
     Frame->State.flags[FEXCore::X86State::X87FLAG_TOP_LOC] = (fpstate->fsw >> 11) & 0b111;
-#if defined(ARCHITECTURE_wasm64)
-    FEXCore::CPU::RestoreWasmX87AdditionalStatus(Frame->State.flags, fpstate->fsw);
-#endif
 
     // Copy float registers
     const uint16_t CurrentOffset = Frame->State.flags[FEXCore::X86State::X87FLAG_TOP_LOC];
@@ -284,37 +207,18 @@ void SignalDelegator::RestoreFrame_x64(FEXCore::Core::InternalThreadState* Threa
 
 void SignalDelegator::RestoreFrame_ia32(FEXCore::Core::InternalThreadState* Thread, ArchHelpers::Context::ContextBackup* Context,
                                         FEXCore::Core::CpuStateFrame* Frame, void* ucontext) {
-#if defined(ARCHITECTURE_wasm64)
-  auto guest_uctx_storage = CopyGuestObject<SigFrame_i32>(Context->UContextLocation);
-  auto* guest_uctx = &guest_uctx_storage;
-  static_assert(sizeof(guest_uctx->sc.oldmask) == sizeof(uint32_t));
-  static_assert(sizeof(guest_uctx->extramask[0]) == sizeof(uint32_t));
-  Context->sa_mask = FilterGuestSignalMask(static_cast<uint64_t>(guest_uctx->sc.oldmask) |
-                                           (static_cast<uint64_t>(guest_uctx->extramask[0]) << 32));
-#else
   SigFrame_i32* guest_uctx = reinterpret_cast<SigFrame_i32*>(Context->UContextLocation);
-#endif
-#if defined(ARCHITECTURE_wasm64)
-  static_cast<void>(ucontext);
-#endif
   // If the guest modified the RIP then we need to take special precautions here
-#if defined(ARCHITECTURE_wasm64)
-  const bool RestoreGuestState = true;
-#else
-  const bool RestoreGuestState = Context->OriginalRIP != guest_uctx->sc.ip || Context->FaultToTopAndGeneratedException;
-#endif
-  if (RestoreGuestState) {
+  if (Context->OriginalRIP != guest_uctx->sc.ip || Context->FaultToTopAndGeneratedException) {
     // Restore previous `InSyscallInfo` structure.
     Frame->InSyscallInfo = Context->InSyscallInfo;
 
     // Hack! Go back to the top of the dispatcher top
     // This is only safe inside the JIT rather than anything outside of it
-#if !defined(ARCHITECTURE_wasm64)
     ArchHelpers::Context::SetPc(ucontext, Config.AbsoluteLoopTopAddressFillSRA);
     ArchHelpers::Context::SetFillSRASingleInst(ucontext, false);
     // Set our state register to point to our guest thread data
     ArchHelpers::Context::SetState(ucontext, reinterpret_cast<uint64_t>(Frame));
-#endif
 
     // XXX: Full context setting
     CTX->SetFlagsFromCompactedEFLAGS(Thread, guest_uctx->sc.flags);
@@ -344,16 +248,7 @@ void SignalDelegator::RestoreFrame_ia32(FEXCore::Core::InternalThreadState* Thre
     COPY_REG(RCX, cx);
     COPY_REG(RSP, sp);
 #undef COPY_REG
-#if defined(ARCHITECTURE_wasm64)
-    FEXCore::x86::xstate xstate_storage {};
-    const size_t xstate_size = SupportsAVX ? sizeof(xstate_storage) : sizeof(xstate_storage.fpstate);
-    if (FEXWasmCopyFromUser(&xstate_storage, reinterpret_cast<const void*>(static_cast<uint64_t>(guest_uctx->sc.fpstate)), xstate_size) != 0) {
-      ERROR_AND_DIE_FMT("Guest i386 floating-point context is outside readable Wasm linear memory");
-    }
-    auto* xstate = &xstate_storage;
-#else
     auto* xstate = reinterpret_cast<FEXCore::x86::xstate*>(guest_uctx->sc.fpstate);
-#endif
     auto* fpstate = &xstate->fpstate;
 
     // Extended XMM state
@@ -377,9 +272,6 @@ void SignalDelegator::RestoreFrame_ia32(FEXCore::Core::InternalThreadState* Thre
     Frame->State.flags[FEXCore::X86State::X87FLAG_C2_LOC] = (fpstate->fsw >> 10) & 1;
     Frame->State.flags[FEXCore::X86State::X87FLAG_C3_LOC] = (fpstate->fsw >> 14) & 1;
     Frame->State.flags[FEXCore::X86State::X87FLAG_TOP_LOC] = (fpstate->fsw >> 11) & 0b111;
-#if defined(ARCHITECTURE_wasm64)
-    FEXCore::CPU::RestoreWasmX87AdditionalStatus(Frame->State.flags, fpstate->fsw);
-#endif
 
     // Copy float registers
     const uint16_t CurrentOffset = Frame->State.flags[FEXCore::X86State::X87FLAG_TOP_LOC];
@@ -393,35 +285,19 @@ void SignalDelegator::RestoreFrame_ia32(FEXCore::Core::InternalThreadState* Thre
 
 void SignalDelegator::RestoreRTFrame_ia32(FEXCore::Core::InternalThreadState* Thread, ArchHelpers::Context::ContextBackup* Context,
                                           FEXCore::Core::CpuStateFrame* Frame, void* ucontext) {
-#if defined(ARCHITECTURE_wasm64)
-  auto guest_uctx_storage = CopyGuestObject<RTSigFrame_i32>(Context->UContextLocation);
-  auto* guest_uctx = &guest_uctx_storage;
-  Context->sa_mask = GetGuestSignalMask(guest_uctx->uc.uc_sigmask);
-#else
   RTSigFrame_i32* guest_uctx = reinterpret_cast<RTSigFrame_i32*>(Context->UContextLocation);
-#endif
-#if defined(ARCHITECTURE_wasm64)
-  static_cast<void>(ucontext);
-#endif
   // If the guest modified the RIP then we need to take special precautions here
-#if defined(ARCHITECTURE_wasm64)
-  const bool RestoreGuestState = true;
-#else
-  const bool RestoreGuestState = Context->OriginalRIP != guest_uctx->uc.uc_mcontext.gregs[FEXCore::x86::FEX_REG_EIP] || Context->FaultToTopAndGeneratedException;
-#endif
-  if (RestoreGuestState) {
+  if (Context->OriginalRIP != guest_uctx->uc.uc_mcontext.gregs[FEXCore::x86::FEX_REG_EIP] || Context->FaultToTopAndGeneratedException) {
 
     // Restore previous `InSyscallInfo` structure.
     Frame->InSyscallInfo = Context->InSyscallInfo;
 
     // Hack! Go back to the top of the dispatcher top
     // This is only safe inside the JIT rather than anything outside of it
-#if !defined(ARCHITECTURE_wasm64)
     ArchHelpers::Context::SetPc(ucontext, Config.AbsoluteLoopTopAddressFillSRA);
     ArchHelpers::Context::SetFillSRASingleInst(ucontext, false);
     // Set our state register to point to our guest thread data
     ArchHelpers::Context::SetState(ucontext, reinterpret_cast<uint64_t>(Frame));
-#endif
 
     // XXX: Full context setting
     CTX->SetFlagsFromCompactedEFLAGS(Thread, guest_uctx->uc.uc_mcontext.gregs[FEXCore::x86::FEX_REG_EFL]);
@@ -451,16 +327,7 @@ void SignalDelegator::RestoreRTFrame_ia32(FEXCore::Core::InternalThreadState* Th
     COPY_REG(RCX);
     COPY_REG(RSP);
 #undef COPY_REG
-#if defined(ARCHITECTURE_wasm64)
-    FEXCore::x86::xstate xstate_storage {};
-    const size_t xstate_size = SupportsAVX ? sizeof(xstate_storage) : sizeof(xstate_storage.fpstate);
-    if (FEXWasmCopyFromUser(&xstate_storage, reinterpret_cast<const void*>(static_cast<uint64_t>(guest_uctx->uc.uc_mcontext.fpregs)), xstate_size) != 0) {
-      ERROR_AND_DIE_FMT("Guest i386 realtime floating-point context is outside readable Wasm linear memory");
-    }
-    auto* xstate = &xstate_storage;
-#else
     auto* xstate = reinterpret_cast<FEXCore::x86::xstate*>(guest_uctx->uc.uc_mcontext.fpregs);
-#endif
     auto* fpstate = &xstate->fpstate;
 
     // Extended XMM state
@@ -484,9 +351,6 @@ void SignalDelegator::RestoreRTFrame_ia32(FEXCore::Core::InternalThreadState* Th
     Frame->State.flags[FEXCore::X86State::X87FLAG_C2_LOC] = (fpstate->fsw >> 10) & 1;
     Frame->State.flags[FEXCore::X86State::X87FLAG_C3_LOC] = (fpstate->fsw >> 14) & 1;
     Frame->State.flags[FEXCore::X86State::X87FLAG_TOP_LOC] = (fpstate->fsw >> 11) & 0b111;
-#if defined(ARCHITECTURE_wasm64)
-    FEXCore::CPU::RestoreWasmX87AdditionalStatus(Frame->State.flags, fpstate->fsw);
-#endif
 
     // Copy float registers
     const uint16_t CurrentOffset = Frame->State.flags[FEXCore::X86State::X87FLAG_TOP_LOC];
@@ -501,9 +365,6 @@ void SignalDelegator::RestoreRTFrame_ia32(FEXCore::Core::InternalThreadState* Th
 uint64_t SignalDelegator::SetupFrame_x64(FEXCore::Core::InternalThreadState* Thread, ArchHelpers::Context::ContextBackup* ContextBackup,
                                          FEXCore::Core::CpuStateFrame* Frame, int Signal, siginfo_t* HostSigInfo, void* ucontext,
                                          GuestSigAction* GuestAction, stack_t* GuestStack, uint64_t NewGuestSP, const uint32_t eflags) {
-#if defined(ARCHITECTURE_wasm64)
-  const uint64_t OriginalGuestSP = NewGuestSP;
-#endif
 
   // Back up past the redzone, which is 128bytes
   // 32-bit doesn't have a redzone
@@ -523,25 +384,6 @@ uint64_t SignalDelegator::SetupFrame_x64(FEXCore::Core::InternalThreadState* Thr
 
   uint64_t HostStackLocation = NewGuestSP;
 
-#if defined(ARCHITECTURE_wasm64)
-  if (SupportsAVX) {
-    NewGuestSP -= sizeof(FEXCore::x86_64::xstate);
-    NewGuestSP = FEXCore::AlignDown(NewGuestSP, std::max<size_t>(alignof(FEXCore::x86_64::xstate), 64));
-  } else {
-    NewGuestSP -= sizeof(FEXCore::x86_64::_libc_fpstate);
-    NewGuestSP = FEXCore::AlignDown(NewGuestSP, std::max<size_t>(alignof(FEXCore::x86_64::_libc_fpstate), 16));
-  }
-
-  uint64_t FPStateLocation = NewGuestSP;
-
-  NewGuestSP -= sizeof(siginfo_t);
-  NewGuestSP = FEXCore::AlignDown(NewGuestSP, alignof(siginfo_t));
-  uint64_t SigInfoLocation = NewGuestSP;
-
-  NewGuestSP -= sizeof(FEXCore::x86_64::ucontext_t);
-  NewGuestSP = FEXCore::AlignDown(NewGuestSP, std::max<size_t>(alignof(FEXCore::x86_64::ucontext_t), 16));
-  uint64_t UContextLocation = NewGuestSP;
-#else
   if (SupportsAVX) {
     NewGuestSP -= sizeof(FEXCore::x86_64::xstate);
     NewGuestSP = FEXCore::AlignDown(NewGuestSP, alignof(FEXCore::x86_64::xstate));
@@ -559,53 +401,22 @@ uint64_t SignalDelegator::SetupFrame_x64(FEXCore::Core::InternalThreadState* Thr
   NewGuestSP -= sizeof(FEXCore::x86_64::ucontext_t);
   NewGuestSP = FEXCore::AlignDown(NewGuestSP, alignof(FEXCore::x86_64::ucontext_t));
   uint64_t UContextLocation = NewGuestSP;
-#endif
 
-#if defined(ARCHITECTURE_wasm64)
-  if (UContextLocation < sizeof(uint64_t)) {
-    ERROR_AND_DIE_FMT("Guest x86-64 signal frame address underflowed");
-  }
-  const uint64_t FrameStart = UContextLocation - sizeof(uint64_t);
-  if (OriginalGuestSP < 128 || FrameStart < ContextBackup->GuestStackLowerBound ||
-      HostStackLocation > std::numeric_limits<uint64_t>::max() - sizeof(uint64_t)) {
-    ERROR_AND_DIE_FMT("Guest x86-64 signal frame is outside its stack bounds");
-  }
-  const uint64_t FrameEnd = HostStackLocation + sizeof(uint64_t);
-  if (FrameEnd < FrameStart || FrameEnd > OriginalGuestSP - 128 || FrameEnd - FrameStart > std::numeric_limits<size_t>::max()) {
-    ERROR_AND_DIE_FMT("Guest x86-64 signal frame layout overflowed");
-  }
-
-  alignas(16) FEXCore::x86_64::ucontext_t ucontext_storage {};
-  siginfo_t siginfo_storage {};
-  alignas(64) FEXCore::x86_64::xstate xstate_storage {};
-  auto* guest_uctx = &ucontext_storage;
-  auto* guest_siginfo = &siginfo_storage;
-#else
   ContextBackup->FPStateLocation = FPStateLocation;
   ContextBackup->UContextLocation = UContextLocation;
   ContextBackup->SigInfoLocation = SigInfoLocation;
 
   FEXCore::x86_64::ucontext_t* guest_uctx = reinterpret_cast<FEXCore::x86_64::ucontext_t*>(UContextLocation);
   siginfo_t* guest_siginfo = reinterpret_cast<siginfo_t*>(SigInfoLocation);
-#endif
-#if defined(ARCHITECTURE_wasm64)
-  SetGuestSignalMask(guest_uctx->uc_sigmask, ContextBackup->sa_mask);
-#endif
   // Store where the host context lives in the guest stack.
-#if !defined(ARCHITECTURE_wasm64)
   *(uint64_t*)HostStackLocation = (uint64_t)ContextBackup;
-#endif
 
   // We have extended float information
   guest_uctx->uc_flags = FEXCore::x86_64::UC_FP_XSTATE | FEXCore::x86_64::UC_SIGCONTEXT_SS | FEXCore::x86_64::UC_STRICT_RESTORE_SS;
 
   // Pointer to where the fpreg memory is
   guest_uctx->uc_mcontext.fpregs = reinterpret_cast<FEXCore::x86_64::_libc_fpstate*>(FPStateLocation);
-#if defined(ARCHITECTURE_wasm64)
-  auto* xstate = &xstate_storage;
-#else
   auto* xstate = reinterpret_cast<FEXCore::x86_64::xstate*>(FPStateLocation);
-#endif
   SetXStateInfo(xstate, SupportsAVX);
 
   guest_uctx->uc_mcontext.gregs[FEXCore::x86_64::FEX_REG_RIP] = ContextBackup->OriginalRIP;
@@ -627,23 +438,14 @@ uint64_t SignalDelegator::SetupFrame_x64(FEXCore::Core::InternalThreadState* Thr
 
     // Overwrite si_code and si_addr
     guest_siginfo->si_code = Thread->CurrentFrame->SynchronousFaultData.si_code;
-#ifdef ARCHITECTURE_wasm64
-    guest_siginfo->si_addr = HostSigInfo->si_addr;
-#else
     guest_siginfo->si_addr = reinterpret_cast<void*>(ContextBackup->OriginalRIP);
-#endif
     Signal = Frame->SynchronousFaultData.Signal;
   } else {
     guest_uctx->uc_mcontext.gregs[FEXCore::x86_64::FEX_REG_TRAPNO] = ConvertSignalToTrapNo(Signal, HostSigInfo);
     guest_uctx->uc_mcontext.gregs[FEXCore::x86_64::FEX_REG_ERR] = ConvertSignalToError(ucontext, Signal, HostSigInfo);
   }
   guest_uctx->uc_mcontext.gregs[FEXCore::x86_64::FEX_REG_OLDMASK] = 0;
-#ifdef ARCHITECTURE_wasm64
-  guest_uctx->uc_mcontext.gregs[FEXCore::x86_64::FEX_REG_CR2] =
-    ContextBackup->FaultToTopAndGeneratedException && Frame->SynchronousFaultData.TrapNo == 14 ? Frame->WasmMemoryFaultAddress : 0;
-#else
   guest_uctx->uc_mcontext.gregs[FEXCore::x86_64::FEX_REG_CR2] = 0;
-#endif
 
 #define COPY_REG(x) guest_uctx->uc_mcontext.gregs[FEXCore::x86_64::FEX_REG_##x] = Frame->State.gregs[FEXCore::X86State::REG_##x];
   COPY_REG(R8);
@@ -691,41 +493,11 @@ uint64_t SignalDelegator::SetupFrame_x64(FEXCore::Core::InternalThreadState* Thr
   fpstate->fsw = (Frame->State.flags[FEXCore::X86State::X87FLAG_TOP_LOC] << 11) | (Frame->State.flags[FEXCore::X86State::X87FLAG_C0_LOC] << 8) |
                  (Frame->State.flags[FEXCore::X86State::X87FLAG_C1_LOC] << 9) | (Frame->State.flags[FEXCore::X86State::X87FLAG_C2_LOC] << 10) |
                  (Frame->State.flags[FEXCore::X86State::X87FLAG_C3_LOC] << 14) | Frame->State.flags[FEXCore::X86State::X87FLAG_IE_LOC];
-#if defined(ARCHITECTURE_wasm64)
-  fpstate->fsw |= FEXCore::CPU::SaveWasmX87AdditionalStatus(Frame->State.flags);
-#endif
 
   // Copy over signal stack information
   guest_uctx->uc_stack.ss_flags = GuestStack->ss_flags;
   guest_uctx->uc_stack.ss_sp = GuestStack->ss_sp;
   guest_uctx->uc_stack.ss_size = GuestStack->ss_size;
-
-#if defined(ARCHITECTURE_wasm64)
-  const FEX::HLE::WasmSignalFrame64Layout Layout {
-    .GuestStackLowerBound = ContextBackup->GuestStackLowerBound,
-    .OriginalGuestSP = OriginalGuestSP,
-    .FrameStart = FrameStart,
-    .FrameEnd = FrameEnd,
-    .RestorerLocation = FrameStart,
-    .RestorerValue = GuestAction->restorer ? reinterpret_cast<uint64_t>(GuestAction->restorer) : 0,
-    .UContextLocation = UContextLocation,
-    .SigInfoLocation = SigInfoLocation,
-    .FPStateLocation = FPStateLocation,
-    .HostStackLocation = HostStackLocation,
-  };
-  const void* FPStateImage = SupportsAVX ? static_cast<const void*>(&xstate_storage) : static_cast<const void*>(&xstate_storage.fpstate);
-  const std::size_t FPStateSize = SupportsAVX ? sizeof(xstate_storage) : sizeof(xstate_storage.fpstate);
-  const int FrameWriteError = FEXWasmCommitSignalFrame64(Frame, &Layout, guest_uctx, sizeof(*guest_uctx), guest_siginfo,
-                                                         sizeof(*guest_siginfo), FPStateImage, FPStateSize);
-  if (FrameWriteError != 0) {
-    ERROR_AND_DIE_FMT("Failed to write guest x86-64 signal frame: errno={}", FrameWriteError);
-  }
-
-  ContextBackup->FPStateLocation = FPStateLocation;
-  ContextBackup->UContextLocation = UContextLocation;
-  ContextBackup->SigInfoLocation = SigInfoLocation;
-  NewGuestSP = FrameStart;
-#endif
 
   // Apparently RAX is always set to zero in case of badly misbehaving C applications and variadics.
   Frame->State.gregs[FEXCore::X86State::REG_RAX] = 0;
@@ -737,7 +509,6 @@ uint64_t SignalDelegator::SetupFrame_x64(FEXCore::Core::InternalThreadState* Thr
   // The host is required to provide us a restorer.
   // If the guest didn't provide a restorer then the application should fail with a SIGSEGV.
   // TODO: Emulate SIGSEGV when the guest doesn't provide a restorer.
-#if !defined(ARCHITECTURE_wasm64)
   NewGuestSP -= 8;
   if (GuestAction->restorer) {
     *(uint64_t*)NewGuestSP = (uint64_t)GuestAction->restorer;
@@ -745,7 +516,6 @@ uint64_t SignalDelegator::SetupFrame_x64(FEXCore::Core::InternalThreadState* Thr
     // XXX: Emulate SIGSEGV here
     // *(uint64_t*)NewGuestSP = SignalReturn;
   }
-#endif
 
   return NewGuestSP;
 }
@@ -753,9 +523,6 @@ uint64_t SignalDelegator::SetupFrame_x64(FEXCore::Core::InternalThreadState* Thr
 uint64_t SignalDelegator::SetupFrame_ia32(FEXCore::Core::InternalThreadState* Thread, ArchHelpers::Context::ContextBackup* ContextBackup,
                                           FEXCore::Core::CpuStateFrame* Frame, int Signal, siginfo_t* HostSigInfo, void* ucontext,
                                           GuestSigAction* GuestAction, stack_t* GuestStack, uint64_t NewGuestSP, const uint32_t eflags) {
-#if defined(ARCHITECTURE_wasm64)
-  const uint64_t OriginalGuestSP = NewGuestSP;
-#endif
 
   const uint64_t SignalReturn = reinterpret_cast<uint64_t>(VDSOPointers.VDSO_kernel_sigreturn);
 
@@ -778,53 +545,17 @@ uint64_t SignalDelegator::SetupFrame_ia32(FEXCore::Core::InternalThreadState* Th
   NewGuestSP = FEXCore::AlignDown(NewGuestSP, alignof(SigFrame_i32));
   uint64_t SigFrameLocation = NewGuestSP;
 
-#if defined(ARCHITECTURE_wasm64)
-  constexpr size_t MaxNonRealtimeSignalFrameSize = sizeof(SigFrame_i32) + sizeof(FEXCore::x86::xstate) + sizeof(uint64_t) +
-                                                   alignof(SigFrame_i32) - 1 + alignof(FEXCore::x86::xstate) - 1 + alignof(uint64_t) - 1;
-  static_assert(MaxNonRealtimeSignalFrameSize <= FEX::HLE::WasmSignalFrame32ScratchSize);
-  if (OriginalGuestSP > UINT32_MAX || HostStackLocation > std::numeric_limits<uint64_t>::max() - sizeof(uint64_t) ||
-      HostStackLocation + sizeof(uint64_t) > OriginalGuestSP) {
-    ERROR_AND_DIE_FMT("Guest x86-32 signal frame is outside its address range");
-  }
-  const uint64_t FrameEnd = HostStackLocation + sizeof(uint64_t);
-  SigFrame_i32 guest_frame_storage {};
-  alignas(64) FEXCore::x86::xstate xstate_storage {};
-  auto* guest_uctx = &guest_frame_storage;
-  auto* xstate = &xstate_storage;
-  const auto RequireGuestAddress32 = [](uint64_t Address) -> uint32_t {
-    if (Address > UINT32_MAX) {
-      ERROR_AND_DIE_FMT("Guest x86-32 signal frame contains an address above 32 bits");
-    }
-    return static_cast<uint32_t>(Address);
-  };
-#else
   ContextBackup->FPStateLocation = FPStateLocation;
   ContextBackup->UContextLocation = SigFrameLocation;
   ContextBackup->SigInfoLocation = 0;
 
   SigFrame_i32* guest_uctx = reinterpret_cast<SigFrame_i32*>(SigFrameLocation);
-#endif
-#if defined(ARCHITECTURE_wasm64)
-  static_assert(sizeof(guest_uctx->sc.oldmask) == sizeof(uint32_t));
-  static_assert(sizeof(guest_uctx->extramask[0]) == sizeof(uint32_t));
-  const uint64_t GuestMask = FilterGuestSignalMask(ContextBackup->sa_mask);
-  guest_uctx->sc.oldmask = static_cast<uint32_t>(GuestMask);
-  guest_uctx->extramask[0] = static_cast<uint32_t>(GuestMask >> 32);
-#endif
   // Store where the host context lives in the guest stack.
-#if !defined(ARCHITECTURE_wasm64)
   *(uint64_t*)HostStackLocation = (uint64_t)ContextBackup;
-#endif
 
   // Pointer to where the fpreg memory is
-#if defined(ARCHITECTURE_wasm64)
-  guest_uctx->sc.fpstate = RequireGuestAddress32(FPStateLocation);
-#else
   guest_uctx->sc.fpstate = static_cast<uint32_t>(FPStateLocation);
-#endif
-#if !defined(ARCHITECTURE_wasm64)
   auto* xstate = reinterpret_cast<FEXCore::x86::xstate*>(FPStateLocation);
-#endif
   SetXStateInfo(xstate, SupportsAVX);
 
   guest_uctx->sc.cs = Frame->State.cs_idx;
@@ -846,11 +577,6 @@ uint64_t SignalDelegator::SetupFrame_ia32(FEXCore::Core::InternalThreadState* Th
   guest_uctx->sc.ip = ContextBackup->OriginalRIP;
   guest_uctx->sc.flags = eflags;
   guest_uctx->sc.sp_at_signal = 0;
-#if defined(ARCHITECTURE_wasm64)
-  guest_uctx->sc.cr2 = ContextBackup->FaultToTopAndGeneratedException && Frame->SynchronousFaultData.TrapNo == 14 ?
-                         static_cast<uint32_t>(Frame->WasmMemoryFaultAddress) :
-                         0;
-#endif
 
 #define COPY_REG(x, y) guest_uctx->sc.x = Frame->State.gregs[FEXCore::X86State::REG_##y];
   COPY_REG(di, RDI);
@@ -890,9 +616,6 @@ uint64_t SignalDelegator::SetupFrame_ia32(FEXCore::Core::InternalThreadState* Th
   fpstate->fsw = (Frame->State.flags[FEXCore::X86State::X87FLAG_TOP_LOC] << 11) | (Frame->State.flags[FEXCore::X86State::X87FLAG_C0_LOC] << 8) |
                  (Frame->State.flags[FEXCore::X86State::X87FLAG_C1_LOC] << 9) | (Frame->State.flags[FEXCore::X86State::X87FLAG_C2_LOC] << 10) |
                  (Frame->State.flags[FEXCore::X86State::X87FLAG_C3_LOC] << 14) | Frame->State.flags[FEXCore::X86State::X87FLAG_IE_LOC];
-#if defined(ARCHITECTURE_wasm64)
-  fpstate->fsw |= FEXCore::CPU::SaveWasmX87AdditionalStatus(Frame->State.flags);
-#endif
   fpstate->ftw = FEXCore::FPState::ConvertFromAbridgedFTW(fpstate->fsw, Frame->State.mm, Frame->State.AbridgedFTW);
 
   // Curiously non-rt signals don't support altstack. So that state doesn't exist here.
@@ -913,39 +636,12 @@ uint64_t SignalDelegator::SetupFrame_ia32(FEXCore::Core::InternalThreadState* Th
   // 32-bit Guest can provide its own restorer or we need to provide our own.
   // On a real host this restorer will live in VDSO.
   const bool HasRestorer = (GuestAction->sa_flags & X86_SA_RESTORER) == X86_SA_RESTORER;
-#if defined(ARCHITECTURE_wasm64)
-  const uint64_t RestorerAddress = HasRestorer ? reinterpret_cast<uint64_t>(GuestAction->restorer) : SignalReturn;
-  guest_uctx->pretcode = RequireGuestAddress32(RestorerAddress);
-#else
   if (HasRestorer) {
     guest_uctx->pretcode = (uint32_t)(uint64_t)GuestAction->restorer;
   } else {
     guest_uctx->pretcode = SignalReturn;
     LOGMAN_THROW_A_FMT(SignalReturn < 0x1'0000'0000ULL, "This needs to be below 4GB");
   }
-#endif
-
-#if defined(ARCHITECTURE_wasm64)
-  const FEX::HLE::WasmSignalFrame32Layout Layout {
-    .GuestStackLowerBound = ContextBackup->GuestStackLowerBound,
-    .OriginalGuestSP = OriginalGuestSP,
-    .FrameStart = SigFrameLocation,
-    .FrameEnd = FrameEnd,
-    .FPStateLocation = FPStateLocation,
-    .HostStackLocation = HostStackLocation,
-  };
-  const void* FPStateImage = SupportsAVX ? static_cast<const void*>(&xstate_storage) : static_cast<const void*>(&xstate_storage.fpstate);
-  const std::size_t FPStateSize = SupportsAVX ? sizeof(xstate_storage) : sizeof(xstate_storage.fpstate);
-  const int FrameWriteError = FEXWasmCommitSignalFrame32(Frame, &Layout, guest_uctx, sizeof(*guest_uctx), FPStateImage, FPStateSize);
-  if (FrameWriteError != 0) {
-    ERROR_AND_DIE_FMT("Failed to write guest x86-32 signal frame: errno={}", FrameWriteError);
-  }
-
-  ContextBackup->FPStateLocation = FPStateLocation;
-  ContextBackup->UContextLocation = SigFrameLocation;
-  ContextBackup->SigInfoLocation = 0;
-  NewGuestSP = SigFrameLocation;
-#endif
 
   // Support regparm=3
   Frame->State.gregs[FEXCore::X86State::REG_RAX] = Signal;
@@ -958,9 +654,6 @@ uint64_t SignalDelegator::SetupFrame_ia32(FEXCore::Core::InternalThreadState* Th
 uint64_t SignalDelegator::SetupRTFrame_ia32(FEXCore::Core::InternalThreadState* Thread, ArchHelpers::Context::ContextBackup* ContextBackup,
                                             FEXCore::Core::CpuStateFrame* Frame, int Signal, siginfo_t* HostSigInfo, void* ucontext,
                                             GuestSigAction* GuestAction, stack_t* GuestStack, uint64_t NewGuestSP, const uint32_t eflags) {
-#if defined(ARCHITECTURE_wasm64)
-  const uint64_t OriginalGuestSP = NewGuestSP;
-#endif
 
   const uint64_t SignalReturn = reinterpret_cast<uint64_t>(VDSOPointers.VDSO_kernel_rt_sigreturn);
 
@@ -979,63 +672,25 @@ uint64_t SignalDelegator::SetupRTFrame_ia32(FEXCore::Core::InternalThreadState* 
 
   uint64_t FPStateLocation = NewGuestSP;
 
-#if defined(ARCHITECTURE_wasm64)
-  NewGuestSP = FEXCore::AlignDown(NewGuestSP - sizeof(RTSigFrame_i32) + 4, 16) - 4;
-#else
   NewGuestSP -= sizeof(RTSigFrame_i32);
   NewGuestSP = FEXCore::AlignDown(NewGuestSP, alignof(RTSigFrame_i32));
-#endif
 
   uint64_t SigFrameLocation = NewGuestSP;
-#if defined(ARCHITECTURE_wasm64)
-  constexpr size_t MaxRealtimeSignalFrameSize = sizeof(RTSigFrame_i32) + sizeof(FEXCore::x86::xstate) + sizeof(uint64_t) +
-                                                15 + alignof(FEXCore::x86::xstate) - 1 + alignof(uint64_t) - 1;
-  static_assert(MaxRealtimeSignalFrameSize <= FEX::HLE::WasmSignalFrame32ScratchSize);
-  if (OriginalGuestSP > UINT32_MAX || SigFrameLocation > UINT32_MAX || FPStateLocation > UINT32_MAX ||
-      HostStackLocation > std::numeric_limits<uint64_t>::max() - sizeof(uint64_t) || HostStackLocation + sizeof(uint64_t) > OriginalGuestSP) {
-    ERROR_AND_DIE_FMT("Guest x86-32 realtime signal frame is outside its address range");
-  }
-  const uint64_t FrameEnd = HostStackLocation + sizeof(uint64_t);
-  RTSigFrame_i32 guest_frame_storage {0, 0, 0, 0, FEXCore::x86::siginfo_t {::siginfo_t {}}, {}, {}};
-  alignas(64) FEXCore::x86::xstate xstate_storage {};
-  auto* guest_uctx = &guest_frame_storage;
-  auto* xstate = &xstate_storage;
-  const auto RequireGuestAddress32 = [](uint64_t Address) -> uint32_t {
-    if (Address > UINT32_MAX) {
-      ERROR_AND_DIE_FMT("Guest x86-32 realtime signal frame contains an address above 32 bits");
-    }
-    return static_cast<uint32_t>(Address);
-  };
-#else
   RTSigFrame_i32* guest_uctx = reinterpret_cast<RTSigFrame_i32*>(SigFrameLocation);
-#endif
-#if defined(ARCHITECTURE_wasm64)
-  SetGuestSignalMask(guest_uctx->uc.uc_sigmask, ContextBackup->sa_mask);
-#endif
   // Store where the host context lives in the guest stack.
-#if !defined(ARCHITECTURE_wasm64)
   *(uint64_t*)HostStackLocation = (uint64_t)ContextBackup;
-#endif
 
-#if !defined(ARCHITECTURE_wasm64)
   ContextBackup->FPStateLocation = FPStateLocation;
   ContextBackup->UContextLocation = SigFrameLocation;
   ContextBackup->SigInfoLocation = 0; // Part of frame.
-#endif
 
   // We have extended float information
   guest_uctx->uc.uc_flags = FEXCore::x86::UC_FP_XSTATE;
   guest_uctx->uc.uc_link = 0;
 
   // Pointer to where the fpreg memory is
-#if defined(ARCHITECTURE_wasm64)
-  guest_uctx->uc.uc_mcontext.fpregs = RequireGuestAddress32(FPStateLocation);
-#else
   guest_uctx->uc.uc_mcontext.fpregs = static_cast<uint32_t>(FPStateLocation);
-#endif
-#if !defined(ARCHITECTURE_wasm64)
   auto* xstate = reinterpret_cast<FEXCore::x86::xstate*>(FPStateLocation);
-#endif
   SetXStateInfo(xstate, SupportsAVX);
 
   guest_uctx->uc.uc_mcontext.gregs[FEXCore::x86::FEX_REG_CS] = Frame->State.cs_idx;
@@ -1058,13 +713,7 @@ uint64_t SignalDelegator::SetupRTFrame_ia32(FEXCore::Core::InternalThreadState* 
   guest_uctx->uc.uc_mcontext.gregs[FEXCore::x86::FEX_REG_EIP] = ContextBackup->OriginalRIP;
   guest_uctx->uc.uc_mcontext.gregs[FEXCore::x86::FEX_REG_EFL] = eflags;
   guest_uctx->uc.uc_mcontext.gregs[FEXCore::x86::FEX_REG_UESP] = Frame->State.gregs[FEXCore::X86State::REG_RSP];
-#ifdef ARCHITECTURE_wasm64
-  guest_uctx->uc.uc_mcontext.cr2 = ContextBackup->FaultToTopAndGeneratedException && Frame->SynchronousFaultData.TrapNo == 14 ?
-                                     static_cast<uint32_t>(Frame->WasmMemoryFaultAddress) :
-                                     0;
-#else
   guest_uctx->uc.uc_mcontext.cr2 = 0;
-#endif
 
 #define COPY_REG(x) guest_uctx->uc.uc_mcontext.gregs[FEXCore::x86::FEX_REG_##x] = Frame->State.gregs[FEXCore::X86State::REG_##x];
   COPY_REG(RDI);
@@ -1104,18 +753,11 @@ uint64_t SignalDelegator::SetupRTFrame_ia32(FEXCore::Core::InternalThreadState* 
   fpstate->fsw = (Frame->State.flags[FEXCore::X86State::X87FLAG_TOP_LOC] << 11) | (Frame->State.flags[FEXCore::X86State::X87FLAG_C0_LOC] << 8) |
                  (Frame->State.flags[FEXCore::X86State::X87FLAG_C1_LOC] << 9) | (Frame->State.flags[FEXCore::X86State::X87FLAG_C2_LOC] << 10) |
                  (Frame->State.flags[FEXCore::X86State::X87FLAG_C3_LOC] << 14) | Frame->State.flags[FEXCore::X86State::X87FLAG_IE_LOC];
-#if defined(ARCHITECTURE_wasm64)
-  fpstate->fsw |= FEXCore::CPU::SaveWasmX87AdditionalStatus(Frame->State.flags);
-#endif
   fpstate->ftw = FEXCore::FPState::ConvertFromAbridgedFTW(fpstate->fsw, Frame->State.mm, Frame->State.AbridgedFTW);
 
   // Copy over signal stack information
   guest_uctx->uc.uc_stack.ss_flags = GuestStack->ss_flags;
-#if defined(ARCHITECTURE_wasm64)
-  guest_uctx->uc.uc_stack.ss_sp = RequireGuestAddress32(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(GuestStack->ss_sp)));
-#else
   guest_uctx->uc.uc_stack.ss_sp = static_cast<uint32_t>(reinterpret_cast<uint64_t>(GuestStack->ss_sp));
-#endif
   guest_uctx->uc.uc_stack.ss_size = GuestStack->ss_size;
 
   // Setup siginfo
@@ -1148,22 +790,12 @@ uint64_t SignalDelegator::SetupRTFrame_ia32(FEXCore::Core::InternalThreadState* 
   case SigInfoLayout::LAYOUT_FAULT:
     // Macro expansion to get the si_addr
     // This is the address trying to be accessed, not the RIP
-#if defined(ARCHITECTURE_wasm64)
-    guest_uctx->info._sifields._sigfault.addr = RequireGuestAddress32(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(HostSigInfo->si_addr)));
-#else
     guest_uctx->info._sifields._sigfault.addr = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(HostSigInfo->si_addr));
-#endif
     break;
   case SigInfoLayout::LAYOUT_FAULT_RIP:
     // Macro expansion to get the si_addr
     // Can't really give a real result here. Pull from the context for now
-#if defined(ARCHITECTURE_wasm64)
-    guest_uctx->info._sifields._sigfault.addr = RequireGuestAddress32(
-      ContextBackup->FaultToTopAndGeneratedException ? static_cast<uint64_t>(reinterpret_cast<uintptr_t>(HostSigInfo->si_addr)) :
-                                                       ContextBackup->OriginalRIP);
-#else
     guest_uctx->info._sifields._sigfault.addr = ContextBackup->OriginalRIP;
-#endif
     break;
   case SigInfoLayout::LAYOUT_CHLD:
     guest_uctx->info._sifields._sigchld.pid = HostSigInfo->si_pid;
@@ -1178,12 +810,7 @@ uint64_t SignalDelegator::SetupRTFrame_ia32(FEXCore::Core::InternalThreadState* 
     guest_uctx->info._sifields._rt.sigval.sival_int = HostSigInfo->si_int;
     break;
   case SigInfoLayout::LAYOUT_SYS:
-#if defined(ARCHITECTURE_wasm64)
-    guest_uctx->info._sifields._sigsys.call_addr =
-      RequireGuestAddress32(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(HostSigInfo->si_call_addr)));
-#else
     guest_uctx->info._sifields._sigsys.call_addr = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(HostSigInfo->si_call_addr));
-#endif
     guest_uctx->info._sifields._sigsys.syscall = HostSigInfo->si_syscall;
     // We need to lie about the architecture here.
     // Otherwise we would expose incorrect information to the guest.
@@ -1195,13 +822,8 @@ uint64_t SignalDelegator::SetupRTFrame_ia32(FEXCore::Core::InternalThreadState* 
 
   // Setup the guest stack context.
   guest_uctx->Signal = Signal;
-#if defined(ARCHITECTURE_wasm64)
-  guest_uctx->pinfo = RequireGuestAddress32(SigFrameLocation + offsetof(RTSigFrame_i32, info));
-  guest_uctx->puc = RequireGuestAddress32(SigFrameLocation + offsetof(RTSigFrame_i32, uc));
-#else
   guest_uctx->pinfo = (uint32_t)(uint64_t)&guest_uctx->info;
   guest_uctx->puc = (uint32_t)(uint64_t)&guest_uctx->uc;
-#endif
 
   // Retcode needs to be bit-exact for debuggers
   constexpr static uint8_t rt_retcode[] = {
@@ -1216,39 +838,12 @@ uint64_t SignalDelegator::SetupRTFrame_ia32(FEXCore::Core::InternalThreadState* 
   // 32-bit Guest can provide its own restorer or we need to provide our own.
   // On a real host this restorer will live in VDSO.
   const bool HasRestorer = (GuestAction->sa_flags & X86_SA_RESTORER) == X86_SA_RESTORER;
-#if defined(ARCHITECTURE_wasm64)
-  const uint64_t RestorerAddress = HasRestorer ? reinterpret_cast<uint64_t>(GuestAction->restorer) : SignalReturn;
-  guest_uctx->pretcode = RequireGuestAddress32(RestorerAddress);
-#else
   if (HasRestorer) {
     guest_uctx->pretcode = (uint32_t)(uint64_t)GuestAction->restorer;
   } else {
     guest_uctx->pretcode = SignalReturn;
     LOGMAN_THROW_A_FMT(SignalReturn < 0x1'0000'0000ULL, "This needs to be below 4GB");
   }
-#endif
-
-#if defined(ARCHITECTURE_wasm64)
-  const FEX::HLE::WasmSignalFrame32Layout FrameLayout {
-    .GuestStackLowerBound = ContextBackup->GuestStackLowerBound,
-    .OriginalGuestSP = OriginalGuestSP,
-    .FrameStart = SigFrameLocation,
-    .FrameEnd = FrameEnd,
-    .FPStateLocation = FPStateLocation,
-    .HostStackLocation = HostStackLocation,
-  };
-  const void* FPStateImage = SupportsAVX ? static_cast<const void*>(&xstate_storage) : static_cast<const void*>(&xstate_storage.fpstate);
-  const std::size_t FPStateSize = SupportsAVX ? sizeof(xstate_storage) : sizeof(xstate_storage.fpstate);
-  const int FrameWriteError = FEXWasmCommitSignalFrame32(Frame, &FrameLayout, guest_uctx, sizeof(*guest_uctx), FPStateImage, FPStateSize);
-  if (FrameWriteError != 0) {
-    ERROR_AND_DIE_FMT("Failed to write guest x86-32 realtime signal frame: errno={}", FrameWriteError);
-  }
-
-  ContextBackup->FPStateLocation = FPStateLocation;
-  ContextBackup->UContextLocation = SigFrameLocation;
-  ContextBackup->SigInfoLocation = 0;
-  NewGuestSP = SigFrameLocation;
-#endif
 
   // Support regparm=3
   Frame->State.gregs[FEXCore::X86State::REG_RAX] = Signal;

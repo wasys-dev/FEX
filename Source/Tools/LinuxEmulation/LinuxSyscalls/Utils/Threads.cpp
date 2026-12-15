@@ -9,16 +9,6 @@
 #include <FEXHeaderUtils/Syscalls.h>
 #include <sys/resource.h>
 
-#ifdef ARCHITECTURE_wasm64
-#include "Wasm64LinuxHooks.h"
-#include <cerrno>
-#include <sched.h>
-#include <signal.h>
-#include <sys/syscall.h>
-#include <time.h>
-#include <unistd.h>
-#endif
-
 namespace FEX::LinuxEmulation::Threads {
 void* StackTracker::AllocateStackObject() {
   std::lock_guard lk {DeadStackPoolMutex};
@@ -122,39 +112,16 @@ void StackTracker::DeallocateStackObjectImmediately(void* Ptr) {
   if (Ptr) {
     RemoveStackFromLivePool(Ptr);
     auto ReadyToBeReaped = AddStackToDeadPool(Ptr);
-    std::atomic_ref<bool>(*ReadyToBeReaped).store(true);
+    *ReadyToBeReaped = true;
   }
 }
 
 [[noreturn]]
 void StackTracker::DeallocateStackObjectAndExit(void* Ptr, int Status) {
-#ifdef ARCHITECTURE_wasm64
-  bool* ReadyToBeReaped {};
-  if (Ptr) {
-    RemoveStackFromLivePool(Ptr);
-    ReadyToBeReaped = AddStackToDeadPool(Ptr);
-  }
-
-  // Keep the stack unavailable until signal handlers are blocked. If the
-  // syscall fails, the assembly exit path deliberately leaves the item unready.
-  uint64_t SignalMask = ~uint64_t {0};
-  const long SignalMaskAddress = static_cast<long>(reinterpret_cast<uintptr_t>(&SignalMask));
-  if (::syscall(static_cast<long>(SYS_rt_sigprocmask), static_cast<long>(SIG_BLOCK), SignalMaskAddress, 0L, 8L, 0L, 0L) != 0) {
-    const int MaskErrno = errno;
-    LogMan::Msg::EFmt("Failed to block signals before retiring a Wasm thread stack; leaving it unavailable (errno {})", MaskErrno);
-    ReadyToBeReaped = nullptr;
-  }
-
-  // This assembly routine publishes Ready before making a raw syscall. It does
-  // not touch the linear C stack after publication because another thread may
-  // immediately reuse it.
-  FEXWasmPublishStackAndExit(ReadyToBeReaped, SYS_exit, Status);
-  FEX_UNREACHABLE;
-#else
   if (Ptr) {
     RemoveStackFromLivePool(Ptr);
     auto ReadyToBeReaped = AddStackToDeadPool(Ptr);
-    std::atomic_ref<bool>(*ReadyToBeReaped).store(true);
+    *ReadyToBeReaped = true;
   }
 
 #ifdef ARCHITECTURE_arm64
@@ -170,15 +137,9 @@ void StackTracker::DeallocateStackObjectAndExit(void* Ptr, int Status) {
                  : "memory", "rdi");
 #endif
   FEX_UNREACHABLE;
-#endif
 }
 
-#if defined(ARCHITECTURE_wasm64)
-static void StackPivotAndCall(void* Arg, FEXCore::Threads::ThreadFunc Func, uint64_t StackPivot) {
-  // The SDK helper restores the previous linear C stack after Func returns.
-  (void)FEXWasmStackPivotAndCall(Arg, Func, StackPivot);
-}
-#elif defined(ARCHITECTURE_arm64)
+#ifdef ARCHITECTURE_arm64
 __attribute__((naked)) static void StackPivotAndCall(void* Arg, FEXCore::Threads::ThreadFunc Func, uint64_t StackPivot) {
   // x0: Arg
   // x1: Function to call
@@ -260,34 +221,12 @@ namespace PThreads {
       if (BlockingSignals) {
         OldMask = HLE::ThreadManager::SetSignalMask(~0ULL);
       }
-#ifdef ARCHITECTURE_wasm64
-      int CreateResult = pthread_create(&Thread, &Attr, InitializeThread, this);
-      // Under Wasm64, an exiting guest thread wakes pthread_join via
-      // ClearGuestTID before its host pthread finishes teardown. Retry
-      // transient EAGAIN while the host worker slot is reclaimed.
-      for (int Retry = 0; CreateResult == EAGAIN && Retry < 200; ++Retry) {
-        ::sched_yield();
-        struct timespec Pause {0, 1000000L};
-        ::nanosleep(&Pause, nullptr);
-        CreateResult = pthread_create(&Thread, &Attr, InitializeThread, this);
-      }
-      if (CreateResult != 0) {
-        STracker->DeallocateStackObjectImmediately(Stack);
-        Stack = nullptr;
-        CreateFailed = true;
-      }
-#else
       pthread_create(&Thread, &Attr, InitializeThread, this);
-#endif
       if (BlockingSignals) {
         HLE::ThreadManager::SetSignalMask(OldMask);
       }
       pthread_attr_destroy(&Attr);
-#ifdef ARCHITECTURE_wasm64
-      if (ThreadName && !CreateFailed) {
-#else
       if (ThreadName) {
-#endif
         pthread_setname_np(Thread, ThreadName);
       }
     }
@@ -308,12 +247,6 @@ namespace PThreads {
     }
 
     bool join(void** ret) override {
-#ifdef ARCHITECTURE_wasm64
-      // musl would wait for this thread's own exit.
-      if (IsSelf()) {
-        return false;
-      }
-#endif
       return pthread_join(Thread, ret) == 0;
     }
 
@@ -366,12 +299,6 @@ namespace PThreads {
       return ThreadObject;
     }
 
-#ifdef ARCHITECTURE_wasm64
-    bool IsCreateFailed() const {
-      return CreateFailed;
-    }
-#endif
-
   private:
     pthread_t Thread;
     StackTracker* STracker;
@@ -379,9 +306,6 @@ namespace PThreads {
     void* UserArg;
     void* Stack {};
     FEXCore::Threads::Flags Flags {};
-#ifdef ARCHITECTURE_wasm64
-    bool CreateFailed {false};
-#endif
 
     // Use FEXCore's UncheckedLongJump to avoid fortification checks.
     // This avoids a false positive since glibc does not understand stack pivots.
@@ -404,7 +328,7 @@ namespace PThreads {
       setpriority(PRIO_PROCESS, FHU::Syscalls::gettid(), 19);
     }
 
-    if (FEX_UNCHECKED_SETJUMP(exit_resolver) == 0) {
+    if (FEXCore::UncheckedLongJump::SetJump(exit_resolver) == 0) {
       Thread->SetupLongJump(&exit_resolver);
       // Run the user function.
       // `Thread` object is dead after this function returns.
@@ -420,14 +344,7 @@ namespace PThreads {
     FEXCore::Allocator::YesIKnowImNotSupposedToUseTheGlibcAllocator::HardDisable();
 
     // Detach to ensure thread teardown occurs.
-#ifdef ARCHITECTURE_wasm64
-    // DestroyThread owns the detach when handling a long-jump exit.
-    if (!LongJumpExit) {
-      Thread->detach();
-    }
-#else
     Thread->detach();
-#endif
 
     if (LongJumpExit) {
       // We have ownership of the thread object. Make sure to clean it up to prevent memory leaks.
@@ -462,15 +379,7 @@ namespace PThreads {
 
   static fextl::unique_ptr<FEXCore::Threads::Thread>
   CreateThread_PThread(FEXCore::Threads::ThreadFunc Func, void* Arg, FEXCore::Threads::Flags Flags, const char* ThreadName) {
-#ifdef ARCHITECTURE_wasm64
-    auto ThreadObj = fextl::make_unique<PThread>(STracker, Func, Arg, Flags, ThreadName);
-    if (ThreadObj->IsCreateFailed()) {
-      return nullptr;
-    }
-    return ThreadObj;
-#else
     return fextl::make_unique<PThread>(STracker, Func, Arg, Flags, ThreadName);
-#endif
   }
 
   static void CleanupAfterFork_PThread() {

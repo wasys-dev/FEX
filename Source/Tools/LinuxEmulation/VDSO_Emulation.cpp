@@ -3,9 +3,6 @@
 
 #include "LinuxSyscalls/Syscalls.h"
 #include "LinuxSyscalls/x32/Types.h"
-#if defined(ARCHITECTURE_wasm64)
-#include "Wasm64LinuxHooks.h"
-#endif
 
 #include <FEXCore/Config/Config.h>
 #include <FEXCore/Core/Context.h>
@@ -20,23 +17,14 @@
 #include <FEXHeaderUtils/Syscalls.h>
 
 #include <array>
-#include <algorithm>
-#include <cerrno>
-#include <cstddef>
-#include <cstring>
 #include <dlfcn.h>
 #include <elf.h>
 #include <fcntl.h>
 #include <filesystem>
-#include <limits>
-#include <memory>
-#include <new>
-#include <span>
 #include <sys/auxv.h>
 #include <sys/mman.h>
 #include <sys/time.h>
 #include <unistd.h>
-#include <utility>
 
 namespace FEX::VDSO {
 static VDSOEntrypoints VDSOPointers {};
@@ -696,36 +684,6 @@ static void LoadGuestVDSOSymbols(char* VDSOBase) {
   }
 }
 
-#if defined(ARCHITECTURE_wasm64)
-static bool ReadOwnedVDSOImage(int VDSOFD, std::uint64_t ImageSize, std::unique_ptr<std::byte[]>& Image) {
-  if (ImageSize == 0 || ImageSize > std::numeric_limits<std::size_t>::max()) {
-    return false;
-  }
-
-  std::unique_ptr<std::byte[]> OwnedImage {new (std::nothrow) std::byte[static_cast<std::size_t>(ImageSize)]};
-  if (!OwnedImage) {
-    return false;
-  }
-
-  std::uint64_t Offset {};
-  while (Offset < ImageSize) {
-    const std::uint64_t Remaining = ImageSize - Offset;
-    const std::size_t Chunk = static_cast<std::size_t>(std::min<std::uint64_t>(Remaining, std::numeric_limits<ssize_t>::max()));
-    const ssize_t ReadSize = ::pread(VDSOFD, OwnedImage.get() + Offset, Chunk, static_cast<off_t>(Offset));
-    if (ReadSize < 0 && errno == EINTR) {
-      continue;
-    }
-    if (ReadSize <= 0) {
-      return false;
-    }
-    Offset += static_cast<std::uint64_t>(ReadSize);
-  }
-
-  Image = std::move(OwnedImage);
-  return true;
-}
-#endif
-
 static void LoadFEXGeneratedCode(FEXCore::Core::InternalThreadState* Thread, bool Is64Bit, VDSOMapping* Mapping,
                                  FEX::HLE::SyscallHandler* const Handler) {
   if (VDSOPointers.VDSO_FEX_CallbackRET && (!Is64Bit || (VDSOPointers.VDSO_kernel_sigreturn && VDSOPointers.VDSO_kernel_rt_sigreturn))) {
@@ -766,25 +724,9 @@ static void LoadFEXGeneratedCode(FEXCore::Core::InternalThreadState* Thread, boo
     return;
   }
 
-#if !defined(ARCHITECTURE_wasm64)
   FEXCore::Allocator::VirtualName("FEXMem_Misc", Mapping->X86GeneratedCodePtr, Mapping->X86GeneratedCodeSize);
-#endif
 
   size_t CurrentCodeOffset {};
-#if defined(ARCHITECTURE_wasm64)
-  bool GuestByteInitializationFailed {};
-#endif
-  auto WriteGeneratedBytes = [&](std::uint64_t GuestAddress, const void* Bytes, std::size_t Size) {
-#if defined(ARCHITECTURE_wasm64)
-    const bool Written = FEXCore::CPU::FEXWasmInitializeGuestBytes(Thread->CurrentFrame, GuestAddress, Bytes, Size);
-    GuestByteInitializationFailed |= !Written;
-    return Written;
-#else
-    std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestAddress)), Bytes, Size);
-    return true;
-#endif
-  };
-  const std::uint64_t GeneratedCodeBase = reinterpret_cast<std::uintptr_t>(Mapping->X86GeneratedCodePtr);
 
   if (!Is64Bit) {
     // Signal return handlers need to be bit-exact to what the Linux kernel provides in VDSO.
@@ -807,18 +749,15 @@ static void LoadFEXGeneratedCode(FEXCore::Core::InternalThreadState* Thread, boo
     };
 
     if (!VDSOPointers.VDSO_kernel_sigreturn) {
-      const std::uint64_t GuestAddress = GeneratedCodeBase + CurrentCodeOffset;
-      if (WriteGeneratedBytes(GuestAddress, sigreturn_32_code.data(), sigreturn_32_code.size())) {
-        VDSOPointers.VDSO_kernel_sigreturn = reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestAddress));
-      }
+      VDSOPointers.VDSO_kernel_sigreturn = reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(Mapping->X86GeneratedCodePtr) + CurrentCodeOffset);
+      memcpy(VDSOPointers.VDSO_kernel_sigreturn, sigreturn_32_code.data(), sigreturn_32_code.size());
       CurrentCodeOffset += sigreturn_32_code.size();
     }
 
     if (!VDSOPointers.VDSO_kernel_rt_sigreturn) {
-      const std::uint64_t GuestAddress = GeneratedCodeBase + CurrentCodeOffset;
-      if (WriteGeneratedBytes(GuestAddress, rt_sigreturn_32_code.data(), rt_sigreturn_32_code.size())) {
-        VDSOPointers.VDSO_kernel_rt_sigreturn = reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestAddress));
-      }
+      VDSOPointers.VDSO_kernel_rt_sigreturn =
+        reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(Mapping->X86GeneratedCodePtr) + CurrentCodeOffset);
+      memcpy(VDSOPointers.VDSO_kernel_rt_sigreturn, rt_sigreturn_32_code.data(), rt_sigreturn_32_code.size());
       CurrentCodeOffset += rt_sigreturn_32_code.size();
     }
   }
@@ -828,56 +767,12 @@ static void LoadFEXGeneratedCode(FEXCore::Core::InternalThreadState* Thread, boo
       0x0F, 0x3E, // CALLBACKRET FEX Instruction
     };
 
-    const std::uint64_t GuestAddress = GeneratedCodeBase + CurrentCodeOffset;
-    if (WriteGeneratedBytes(GuestAddress, CallbackRetCode.data(), CallbackRetCode.size())) {
-      VDSOPointers.VDSO_FEX_CallbackRET = reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestAddress));
-    }
+    VDSOPointers.VDSO_FEX_CallbackRET = reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(Mapping->X86GeneratedCodePtr) + CurrentCodeOffset);
+    memcpy(VDSOPointers.VDSO_FEX_CallbackRET, CallbackRetCode.data(), CallbackRetCode.size());
     CurrentCodeOffset += CallbackRetCode.size();
   }
 
-#if defined(ARCHITECTURE_wasm64)
-  const auto ProtectResult = GuestByteInitializationFailed ?
-                               static_cast<std::uint64_t>(-EFAULT) :
-                               FEX::HLE::WasmInitializeGuestProtection(Thread->CTX, Handler, Thread,
-                                                                       reinterpret_cast<std::uintptr_t>(Mapping->X86GeneratedCodePtr),
-                                                                       Mapping->X86GeneratedCodeSize, PROT_READ | PROT_EXEC);
-  if (FEX::HLE::HasSyscallError(ProtectResult)) {
-    const auto GeneratedBase = reinterpret_cast<uintptr_t>(Mapping->X86GeneratedCodePtr);
-    const auto IsGeneratedPointer = [GeneratedBase, Size = Mapping->X86GeneratedCodeSize](const void* Pointer) {
-      const auto Value = reinterpret_cast<uintptr_t>(Pointer);
-      return Value >= GeneratedBase && Value - GeneratedBase < Size;
-    };
-
-    // Do not publish a callback/sigreturn pointer into a page that the guest
-    // VMA tracker rejected as executable. Pointers into the real VDSO mapping
-    // remain intact; only our fallback entries are cleared.
-    if (IsGeneratedPointer(VDSOPointers.VDSO_kernel_sigreturn)) {
-      VDSOPointers.VDSO_kernel_sigreturn = nullptr;
-    }
-    if (IsGeneratedPointer(VDSOPointers.VDSO_kernel_rt_sigreturn)) {
-      VDSOPointers.VDSO_kernel_rt_sigreturn = nullptr;
-    }
-    if (IsGeneratedPointer(VDSOPointers.VDSO_FEX_CallbackRET)) {
-      VDSOPointers.VDSO_FEX_CallbackRET = nullptr;
-    }
-
-    if (GuestByteInitializationFailed) {
-      LogMan::Msg::EFmt("Failed to initialize generated guest VDSO bytes");
-    } else {
-      LogMan::Msg::EFmt("Failed to enable guest execute permission for generated VDSO code: {:#x}", ProtectResult);
-    }
-    const auto UnmapResult = Handler->GuestMunmap(Thread, Mapping->X86GeneratedCodePtr, Mapping->X86GeneratedCodeSize);
-    if (FEX::HLE::HasSyscallError(UnmapResult)) {
-      LogMan::Msg::EFmt("Failed to remove unusable generated VDSO code mapping: {:#x}", UnmapResult);
-    } else {
-      Mapping->X86GeneratedCodePtr = nullptr;
-      Mapping->X86GeneratedCodeSize = 0;
-    }
-    return;
-  }
-#else
   Handler->GuestMprotect(Thread, Mapping->X86GeneratedCodePtr, Mapping->X86GeneratedCodeSize, PROT_READ | PROT_EXEC);
-#endif
 }
 
 void UnloadVDSOMapping(FEXCore::Core::InternalThreadState* Thread, FEX::HLE::SyscallHandler* const Handler, const VDSOMapping& Mapping) {
@@ -903,13 +798,12 @@ VDSOMapping LoadVDSOThunks(FEXCore::Core::InternalThreadState* Thread, bool Is64
 
   if (VDSOFD != -1) {
     // Get file size
-    const off_t VDSOFileSize = lseek(VDSOFD, 0, SEEK_END);
+    Mapping.VDSOSize = lseek(VDSOFD, 0, SEEK_END);
 
-    if (VDSOFileSize >= static_cast<off_t>(std::min(sizeof(Elf32_Ehdr), sizeof(Elf64_Ehdr)))) {
-      const std::uint64_t RawVDSOImageSize = static_cast<std::uint64_t>(VDSOFileSize);
+    if (Mapping.VDSOSize >= std::min(sizeof(Elf32_Ehdr), sizeof(Elf64_Ehdr))) {
       // Reset to beginning
       lseek(VDSOFD, 0, SEEK_SET);
-      Mapping.VDSOSize = FEXCore::AlignUp(RawVDSOImageSize, FEXCore::Utils::FEX_PAGE_SIZE);
+      Mapping.VDSOSize = FEXCore::AlignUp(Mapping.VDSOSize, FEXCore::Utils::FEX_PAGE_SIZE);
 
       auto VABits = FEXCore::Allocator::GetHostVABits();
       uint64_t VDSOHint {};
@@ -947,29 +841,6 @@ VDSOMapping LoadVDSOThunks(FEXCore::Core::InternalThreadState* Thread, bool Is64
 
       // Since we found our VDSO thunk library, find our host VDSO function implementations.
       LoadHostVDSO();
-
-#if defined(ARCHITECTURE_wasm64)
-      // The guest VDSO mapping is software-backed and its guest VA is not a
-      // host pointer. Read the ELF from the still-open file and publish only
-      // validated guest addresses from the parser.
-      std::unique_ptr<std::byte[]> VDSOImage;
-      if (ReadOwnedVDSOImage(VDSOFD, RawVDSOImageSize, VDSOImage)) {
-        FEXCore::CPU::FEXWasmGuestVDSOSymbols Symbols {};
-        const std::span<const std::byte> Image {VDSOImage.get(), static_cast<std::size_t>(RawVDSOImageSize)};
-        if (FEXCore::CPU::FEXWasmParseGuestVDSOSymbols(Image, Is64Bit, reinterpret_cast<std::uintptr_t>(Mapping.VDSOBase), Mapping.VDSOSize,
-                                                       Symbols)) {
-          if (Symbols.Sigreturn != 0) {
-            VDSOPointers.VDSO_kernel_sigreturn = reinterpret_cast<void*>(static_cast<std::uintptr_t>(Symbols.Sigreturn));
-          }
-          if (Symbols.RTSigreturn != 0) {
-            VDSOPointers.VDSO_kernel_rt_sigreturn = reinterpret_cast<void*>(static_cast<std::uintptr_t>(Symbols.RTSigreturn));
-          }
-          if (Symbols.CallbackReturn != 0) {
-            VDSOPointers.VDSO_FEX_CallbackRET = reinterpret_cast<void*>(static_cast<std::uintptr_t>(Symbols.CallbackReturn));
-          }
-        }
-      }
-#endif
     }
     close(VDSOFD);
 
@@ -977,13 +848,11 @@ VDSOMapping LoadVDSOThunks(FEXCore::Core::InternalThreadState* Thread, bool Is64
       return {};
     }
 
-#if !defined(ARCHITECTURE_wasm64)
     if (Is64Bit) {
       LoadGuestVDSOSymbols<true>(reinterpret_cast<char*>(Mapping.VDSOBase));
     } else {
       LoadGuestVDSOSymbols<false>(reinterpret_cast<char*>(Mapping.VDSOBase));
     }
-#endif
   }
 
   // If VDSO couldn't find sigreturn then FEX needs to provide unique implementations.
