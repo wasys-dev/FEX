@@ -25,6 +25,7 @@ $end_info$
 #include "Linux/Utils/ELFContainer.h"
 #include "Thunks.h"
 #if defined(ARCHITECTURE_wasm64)
+#include "Common/FileFormatCheck.h"
 #include "FEXWasm/GuestExecFilename.h"
 #endif
 
@@ -469,11 +470,29 @@ int main(int argc, char** argv, char** const envp) {
   }
 
   // Ensure FEXServer is setup before config options try to pull CONFIG_ROOTFS
+#if defined(ARCHITECTURE_wasm64)
+  FEX_CONFIG_OPT(InitialRootFS, ROOTFS);
+  FEX_CONFIG_OPT(InitialSilentLog, SILENTLOG);
+  FEX_CONFIG_OPT(InitialOutputLog, OUTPUTLOG);
+  const bool NeedsFEXServer =
+    (!InitialRootFS().empty() &&
+     (FEX::FormatCheck::IsSquashFS(InitialRootFS()) || FEX::FormatCheck::IsEroFS(InitialRootFS()))) ||
+    (!InitialSilentLog() && InitialOutputLog() == "server") ||
+    FEXCore::Config::Get_ENABLECODECACHINGWIP();
+  if (NeedsFEXServer) {
+    auto SelfPath = FEX::GetSelfPath();
+    if (!FEXServerClient::SetupClient(SelfPath.value_or(argv[0]))) {
+      LogMan::Msg::EFmt("FEXServerClient: Failure to setup client");
+      return -1;
+    }
+  }
+#else
   auto SelfPath = FEX::GetSelfPath();
   if (!FEXServerClient::SetupClient(SelfPath.value_or(argv[0]))) {
     LogMan::Msg::EFmt("FEXServerClient: Failure to setup client");
     return -1;
   }
+#endif
 
   FEX_CONFIG_OPT(LDPath, ROOTFS);
   FEX_CONFIG_OPT(Environment, ENV);
@@ -613,7 +632,13 @@ int main(int argc, char** argv, char** const envp) {
   if (FEX::Logging::OutputFD > 2) {
     SyscallHandler->FM.TrackFEXFD(FEX::Logging::OutputFD);
   }
+#if defined(ARCHITECTURE_wasm64)
+  if (FEXServerClient::GetServerFD() != -1) {
+    SyscallHandler->FM.TrackFEXFD(FEXServerClient::GetServerFD());
+  }
+#else
   SyscallHandler->FM.TrackFEXFD(FEXServerClient::GetServerFD());
+#endif
   if (FEX::Logging::FEXServer::FEXServerFD != -1) {
     SyscallHandler->FM.TrackFEXFD(FEX::Logging::FEXServer::FEXServerFD);
   }
