@@ -24,10 +24,10 @@ $end_info$
 #include "LinuxSyscalls/SignalDelegator.h"
 
 #if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
-#include "FEXWasm/SoftwareMappings.h"
-#include "FEXWasm/GuestSharedMemoryMapping.h"
-#include "FEXWasm/GuestRemap.h"
-#include "FEXWasm/GuestFileMappings.h"
+#include "wafex/SoftwareMappings.h"
+#include "wafex/GuestSharedMemoryMapping.h"
+#include "wafex/GuestRemap.h"
+#include "wafex/GuestFileMappings.h"
 #endif
 
 #include <FEXCore/Debug/InternalThreadState.h>

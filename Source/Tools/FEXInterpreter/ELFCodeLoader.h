@@ -10,12 +10,12 @@
 #include "LinuxSyscalls/Syscalls.h"
 #include "VDSO_Emulation.h"
 #if defined(ARCHITECTURE_wasm64)
-#include "FEXWasm/ELFImage.h"
-#include "FEXWasm/GuestExecFilename.h"
-#include "FEXWasm/GuestStack.h"
+#include "wafex/ELFImage.h"
+#include "wafex/GuestExecFilename.h"
+#include "wafex/GuestStack.h"
 #if FEX_WASM_SOFTWARE_MAPPINGS
-#include "FEXWasm/FixedELFLoader.h"
-#include "FEXWasm/SoftwareMappings.h"
+#include "wafex/FixedELFLoader.h"
+#include "wafex/SoftwareMappings.h"
 #include <FEXCore/Debug/InternalThreadState.h>
 #endif
 #endif

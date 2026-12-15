@@ -16,7 +16,7 @@ $end_info$
 #include <unistd.h>
 
 #if ARCHITECTURE_wasm64
-#include "FEXWasm/GuestScheduler.h"
+#include "wafex/GuestScheduler.h"
 #endif
 
 namespace FEXCore::Core {

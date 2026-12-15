@@ -7,7 +7,7 @@ $end_info$
 
 #include "LinuxSyscalls/Syscalls.h"
 #if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
-#include "FEXWasm/GuestAdvice.h"
+#include "wafex/GuestAdvice.h"
 #endif
 #include "LinuxSyscalls/x64/Syscalls.h"
 #include "LinuxSyscalls/x32/Syscalls.h"

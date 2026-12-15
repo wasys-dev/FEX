@@ -12,7 +12,7 @@ $end_info$
 #include <FEXHeaderUtils/Syscalls.h>
 
 #if defined(ARCHITECTURE_wasm64)
-#include "FEXWasm/GuestSemaphoreControl.h"
+#include "wafex/GuestSemaphoreControl.h"
 
 #include <bit>
 #include <type_traits>

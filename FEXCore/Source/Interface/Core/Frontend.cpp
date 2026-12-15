@@ -18,7 +18,7 @@ $end_info$
 #if defined(ARCHITECTURE_wasm64)
 #include <atomic>
 #include <limits>
-#include <FEXWasm/InstructionFetch.h>
+#include "Interface/Core/Wasm64Backend.h"
 #endif
 #include <FEXCore/Config/Config.h>
 #include <FEXCore/Core/X86Enums.h>

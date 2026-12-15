@@ -10,7 +10,7 @@ $end_info$
 #include "LinuxSyscalls/x64/Syscalls.h"
 #include "LinuxSyscalls/x32/Syscalls.h"
 #if ARCHITECTURE_wasm64
-#include "FEXWasm/GuestBpf.h"
+#include "wafex/GuestBpf.h"
 #endif
 
 #include <stdint.h>

@@ -12,12 +12,12 @@ $end_info$
 #include "LinuxSyscalls/x64/Syscalls.h"
 
 #if defined(ARCHITECTURE_wasm64)
-#include "FEXWasm/GuestLegacyFileTime.h"
-#include "FEXWasm/GuestClockAdjustment.h"
-#include "FEXWasm/GuestClockSetting.h"
-#include "FEXWasm/GuestSleep.h"
-#include "FEXWasm/GuestTime.h"
-#include "FEXWasm/GuestUtimens.h"
+#include "wafex/GuestLegacyFileTime.h"
+#include "wafex/GuestClockAdjustment.h"
+#include "wafex/GuestClockSetting.h"
+#include "wafex/GuestSleep.h"
+#include "wafex/GuestTime.h"
+#include "wafex/GuestUtimens.h"
 #endif
 
 #include <stdint.h>

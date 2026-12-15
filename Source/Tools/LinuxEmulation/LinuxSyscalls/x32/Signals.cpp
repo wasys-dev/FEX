@@ -13,10 +13,10 @@ $end_info$
 #include "LinuxSyscalls/x32/Types.h"
 
 #if defined(ARCHITECTURE_wasm64)
-#include "FEXWasm/GuestSignalAction32.h"
-#include "FEXWasm/GuestSignalSend.h"
-#include "FEXWasm/GuestPidfdSignal.h"
-#include "FEXWasm/GuestSignalWait.h"
+#include "wafex/GuestSignalAction32.h"
+#include "wafex/GuestSignalSend.h"
+#include "wafex/GuestPidfdSignal.h"
+#include "wafex/GuestSignalWait.h"
 #endif
 
 #include <FEXCore/Core/SignalDelegator.h>

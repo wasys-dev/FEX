@@ -12,12 +12,12 @@ $end_info$
 #include "LinuxSyscalls/x64/Syscalls.h"
 
 #if defined(ARCHITECTURE_wasm64)
-#include "FEXWasm/GuestSemaphore.h"
-#include "FEXWasm/GuestSemaphoreControl.h"
-#include "FEXWasm/GuestMessageControl.h"
-#include "FEXWasm/GuestSysVMessage.h"
-#include "FEXWasm/GuestSharedMemoryControl.h"
-#include "FEXWasm/UserMemory.h"
+#include "wafex/GuestSemaphore.h"
+#include "wafex/GuestSemaphoreControl.h"
+#include "wafex/GuestMessageControl.h"
+#include "wafex/GuestSysVMessage.h"
+#include "wafex/GuestSharedMemoryControl.h"
+#include "wafex/UserMemory.h"
 #endif
 
 #include <FEXCore/Debug/InternalThreadState.h>

@@ -12,7 +12,7 @@ $end_info$
 #include "LinuxSyscalls/x64/Types.h"
 
 #if defined(ARCHITECTURE_wasm64)
-#include "FEXWasm/GuestEpoll.h"
+#include "wafex/GuestEpoll.h"
 #endif
 
 #include <FEXCore/fextl/vector.h>

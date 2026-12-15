@@ -8,7 +8,7 @@
 #include <FEXCore/Core/X86Enums.h>
 
 #if defined(ARCHITECTURE_wasm64)
-#include <FEXWasm/SignalContext.h>
+#include <wafex/SignalContext.h>
 #endif
 
 #include <signal.h>

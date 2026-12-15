@@ -13,9 +13,9 @@ $end_info$
 #include <Zydis/Zydis.h>
 #endif
 #if defined(ARCHITECTURE_wasm64)
-#include <FEXWasm/Backend.h>
-#include <FEXWasm/InstructionFetch.h>
-#include <FEXWasm/RuntimeImports.h>
+#include "Interface/Core/Wasm64Backend.h"
+#include <wafex/Backend.h>
+#include <wafex/RuntimeImports.h>
 #else
 #include "Interface/Core/ArchHelpers/Arm64Emitter.h"
 #include "Interface/Core/JIT/JITClass.h"

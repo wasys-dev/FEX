@@ -13,7 +13,7 @@ $end_info$
 
 #include "common/Host.h"
 #if defined(__wasm64__)
-#include <FEXWasm/ThunkArguments.h>
+#include <wafex/ThunkArguments.h>
 #endif
 #include <dlfcn.h>
 #include <malloc.h>

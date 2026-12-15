@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "LinuxSyscalls/Syscalls.h"
 #if defined(ARCHITECTURE_wasm64)
-#include "FEXWasm/UserMemory.h"
+#include "wafex/UserMemory.h"
 #endif
 
 namespace FEX::HLE::FaultSafeUserMemAccess {

@@ -16,17 +16,17 @@ $end_info$
 #include "LinuxSyscalls/x32/Thread.h"
 #include "LinuxSyscalls/Utils/Threads.h"
 #if ARCHITECTURE_wasm64
-#include "FEXWasm/GuestFork.h"
-#include "FEXWasm/GuestForkSyscall.h"
-#include "FEXWasm/GuestCloneArguments.h"
-#include "FEXWasm/GuestProcessName.h"
-#include "FEXWasm/GuestProcessQuery.h"
-#include "FEXWasm/GuestThreadTID.h"
-#include "FEXWasm/GuestThreadArea.h"
-#include "FEXWasm/GuestRobustList.h"
-#include "FEXWasm/GuestSyscallUserDispatch.h"
-#include "FEXWasm/GuestAuxv.h"
-#include "FEXWasm/UserMemory.h"
+#include "wafex/GuestFork.h"
+#include "wafex/GuestForkSyscall.h"
+#include "wafex/GuestCloneArguments.h"
+#include "wafex/GuestProcessName.h"
+#include "wafex/GuestProcessQuery.h"
+#include "wafex/GuestThreadTID.h"
+#include "wafex/GuestThreadArea.h"
+#include "wafex/GuestRobustList.h"
+#include "wafex/GuestSyscallUserDispatch.h"
+#include "wafex/GuestAuxv.h"
+#include "wafex/UserMemory.h"
 #endif
 
 #include <FEXCore/Core/Context.h>

@@ -12,15 +12,15 @@
 #include "LinuxSyscalls/x32/Ioctl/wireless.h"
 #include "LinuxSyscalls/x32/Ioctl/v4l2.h"
 #if ARCHITECTURE_wasm64
-#include "FEXWasm/GuestFileExtents.h"
-#include "FEXWasm/GuestFileFlags.h"
-#include "FEXWasm/GuestBlockIoctl.h"
-#include "FEXWasm/GuestIoctl.h"
-#include "FEXWasm/GuestInterfaceList.h"
-#include "FEXWasm/GuestNetworkIoctl.h"
-#include "FEXWasm/GuestSocketIoctl.h"
-#include "FEXWasm/GuestTerminalControl.h"
-#include "FEXWasm/GuestSocketTimestampIoctl.h"
+#include "wafex/GuestFileExtents.h"
+#include "wafex/GuestFileFlags.h"
+#include "wafex/GuestBlockIoctl.h"
+#include "wafex/GuestIoctl.h"
+#include "wafex/GuestInterfaceList.h"
+#include "wafex/GuestNetworkIoctl.h"
+#include "wafex/GuestSocketIoctl.h"
+#include "wafex/GuestTerminalControl.h"
+#include "wafex/GuestSocketTimestampIoctl.h"
 #endif
 #undef _BASIC_META
 #undef _BASIC_META_VAR

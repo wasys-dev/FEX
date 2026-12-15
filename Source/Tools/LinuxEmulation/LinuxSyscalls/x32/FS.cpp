@@ -9,8 +9,8 @@ $end_info$
 #include "LinuxSyscalls/x32/Syscalls.h"
 #include "LinuxSyscalls/SignalDelegator.h"
 #if ARCHITECTURE_wasm64
-#include "FEXWasm/GuestFileMutation.h"
-#include "FEXWasm/GuestLegacyMount.h"
+#include "wafex/GuestFileMutation.h"
+#include "wafex/GuestLegacyMount.h"
 #include <bit>
 #endif
 

@@ -10,7 +10,7 @@ $end_info$
 #include "LinuxSyscalls/x32/Syscalls.h"
 
 #if defined(ARCHITECTURE_wasm64)
-#include "FEXWasm/UserMemory.h"
+#include "wafex/UserMemory.h"
 #endif
 
 #include <FEXCore/Utils/LogManager.h>

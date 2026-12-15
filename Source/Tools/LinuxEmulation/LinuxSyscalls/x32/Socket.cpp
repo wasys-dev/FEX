@@ -11,9 +11,9 @@ $end_info$
 #include "LinuxSyscalls/x64/Syscalls.h"
 
 #if defined(ARCHITECTURE_wasm64)
-#include "FEXWasm/GuestMessage.h"
-#include "FEXWasm/GuestSocketCall.h"
-#include "FEXWasm/GuestSocketOptions.h"
+#include "wafex/GuestMessage.h"
+#include "wafex/GuestSocketCall.h"
+#include "wafex/GuestSocketOptions.h"
 #endif
 
 #include <FEXCore/Utils/LogManager.h>

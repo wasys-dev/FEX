@@ -565,7 +565,7 @@ void GenerateThunkLibsAction::OnAnalysisComplete(clang::ASTContext& context) {
               "#endif\n"
               "#include <cstddef>\n"
               "#include <cstdint>\n"
-              "#include <FEXWasm/ThunkArguments.h>\n";
+              "#include <wafex/ThunkArguments.h>\n";
       if (has_host_errno_packet) {
         file << "#include <errno.h>\n"
                 "struct FEXWasmThunkErrnoRestore {\n"

@@ -25,18 +25,18 @@
 #include <FEXCore/Utils/LogManager.h>
 #include <FEXCore/Core/X86Enums.h>
 
-#include <FEXWasm/Passes.h>
-#include <FEXWasm/CPUFeatures.h>
-#include <FEXWasm/ProcessorInfo.h>
-#include <FEXWasm/Random.h>
+#include <wafex/Passes.h>
+#include <wafex/CPUFeatures.h>
+#include <wafex/ProcessorInfo.h>
+#include <wafex/Random.h>
 #include "Tools/WasmIRProbe/SoftFloatIntegerProbe.h"
 #include "Tools/WasmIRProbe/GuestMemoryProbe.h"
 #include "Tools/WasmIRProbe/SoftFloatQuery.h"
 #include "Tools/WasmIRProbe/SSEFloatQuery.h"
 #include "Tools/WasmIRProbe/SSEFMAProbe.h"
 #include "Tools/WasmIRProbe/SSEHalfQuery.h"
-#include <FEXWasm/CPUFeatures.h>
-#include <FEXWasm/ProcessorInfo.h>
+#include <wafex/CPUFeatures.h>
+#include <wafex/ProcessorInfo.h>
 
 #include <algorithm>
 #include <array>

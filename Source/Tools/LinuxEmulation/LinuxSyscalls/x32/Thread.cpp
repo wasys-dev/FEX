@@ -15,13 +15,13 @@ $end_info$
 #include "LinuxSyscalls/x64/Syscalls.h"
 
 #if defined(ARCHITECTURE_wasm64)
-#include <FEXWasm/GuestAltStack.h>
-#include <FEXWasm/GuestExec.h>
-#include <FEXWasm/GuestFutex.h>
-#include <FEXWasm/GuestRobustList.h>
-#include <FEXWasm/GuestThreadArea.h>
-#include <FEXWasm/GuestWait.h>
-#include <FEXWasm/GuestWaitID.h>
+#include <wafex/GuestAltStack.h>
+#include <wafex/GuestExec.h>
+#include <wafex/GuestFutex.h>
+#include <wafex/GuestRobustList.h>
+#include <wafex/GuestThreadArea.h>
+#include <wafex/GuestWait.h>
+#include <wafex/GuestWaitID.h>
 #include <atomic>
 #endif
 

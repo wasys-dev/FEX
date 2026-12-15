@@ -24,19 +24,19 @@ $end_info$
 #include "LinuxSyscalls/x64/Types.h"
 #include "Thunks.h"
 #if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
-#include "FEXWasm/GuestFork.h"
+#include "wafex/GuestFork.h"
 #endif
 #if defined(ARCHITECTURE_wasm64)
-#include "FEXWasm/GuestExec.h"
-#include "FEXWasm/GuestExecFilename.h"
-#include "FEXWasm/GuestThreadArea.h"
-#include "FEXWasm/HostSyscall.h"
-#include "FEXWasm/GuestStackGrowth.h"
-#include "FEXWasm/GuestSyscallUserDispatch.h"
+#include "wafex/GuestExec.h"
+#include "wafex/GuestExecFilename.h"
+#include "wafex/GuestThreadArea.h"
+#include "wafex/HostSyscall.h"
+#include "wafex/GuestStackGrowth.h"
+#include "wafex/GuestSyscallUserDispatch.h"
 namespace FEX::HLE {
 void FEXWasmFlushDeferredHostSignalMask();
 }
-#include "FEXWasm/UserCopyStackGrowth.h"
+#include "wafex/UserCopyStackGrowth.h"
 #endif
 
 #include <FEXCore/Config/Config.h>

@@ -10,8 +10,8 @@ $end_info$
 #include "LinuxSyscalls/Syscalls.h"
 #include "LinuxSyscalls/ThreadManager.h"
 #if defined(ARCHITECTURE_wasm64)
-#include "FEXWasm/CallbackRegistry.h"
-#include "FEXWasm/ThunkArguments.h"
+#include "wafex/CallbackRegistry.h"
+#include "wafex/ThunkArguments.h"
 #endif
 
 #include <FEXCore/Config/Config.h>

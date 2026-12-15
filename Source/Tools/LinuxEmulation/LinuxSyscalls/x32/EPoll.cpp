@@ -13,8 +13,8 @@ $end_info$
 #include "LinuxSyscalls/x64/Syscalls.h"
 
 #if defined(ARCHITECTURE_wasm64)
-#include "FEXWasm/GuestEpoll.h"
-#include "FEXWasm/GuestEpollInternal.h"
+#include "wafex/GuestEpoll.h"
+#include "wafex/GuestEpollInternal.h"
 #endif
 
 #include <FEXCore/fextl/vector.h>

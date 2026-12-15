@@ -10,14 +10,14 @@ $end_info$
 #include "LinuxSyscalls/x32/Syscalls.h"
 
 #if defined(ARCHITECTURE_wasm64)
-#include "FEXWasm/GuestPath.h"
-#include "FEXWasm/GuestFD.h"
-#include "FEXWasm/GuestReadlink.h"
-#include "FEXWasm/GuestAccess.h"
-#include "FEXWasm/GuestFileMutation.h"
-#include "FEXWasm/GuestStatx.h"
-#include "FEXWasm/GuestOpenAt2.h"
-#include "FEXWasm/GuestProcMaps.h"
+#include "wafex/GuestPath.h"
+#include "wafex/GuestFD.h"
+#include "wafex/GuestReadlink.h"
+#include "wafex/GuestAccess.h"
+#include "wafex/GuestFileMutation.h"
+#include "wafex/GuestStatx.h"
+#include "wafex/GuestOpenAt2.h"
+#include "wafex/GuestProcMaps.h"
 #include <limits.h>
 #endif
 

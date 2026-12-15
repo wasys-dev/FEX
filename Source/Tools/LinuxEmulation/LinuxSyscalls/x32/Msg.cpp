@@ -9,9 +9,9 @@ $end_info$
 #include "LinuxSyscalls/x32/Syscalls.h"
 #include "LinuxSyscalls/x32/Types.h"
 #if ARCHITECTURE_wasm64
-#include "FEXWasm/GuestMessageQueue.h"
-#include "FEXWasm/GuestMessageQueueAttributes.h"
-#include "FEXWasm/GuestMessageQueueNotify.h"
+#include "wafex/GuestMessageQueue.h"
+#include "wafex/GuestMessageQueueAttributes.h"
+#include "wafex/GuestMessageQueueNotify.h"
 #endif
 
 #include "LinuxSyscalls/x64/Syscalls.h"

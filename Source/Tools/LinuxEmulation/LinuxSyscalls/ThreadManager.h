@@ -24,8 +24,8 @@ $end_info$
 
 #include <atomic>
 #if defined(ARCHITECTURE_wasm64)
-#include "FEXWasm/GuestMemoryCache.h"
-#include "FEXWasm/TailCache.h"
+#include "wafex/GuestMemoryCache.h"
+#include "wafex/TailCache.h"
 #endif
 #include <condition_variable>
 #include <cstddef>

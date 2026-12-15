@@ -17,10 +17,10 @@ $end_info$
 
 #if defined(ARCHITECTURE_wasm64)
 #include <algorithm>
-#include <FEXWasm/SignalFrame32.h>
-#include <FEXWasm/SignalFrame64.h>
-#include <FEXWasm/UserMemory.h>
-#include <FEXWasm/X87Status.h>
+#include <wafex/SignalFrame32.h>
+#include <wafex/SignalFrame64.h>
+#include <wafex/UserMemory.h>
+#include <wafex/X87Status.h>
 #endif
 
 #include <array>

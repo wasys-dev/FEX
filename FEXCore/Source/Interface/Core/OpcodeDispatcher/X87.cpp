@@ -18,7 +18,7 @@ $end_info$
 #include <FEXCore/Utils/FPState.h>
 
 #if defined(ARCHITECTURE_wasm64)
-#include <FEXWasm/X87Status.h>
+#include "Interface/Core/Wasm64Backend.h"
 #endif
 
 #include <stddef.h>

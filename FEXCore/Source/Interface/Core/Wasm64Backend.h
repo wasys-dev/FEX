@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include <FEXCore/Core/X86Enums.h>
+
+#include <cstddef>
+#include <cstdint>
+
+namespace FEXCore::Core {
+struct InternalThreadState;
+}
+
+namespace FEXCore::CPU {
+bool FEXWasmReadGuestInstructionBytes(FEXCore::Core::InternalThreadState* Thread, uint64_t GuestAddress, void* HostDestination,
+                                      size_t Length, uint64_t* FaultAddress) noexcept;
+
+bool FEXWasmReadGuestReadOnlyData(FEXCore::Core::InternalThreadState* Thread, uint64_t GuestAddress, void* HostDestination,
+                                  size_t Length) noexcept;
+
+bool FEXWasmTranslateGuestReadOnlyPage(FEXCore::Core::InternalThreadState* Thread, uint64_t GuestPage,
+                                       uint64_t* HostPageOut) noexcept;
+
+#ifndef WAFEX_X87_STATUS_H_INCLUDED
+#define WAFEX_X87_STATUS_H_INCLUDED
+
+// The other x87 status fields already have shared FEX save/restore paths.
+inline constexpr unsigned WasmX87AdditionalStatusFlags[] {
+  X86State::X87FLAG_DE_LOC, X86State::X87FLAG_ZE_LOC, X86State::X87FLAG_OE_LOC,
+  X86State::X87FLAG_UE_LOC, X86State::X87FLAG_PE_LOC, X86State::X87FLAG_SF_LOC,
+  X86State::X87FLAG_ES_LOC, X86State::X87FLAG_B_LOC,
+};
+
+inline uint16_t SaveWasmX87AdditionalStatus(const uint8_t* Flags) noexcept {
+  unsigned Status = 0;
+  for (unsigned Flag : WasmX87AdditionalStatusFlags) {
+    Status |= (Flags[Flag] & 1u) << (Flag - X86State::X87FLAG_BASE);
+  }
+  return static_cast<uint16_t>(Status);
+}
+
+inline void RestoreWasmX87AdditionalStatus(uint8_t* Flags, uint16_t Status) noexcept {
+  for (unsigned Flag : WasmX87AdditionalStatusFlags) {
+    Flags[Flag] = (Status >> (Flag - X86State::X87FLAG_BASE)) & 1u;
+  }
+}
+
+#endif // WAFEX_X87_STATUS_H_INCLUDED
+} // namespace FEXCore::CPU

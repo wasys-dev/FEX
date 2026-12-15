@@ -10,7 +10,7 @@
 #include <sys/resource.h>
 
 #ifdef ARCHITECTURE_wasm64
-#include <FEXWasm/Stack.h>
+#include <wafex/Stack.h>
 #include <cerrno>
 #include <sched.h>
 #include <signal.h>

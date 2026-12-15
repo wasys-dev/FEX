@@ -12,7 +12,7 @@ $end_info$
 #include "LinuxSyscalls/x32/Syscalls.h"
 
 #if defined(ARCHITECTURE_wasm64)
-#include "FEXWasm/GuestExecutionScope.h"
+#include "wafex/GuestExecutionScope.h"
 #endif
 
 #include <FEXCore/Core/X86Enums.h>

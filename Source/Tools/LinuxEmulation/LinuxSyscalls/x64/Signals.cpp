@@ -10,9 +10,9 @@ $end_info$
 #include "LinuxSyscalls/Syscalls/Thread.h"
 
 #if defined(ARCHITECTURE_wasm64)
-#include "FEXWasm/GuestExecutionScope.h"
-#include "FEXWasm/GuestSignalWait.h"
-#include "FEXWasm/UserMemory.h"
+#include "wafex/GuestExecutionScope.h"
+#include "wafex/GuestSignalWait.h"
+#include "wafex/UserMemory.h"
 #endif
 
 #include "LinuxSyscalls/x64/Syscalls.h"

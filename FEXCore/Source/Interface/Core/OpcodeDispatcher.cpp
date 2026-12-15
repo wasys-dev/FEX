@@ -31,7 +31,7 @@ $end_info$
 #include <limits>
 
 #if defined(ARCHITECTURE_wasm64)
-#include <FEXWasm/InstructionFetch.h>
+#include "Interface/Core/Wasm64Backend.h"
 #endif
 
 namespace FEXCore::IR {

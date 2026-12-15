@@ -13,8 +13,8 @@ $end_info$
 #include "LinuxSyscalls/x64/Syscalls.h"
 
 #if defined(ARCHITECTURE_wasm64)
-#include "FEXWasm/GuestIntervalTimer.h"
-#include "FEXWasm/GuestPosixTimer.h"
+#include "wafex/GuestIntervalTimer.h"
+#include "wafex/GuestPosixTimer.h"
 #endif
 
 #include <stdint.h>

@@ -11,8 +11,8 @@ $end_info$
 #include "LinuxSyscalls/x64/Thread.h"
 
 #if defined(ARCHITECTURE_wasm64)
-#include <FEXWasm/GuestAltStack.h>
-#include <FEXWasm/GuestExec.h>
+#include <wafex/GuestAltStack.h>
+#include <wafex/GuestExec.h>
 #endif
 
 #include <FEXCore/Core/CoreState.h>

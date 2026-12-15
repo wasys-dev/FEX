@@ -11,12 +11,12 @@ $end_info$
 #include "LinuxSyscalls/x64/Types.h"
 
 #if defined(ARCHITECTURE_wasm64)
-#include "FEXWasm/GuestFcntl.h"
-#include "FEXWasm/GuestSelect.h"
-#include "FEXWasm/GuestStat.h"
-#include "FEXWasm/GuestStatFS.h"
-#include "FEXWasm/GuestDirectory.h"
-#include "FEXWasm/GuestLegacyFileTime.h"
+#include "wafex/GuestFcntl.h"
+#include "wafex/GuestSelect.h"
+#include "wafex/GuestStat.h"
+#include "wafex/GuestStatFS.h"
+#include "wafex/GuestDirectory.h"
+#include "wafex/GuestLegacyFileTime.h"
 #endif
 
 #include <FEXCore/Utils/CompilerDefs.h>

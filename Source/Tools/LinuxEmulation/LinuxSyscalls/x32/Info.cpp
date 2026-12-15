@@ -7,9 +7,9 @@ $end_info$
 
 #include "LinuxSyscalls/Syscalls.h"
 #if ARCHITECTURE_wasm64
-#include "FEXWasm/GuestLegacyUname.h"
-#include "FEXWasm/GuestResource.h"
-#include "FEXWasm/GuestSystemInfo.h"
+#include "wafex/GuestLegacyUname.h"
+#include "wafex/GuestResource.h"
+#include "wafex/GuestSystemInfo.h"
 #endif
 #include "LinuxSyscalls/x32/Syscalls.h"
 #include "LinuxSyscalls/x32/Types.h"

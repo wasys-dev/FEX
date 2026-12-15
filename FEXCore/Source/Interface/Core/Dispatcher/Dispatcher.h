@@ -2,7 +2,7 @@
 #pragma once
 
 #if defined(ARCHITECTURE_wasm64)
-#include <FEXWasm/Dispatcher.h>
+#include "Interface/Core/Dispatcher/Wasm64Dispatcher.h"
 #else
 #include "Interface/Core/ArchHelpers/Arm64Emitter.h"
 #include "Interface/Core/Interpreter/InterpreterOps.h"

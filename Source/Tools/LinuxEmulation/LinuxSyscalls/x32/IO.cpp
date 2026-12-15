@@ -10,7 +10,7 @@ $end_info$
 #include "LinuxSyscalls/x32/Syscalls.h"
 #include "LinuxSyscalls/x32/Types.h"
 #if ARCHITECTURE_wasm64
-#include "FEXWasm/GuestAIO.h"
+#include "wafex/GuestAIO.h"
 #endif
 
 #include <linux/aio_abi.h>

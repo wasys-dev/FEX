@@ -9,7 +9,7 @@ $end_info$
 #include "LinuxSyscalls/x32/Syscalls.h"
 #include "LinuxSyscalls/x64/Syscalls.h"
 #if ARCHITECTURE_wasm64
-#include "FEXWasm/GuestLegacyMmap.h"
+#include "wafex/GuestLegacyMmap.h"
 #include <bit>
 #endif
 #include <FEXCore/Core/Context.h>
