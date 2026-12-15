@@ -10,12 +10,8 @@
 #include "LinuxSyscalls/Syscalls.h"
 #include "VDSO_Emulation.h"
 #if defined(ARCHITECTURE_wasm64)
-#include "wafex/ELFImage.h"
-#include "wafex/GuestExecFilename.h"
-#include "wafex/GuestStack.h"
+#include "Wasm64InterpreterHooks.h"
 #if FEX_WASM_SOFTWARE_MAPPINGS
-#include "wafex/FixedELFLoader.h"
-#include "wafex/SoftwareMappings.h"
 #include <FEXCore/Debug/InternalThreadState.h>
 #endif
 #endif

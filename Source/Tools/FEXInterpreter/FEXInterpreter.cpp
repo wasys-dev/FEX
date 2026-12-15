@@ -26,8 +26,7 @@ $end_info$
 #include "Thunks.h"
 #if defined(ARCHITECTURE_wasm64)
 #include "Common/FileFormatCheck.h"
-#include "wafex/GuestExecFilename.h"
-#include "wafex/GuestInProcessExec.h"
+#include "Wasm64InterpreterHooks.h"
 #endif
 
 #include <FEXCore/Config/Config.h>
