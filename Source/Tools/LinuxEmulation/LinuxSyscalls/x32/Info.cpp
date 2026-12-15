@@ -6,11 +6,6 @@ $end_info$
 */
 
 #include "LinuxSyscalls/Syscalls.h"
-#if ARCHITECTURE_wasm64
-#include "wafex/GuestLegacyUname.h"
-#include "wafex/GuestResource.h"
-#include "wafex/GuestSystemInfo.h"
-#endif
 #include "LinuxSyscalls/x32/Syscalls.h"
 #include "LinuxSyscalls/x32/Types.h"
 
@@ -53,9 +48,6 @@ static_assert(sizeof(sysinfo32) == 64, "Needs to be 64bytes");
 
 void RegisterInfo(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_IMPL_X32(oldolduname, [](FEXCore::Core::CpuStateFrame* Frame, struct oldold_utsname* buf) -> uint64_t {
-#if ARCHITECTURE_wasm64
-    return FEXWasmGuestOldoldUname32(Frame, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(buf)));
-#else
     struct utsname Local {};
 
     FaultSafeUserMemAccess::VerifyIsWritable(buf, sizeof(*buf));
@@ -77,13 +69,9 @@ void RegisterInfo(FEX::HLE::SyscallHandler* Handler) {
     // Tell the guest that we are a 64bit kernel
     strncpy(buf->machine, "x86_64", __OLD_UTS_LEN);
     return 0;
-#endif
   });
 
   REGISTER_SYSCALL_IMPL_X32(olduname, [](FEXCore::Core::CpuStateFrame* Frame, struct old_utsname* buf) -> uint64_t {
-#if ARCHITECTURE_wasm64
-    return FEXWasmGuestOldUname32(Frame, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(buf)));
-#else
     struct utsname Local {};
 
     FaultSafeUserMemAccess::VerifyIsWritable(buf, sizeof(*buf));
@@ -105,14 +93,10 @@ void RegisterInfo(FEX::HLE::SyscallHandler* Handler) {
     // Tell the guest that we are a 64bit kernel
     strncpy(buf->machine, "x86_64", __NEW_UTS_LEN);
     return 0;
-#endif
   });
 
   REGISTER_SYSCALL_IMPL_X32(
     getrlimit, [](FEXCore::Core::CpuStateFrame* Frame, int resource, compat_ptr<FEX::HLE::x32::rlimit32<true>> rlim) -> uint64_t {
-#if ARCHITECTURE_wasm64
-      return FEXWasmGuestOldGetRlimit32(Frame, static_cast<uint32_t>(resource), static_cast<uint32_t>(static_cast<uintptr_t>(rlim)));
-#else
       struct rlimit rlim64 {};
       uint64_t Result = ::getrlimit(resource, &rlim64);
       if (Result != -1) {
@@ -120,14 +104,10 @@ void RegisterInfo(FEX::HLE::SyscallHandler* Handler) {
         *rlim = rlim64;
       }
       SYSCALL_ERRNO();
-#endif
     });
 
   REGISTER_SYSCALL_IMPL_X32(
     ugetrlimit, [](FEXCore::Core::CpuStateFrame* Frame, int resource, compat_ptr<FEX::HLE::x32::rlimit32<false>> rlim) -> uint64_t {
-#if ARCHITECTURE_wasm64
-      return FEXWasmGuestGetRlimit32(Frame, static_cast<uint32_t>(resource), static_cast<uint32_t>(static_cast<uintptr_t>(rlim)));
-#else
       struct rlimit rlim64 {};
       uint64_t Result = ::getrlimit(resource, &rlim64);
       if (Result != -1) {
@@ -135,26 +115,18 @@ void RegisterInfo(FEX::HLE::SyscallHandler* Handler) {
         *rlim = rlim64;
       }
       SYSCALL_ERRNO();
-#endif
     });
 
   REGISTER_SYSCALL_IMPL_X32(
     setrlimit, [](FEXCore::Core::CpuStateFrame* Frame, int resource, const compat_ptr<FEX::HLE::x32::rlimit32<false>> rlim) -> uint64_t {
-#if ARCHITECTURE_wasm64
-      return FEXWasmGuestSetRlimit32(Frame, static_cast<uint32_t>(resource), static_cast<uint32_t>(static_cast<uintptr_t>(rlim)));
-#else
       struct rlimit rlim64 {};
       FaultSafeUserMemAccess::VerifyIsReadable(rlim, sizeof(*rlim));
       rlim64 = *rlim;
       uint64_t Result = ::setrlimit(resource, &rlim64);
       SYSCALL_ERRNO();
-#endif
     });
 
   REGISTER_SYSCALL_IMPL_X32(sysinfo, [](FEXCore::Core::CpuStateFrame* Frame, struct sysinfo32* info) -> uint64_t {
-#if ARCHITECTURE_wasm64
-    return FEXWasmGuestSysinfo32(Frame, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(info)));
-#else
     struct sysinfo Host {};
     uint64_t Result = ::sysinfo(&Host);
     if (Result != -1) {
@@ -191,13 +163,9 @@ void RegisterInfo(FEX::HLE::SyscallHandler* Handler) {
       Copy(mem_unit);
     }
     SYSCALL_ERRNO();
-#endif
   });
 
   REGISTER_SYSCALL_IMPL_X32(getrusage, [](FEXCore::Core::CpuStateFrame* Frame, int who, rusage_32* usage) -> uint64_t {
-#if ARCHITECTURE_wasm64
-    return FEXWasmGuestGetRusage32(Frame, who, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(usage)));
-#else
     struct rusage usage64 {};
     uint64_t Result = ::syscall(SYSCALL_DEF(getrusage), who, &usage64);
     if (Result != -1) {
@@ -205,7 +173,6 @@ void RegisterInfo(FEX::HLE::SyscallHandler* Handler) {
       *usage = usage64;
     }
     SYSCALL_ERRNO();
-#endif
   });
 
   if (Handler->IsHostKernelVersionAtLeast(6, 8, 0)) {

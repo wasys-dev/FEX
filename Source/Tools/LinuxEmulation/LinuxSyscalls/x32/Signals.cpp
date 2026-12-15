@@ -12,13 +12,6 @@ $end_info$
 #include "LinuxSyscalls/x32/Syscalls.h"
 #include "LinuxSyscalls/x32/Types.h"
 
-#if defined(ARCHITECTURE_wasm64)
-#include "wafex/GuestSignalAction32.h"
-#include "wafex/GuestSignalSend.h"
-#include "wafex/GuestPidfdSignal.h"
-#include "wafex/GuestSignalWait.h"
-#endif
-
 #include <FEXCore/Core/SignalDelegator.h>
 #include <errno.h>
 #include <signal.h>
@@ -84,12 +77,7 @@ void RegisterSignals(FEX::HLE::SyscallHandler* Handler) {
   // Only gets the lower 32-bits of the signal mask
   REGISTER_SYSCALL_IMPL_X32(sgetmask, [](FEXCore::Core::CpuStateFrame* Frame) -> uint64_t {
     uint64_t Set {};
-#if defined(ARCHITECTURE_wasm64)
-    FEX::HLE::_SyscallHandler->GetSignalDelegator()->GuestSigProcMask(FEX::HLE::ThreadManager::GetStateObjectFromCPUState(Frame), 0, nullptr,
-                                                                      &Set, FEX::HLE::SignalDelegator::SignalSetStorage::HostOwned64);
-#else
     FEX::HLE::_SyscallHandler->GetSignalDelegator()->GuestSigProcMask(FEX::HLE::ThreadManager::GetStateObjectFromCPUState(Frame), 0, nullptr, &Set);
-#endif
     return Set & ~0U;
   });
 
@@ -98,33 +86,19 @@ void RegisterSignals(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_IMPL_X32(ssetmask, [](FEXCore::Core::CpuStateFrame* Frame, uint32_t New) -> uint64_t {
     uint64_t Set {};
     uint64_t NewSet = (~0ULL << 32) | New;
-#if defined(ARCHITECTURE_wasm64)
-    FEX::HLE::_SyscallHandler->GetSignalDelegator()->GuestSigProcMask(FEX::HLE::ThreadManager::GetStateObjectFromCPUState(Frame), SIG_SETMASK,
-                                                                      &NewSet, &Set, FEX::HLE::SignalDelegator::SignalSetStorage::HostOwned64);
-#else
     FEX::HLE::_SyscallHandler->GetSignalDelegator()->GuestSigProcMask(FEX::HLE::ThreadManager::GetStateObjectFromCPUState(Frame),
                                                                       SIG_SETMASK, &NewSet, &Set);
-#endif
     return Set & ~0U;
   });
 
   // Only masks the lower 32-bits of the signal mask
   // The upper 32-bits are still active (unmasked) and can signal the program
   REGISTER_SYSCALL_IMPL_X32(sigsuspend, [](FEXCore::Core::CpuStateFrame* Frame, uint32_t Mask) -> uint64_t {
-#if defined(ARCHITECTURE_wasm64)
-    return FEX::HLE::_SyscallHandler->GetSignalDelegator()->GuestSigSuspendValue(FEX::HLE::ThreadManager::GetStateObjectFromCPUState(Frame), Mask);
-#else
     uint64_t Mask64 = Mask;
     return FEX::HLE::_SyscallHandler->GetSignalDelegator()->GuestSigSuspend(FEX::HLE::ThreadManager::GetStateObjectFromCPUState(Frame), &Mask64, 8);
-#endif
   });
 
   REGISTER_SYSCALL_IMPL_X32(sigpending, [](FEXCore::Core::CpuStateFrame* Frame, compat_old_sigset_t* set) -> uint64_t {
-#if defined(ARCHITECTURE_wasm64)
-    return FEX::HLE::_SyscallHandler->GetSignalDelegator()->GuestSigPending(FEX::HLE::ThreadManager::GetStateObjectFromCPUState(Frame),
-                                                                            reinterpret_cast<uint64_t*>(set), sizeof(*set),
-                                                                            FEX::HLE::SignalDelegator::SignalSetStorage::Guest32);
-#else
     uint64_t HostSet {};
     uint64_t Result =
       FEX::HLE::_SyscallHandler->GetSignalDelegator()->GuestSigPending(FEX::HLE::ThreadManager::GetStateObjectFromCPUState(Frame), &HostSet, 8);
@@ -134,31 +108,18 @@ void RegisterSignals(FEX::HLE::SyscallHandler* Handler) {
       *set = HostSet & ~0U;
     }
     return Result;
-#endif
   });
 
   REGISTER_SYSCALL_IMPL_X32(signal, [](FEXCore::Core::CpuStateFrame* Frame, int signum, uint32_t handler) -> uint64_t {
     GuestSigAction newact {};
     GuestSigAction oldact {};
     newact.sigaction_handler.handler = reinterpret_cast<decltype(newact.sigaction_handler.handler)>(handler);
-#if ARCHITECTURE_wasm64
-    newact.sa_flags = static_cast<uint32_t>(SA_RESETHAND | SA_NODEFER);
-    const uint64_t Result = FEX::HLE::_SyscallHandler->GetSignalDelegator()->RegisterGuestSignalHandler(signum, &newact, &oldact);
-    if (Result != 0) {
-      return Result;
-    }
-#else
     FEX::HLE::_SyscallHandler->GetSignalDelegator()->RegisterGuestSignalHandler(signum, &newact, &oldact);
-#endif
     return static_cast<uint32_t>(reinterpret_cast<uint64_t>(oldact.sigaction_handler.handler));
   });
 
   REGISTER_SYSCALL_IMPL_X32(
     sigaction, [](FEXCore::Core::CpuStateFrame* Frame, int signum, const OldGuestSigAction_32* act, OldGuestSigAction_32* oldact) -> uint64_t {
-#if defined(ARCHITECTURE_wasm64)
-      return FEXWasmGuestSigAction32(Frame, signum, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(act)),
-                                     static_cast<uint64_t>(reinterpret_cast<uintptr_t>(oldact)));
-#else
       GuestSigAction* act64_p {};
       GuestSigAction* old64_p {};
 
@@ -181,7 +142,6 @@ void RegisterSignals(FEX::HLE::SyscallHandler* Handler) {
       }
 
       return Result;
-#endif
     });
 
   REGISTER_SYSCALL_IMPL_X32(
@@ -191,10 +151,6 @@ void RegisterSignals(FEX::HLE::SyscallHandler* Handler) {
         return -EINVAL;
       }
 
-#if defined(ARCHITECTURE_wasm64)
-      return FEXWasmGuestRtSigAction32(Frame, signum, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(act)),
-                                       static_cast<uint64_t>(reinterpret_cast<uintptr_t>(oldact)), sigsetsize);
-#else
       GuestSigAction* act64_p {};
       GuestSigAction* old64_p {};
 
@@ -217,17 +173,11 @@ void RegisterSignals(FEX::HLE::SyscallHandler* Handler) {
       }
 
       return Result;
-#endif
     });
 
   REGISTER_SYSCALL_IMPL_X32(rt_sigtimedwait,
                             [](FEXCore::Core::CpuStateFrame* Frame, uint64_t* set, compat_ptr<FEXCore::x86::siginfo_t> info,
                                const struct timespec32* timeout, size_t sigsetsize) -> uint64_t {
-#if defined(ARCHITECTURE_wasm64)
-                              return FEXWasmGuestSigTimedWait32(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(set)),
-                                                                static_cast<uint64_t>(static_cast<uintptr_t>(info)),
-                                                                static_cast<uint64_t>(reinterpret_cast<uintptr_t>(timeout)), sigsetsize);
-#else
                               struct timespec* timeout_ptr {};
                               struct timespec tp64 {};
                               if (timeout) {
@@ -245,18 +195,12 @@ void RegisterSignals(FEX::HLE::SyscallHandler* Handler) {
                                 CopySigInfo(info, HostInfo);
                               }
                               return Result;
-#endif
                             });
 
 
   REGISTER_SYSCALL_IMPL_X32(rt_sigtimedwait_time64,
                             [](FEXCore::Core::CpuStateFrame* Frame, uint64_t* set, compat_ptr<FEXCore::x86::siginfo_t> info,
                                const struct timespec* timeout, size_t sigsetsize) -> uint64_t {
-#if defined(ARCHITECTURE_wasm64)
-                              return FEXWasmGuestSigTimedWaitTime64(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(set)),
-                                                                    static_cast<uint64_t>(static_cast<uintptr_t>(info)),
-                                                                    static_cast<uint64_t>(reinterpret_cast<uintptr_t>(timeout)), sigsetsize);
-#else
                               siginfo_t HostInfo {};
                               uint64_t Result =
                                 FEX::HLE::_SyscallHandler->GetSignalDelegator()->GuestSigTimedWait(set, &HostInfo, timeout, sigsetsize);
@@ -266,15 +210,11 @@ void RegisterSignals(FEX::HLE::SyscallHandler* Handler) {
                                 CopySigInfo(info, HostInfo);
                               }
                               return Result;
-#endif
                             });
 
   REGISTER_SYSCALL_IMPL_X32(
     pidfd_send_signal,
     [](FEXCore::Core::CpuStateFrame* Frame, int pidfd, int sig, compat_ptr<FEXCore::x86::siginfo_t> info, unsigned int flags) -> uint64_t {
-#if defined(ARCHITECTURE_wasm64)
-      return FEXWasmGuestPidfdSendSignal32(Frame, pidfd, sig, static_cast<uint64_t>(static_cast<uintptr_t>(info)), flags);
-#else
       siginfo_t* InfoHost_ptr {};
       siginfo_t InfoHost {};
       if (info) {
@@ -285,14 +225,10 @@ void RegisterSignals(FEX::HLE::SyscallHandler* Handler) {
 
       uint64_t Result = ::syscall(SYSCALL_DEF(pidfd_send_signal), pidfd, sig, InfoHost_ptr, flags);
       SYSCALL_ERRNO();
-#endif
     });
 
   REGISTER_SYSCALL_IMPL_X32(
     rt_sigqueueinfo, [](FEXCore::Core::CpuStateFrame* Frame, pid_t pid, int sig, compat_ptr<FEXCore::x86::siginfo_t> info) -> uint64_t {
-#if defined(ARCHITECTURE_wasm64)
-      return FEXWasmGuestSigqueueinfo32(Frame, pid, sig, static_cast<uint64_t>(static_cast<uintptr_t>(info)));
-#else
       siginfo_t info64 {};
       siginfo_t* info64_p {};
 
@@ -304,14 +240,10 @@ void RegisterSignals(FEX::HLE::SyscallHandler* Handler) {
 
       uint64_t Result = ::syscall(SYSCALL_DEF(rt_sigqueueinfo), pid, sig, info64_p);
       SYSCALL_ERRNO();
-#endif
     });
 
   REGISTER_SYSCALL_IMPL_X32(
     rt_tgsigqueueinfo, [](FEXCore::Core::CpuStateFrame* Frame, pid_t tgid, pid_t tid, int sig, compat_ptr<FEXCore::x86::siginfo_t> info) -> uint64_t {
-#if defined(ARCHITECTURE_wasm64)
-      return FEXWasmGuestTgsigqueueinfo32(Frame, tgid, tid, sig, static_cast<uint64_t>(static_cast<uintptr_t>(info)));
-#else
       siginfo_t info64 {};
       siginfo_t* info64_p {};
 
@@ -323,7 +255,6 @@ void RegisterSignals(FEX::HLE::SyscallHandler* Handler) {
 
       uint64_t Result = ::syscall(SYSCALL_DEF(rt_tgsigqueueinfo), tgid, tid, sig, info64_p);
       SYSCALL_ERRNO();
-#endif
     });
 }
 } // namespace FEX::HLE::x32

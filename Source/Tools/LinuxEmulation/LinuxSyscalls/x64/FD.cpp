@@ -10,15 +10,6 @@ $end_info$
 #include "LinuxSyscalls/x64/Syscalls.h"
 #include "LinuxSyscalls/x64/Types.h"
 
-#if defined(ARCHITECTURE_wasm64)
-#include "wafex/GuestFcntl.h"
-#include "wafex/GuestSelect.h"
-#include "wafex/GuestStat.h"
-#include "wafex/GuestStatFS.h"
-#include "wafex/GuestDirectory.h"
-#include "wafex/GuestLegacyFileTime.h"
-#endif
-
 #include <FEXCore/Utils/CompilerDefs.h>
 #include <FEXCore/Utils/MathUtils.h>
 
@@ -40,10 +31,6 @@ namespace FEX::HLE::x64 {
 void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_IMPL_X64(
     select, [](FEXCore::Core::CpuStateFrame* Frame, int nfds, fd_set* readfds, fd_set* writefds, fd_set* exceptfds, struct timeval* timeout) -> uint64_t {
-#if defined(ARCHITECTURE_wasm64)
-      return FEXWasmGuestSelect(Frame, nfds, reinterpret_cast<uintptr_t>(readfds), reinterpret_cast<uintptr_t>(writefds),
-                                reinterpret_cast<uintptr_t>(exceptfds), reinterpret_cast<uintptr_t>(timeout));
-#else
       ///< All FD arrays need to be writable
       FaultSafeUserMemAccess::VerifyIsWritableOrNull(readfds, sizeof(uint64_t) * nfds);
       FaultSafeUserMemAccess::VerifyIsWritableOrNull(writefds, sizeof(uint64_t) * nfds);
@@ -53,13 +40,9 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
       FaultSafeUserMemAccess::VerifyIsWritableOrNull(timeout, sizeof(*timeout));
       uint64_t Result = ::select(nfds, readfds, writefds, exceptfds, timeout);
       SYSCALL_ERRNO();
-#endif
     });
 
   REGISTER_SYSCALL_IMPL_X64(fcntl, [](FEXCore::Core::CpuStateFrame* Frame, int fd, int cmd, uint64_t arg) -> uint64_t {
-#if defined(ARCHITECTURE_wasm64)
-    return FEXWasmGuestFcntl(Frame, fd, cmd, arg);
-#else
     uint64_t Result {};
     switch (cmd) {
     case F_GETFL:
@@ -72,24 +55,14 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
     default: Result = ::fcntl(fd, cmd, arg); break;
     }
     SYSCALL_ERRNO();
-#endif
   });
 
   REGISTER_SYSCALL_IMPL_X64(
     futimesat, [](FEXCore::Core::CpuStateFrame* Frame, int dirfd, const char* pathname, const struct timeval times[2]) -> uint64_t {
-#if defined(ARCHITECTURE_wasm64)
-      return FEXWasmGuestFutimesat(Frame, dirfd, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(pathname)),
-                                   static_cast<uint64_t>(reinterpret_cast<uintptr_t>(times)));
-#else
       return FEX::HLE::futimesat_compat<timeval>(dirfd, pathname, times);
-#endif
     });
 
   REGISTER_SYSCALL_IMPL_X64(stat, [](FEXCore::Core::CpuStateFrame* Frame, const char* pathname, FEX::HLE::x64::guest_stat* buf) -> uint64_t {
-#if defined(ARCHITECTURE_wasm64)
-    return FEXWasmGuestStat(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(pathname)),
-                            static_cast<uint64_t>(reinterpret_cast<uintptr_t>(buf)));
-#else
     FaultSafeUserMemAccess::VerifyIsStringReadableMaxSize(pathname, PATH_MAX);
     FaultSafeUserMemAccess::VerifyIsWritable(buf, sizeof(*buf));
     struct stat host_stat;
@@ -98,13 +71,9 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
       *buf = host_stat;
     }
     SYSCALL_ERRNO();
-#endif
   });
 
   REGISTER_SYSCALL_IMPL_X64(fstat, [](FEXCore::Core::CpuStateFrame* Frame, int fd, FEX::HLE::x64::guest_stat* buf) -> uint64_t {
-#if defined(ARCHITECTURE_wasm64)
-    return FEXWasmGuestFstat(Frame, fd, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(buf)));
-#else
     FaultSafeUserMemAccess::VerifyIsWritable(buf, sizeof(*buf));
     struct stat host_stat;
     uint64_t Result = ::fstat(fd, &host_stat);
@@ -112,14 +81,9 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
       *buf = host_stat;
     }
     SYSCALL_ERRNO();
-#endif
   });
 
   REGISTER_SYSCALL_IMPL_X64(lstat, [](FEXCore::Core::CpuStateFrame* Frame, const char* path, FEX::HLE::x64::guest_stat* buf) -> uint64_t {
-#if defined(ARCHITECTURE_wasm64)
-    return FEXWasmGuestLstat(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(path)),
-                             static_cast<uint64_t>(reinterpret_cast<uintptr_t>(buf)));
-#else
     FaultSafeUserMemAccess::VerifyIsStringReadableMaxSize(path, PATH_MAX);
     FaultSafeUserMemAccess::VerifyIsWritable(buf, sizeof(*buf));
     struct stat host_stat;
@@ -128,15 +92,10 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
       *buf = host_stat;
     }
     SYSCALL_ERRNO();
-#endif
   });
 
   REGISTER_SYSCALL_IMPL_X64(
     newfstatat, [](FEXCore::Core::CpuStateFrame* Frame, int dirfd, const char* pathname, FEX::HLE::x64::guest_stat* buf, int flag) -> uint64_t {
-#if defined(ARCHITECTURE_wasm64)
-      return FEXWasmGuestNewFstatat(Frame, dirfd, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(pathname)),
-                                    static_cast<uint64_t>(reinterpret_cast<uintptr_t>(buf)), flag);
-#else
       FaultSafeUserMemAccess::VerifyIsStringReadableMaxSize(pathname, PATH_MAX);
       FaultSafeUserMemAccess::VerifyIsWritable(buf, sizeof(*buf));
       struct stat host_stat;
@@ -145,21 +104,13 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
         *buf = host_stat;
       }
       SYSCALL_ERRNO();
-#endif
     });
 
   REGISTER_SYSCALL_IMPL_X64(getdents, [](FEXCore::Core::CpuStateFrame* Frame, int fd, void* dirp, uint32_t count) -> uint64_t {
-#if defined(ARCHITECTURE_wasm64)
-    return FEXWasmGuestGetdents(Frame, fd, reinterpret_cast<uintptr_t>(dirp), count);
-#else
     return GetDentsEmulation<false>(fd, reinterpret_cast<FEX::HLE::x64::linux_dirent*>(dirp), count);
-#endif
   });
 
   REGISTER_SYSCALL_IMPL_X64(getdents64, [](FEXCore::Core::CpuStateFrame* Frame, int fd, void* dirp, uint32_t count) -> uint64_t {
-#if defined(ARCHITECTURE_wasm64)
-    return FEXWasmGuestGetdents64(Frame, fd, reinterpret_cast<uintptr_t>(dirp), count);
-#else
     uint64_t Result = ::syscall(SYSCALL_DEF(getdents64), static_cast<uint64_t>(fd), dirp, static_cast<uint64_t>(count));
     if (Result != -1) {
       // Check for and hide the RootFS FD
@@ -174,7 +125,6 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
       }
     }
     SYSCALL_ERRNO();
-#endif
   });
 
   REGISTER_SYSCALL_IMPL_X64(dup2, [](FEXCore::Core::CpuStateFrame* Frame, int oldfd, int newfd) -> uint64_t {
@@ -183,14 +133,10 @@ void RegisterFD(FEX::HLE::SyscallHandler* Handler) {
   });
 
   REGISTER_SYSCALL_IMPL_X64(statfs, [](FEXCore::Core::CpuStateFrame* Frame, const char* path, struct statfs* buf) -> uint64_t {
-#if defined(ARCHITECTURE_wasm64)
-    return FEXWasmGuestStatFS(Frame, reinterpret_cast<uintptr_t>(path), reinterpret_cast<uintptr_t>(buf));
-#else
     FaultSafeUserMemAccess::VerifyIsStringReadableMaxSize(path, PATH_MAX);
     FaultSafeUserMemAccess::VerifyIsWritable(buf, sizeof(*buf));
     uint64_t Result = FEX::HLE::_SyscallHandler->FM.Statfs(path, buf);
     SYSCALL_ERRNO();
-#endif
   });
 }
 } // namespace FEX::HLE::x64

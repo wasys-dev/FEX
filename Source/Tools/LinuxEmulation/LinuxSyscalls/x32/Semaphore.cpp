@@ -11,21 +11,11 @@ $end_info$
 
 #include "LinuxSyscalls/x64/Syscalls.h"
 
-#if defined(ARCHITECTURE_wasm64)
-#include "wafex/GuestSemaphore.h"
-#include "wafex/GuestSemaphoreControl.h"
-#include "wafex/GuestMessageControl.h"
-#include "wafex/GuestSysVMessage.h"
-#include "wafex/GuestSharedMemoryControl.h"
-#include "wafex/UserMemory.h"
-#endif
-
 #include <FEXCore/Debug/InternalThreadState.h>
 #include <FEXCore/Utils/LogManager.h>
 #include <FEXCore/fextl/vector.h>
 #include <FEXHeaderUtils/Syscalls.h>
 
-#include <bit>
 #include <cstdint>
 #include <errno.h>
 #include <limits>
@@ -105,11 +95,7 @@ _ipc(FEXCore::Core::CpuStateFrame* Frame, uint32_t call, uint32_t first, uint32_
 
   switch (static_cast<IPCOp>(call)) {
   case OP_SEMOP: {
-#if defined(ARCHITECTURE_wasm64)
-    return FEXWasmGuestSemop64(Frame, static_cast<int32_t>(first), static_cast<uint64_t>(ptr), second);
-#else
     Result = ::syscall(SYSCALL_DEF(semop), first, reinterpret_cast<struct sembuf*>(ptr), second);
-#endif
     break;
   }
   case OP_SEMGET: {
@@ -117,10 +103,6 @@ _ipc(FEXCore::Core::CpuStateFrame* Frame, uint32_t call, uint32_t first, uint32_
     break;
   }
   case OP_SEMCTL: {
-#if defined(ARCHITECTURE_wasm64)
-    return FEXWasmGuestSemctlLegacy32(Frame, std::bit_cast<int32_t>(first), std::bit_cast<int32_t>(second),
-                                      std::bit_cast<int32_t>(third), ptr);
-#else
     uint32_t semid = first;
     uint32_t semnum = second;
     // Upper 16bits used for a different flag?
@@ -194,12 +176,8 @@ _ipc(FEXCore::Core::CpuStateFrame* Frame, uint32_t call, uint32_t first, uint32_
     default: LOGMAN_MSG_A_FMT("Unhandled semctl cmd: {}", cmd); return -EINVAL;
     }
     break;
-#endif
   }
   case OP_SEMTIMEDOP: {
-#if defined(ARCHITECTURE_wasm64)
-    return FEXWasmGuestSemtimedop32(Frame, static_cast<int32_t>(first), static_cast<uint64_t>(ptr), second, static_cast<uint64_t>(fifth));
-#else
     timespec32* timeout = reinterpret_cast<timespec32*>(fifth);
     struct timespec tp64 {};
     struct timespec* timed_ptr {};
@@ -210,13 +188,9 @@ _ipc(FEXCore::Core::CpuStateFrame* Frame, uint32_t call, uint32_t first, uint32_
     }
 
     Result = ::syscall(SYSCALL_DEF(semtimedop), first, reinterpret_cast<struct sembuf*>(ptr), second, timed_ptr);
-#endif
     break;
   }
   case OP_MSGSND: {
-#if defined(ARCHITECTURE_wasm64)
-    return FEXWasmGuestMsgsnd32(Frame, std::bit_cast<int32_t>(first), ptr, second, std::bit_cast<int32_t>(third));
-#else
     // Requires a temporary buffer
     fextl::vector<uint8_t> Tmp(second + sizeof(size_t));
     struct msgbuf* TmpMsg = reinterpret_cast<struct msgbuf*>(Tmp.data());
@@ -228,13 +202,8 @@ _ipc(FEXCore::Core::CpuStateFrame* Frame, uint32_t call, uint32_t first, uint32_
 
     Result = ::syscall(SYSCALL_DEF(msgsnd), first, TmpMsg, second, third);
     break;
-#endif
   }
   case OP_MSGRCV: {
-#if defined(ARCHITECTURE_wasm64)
-    return FEXWasmGuestIPCMsgRcv32(Frame, std::bit_cast<int32_t>(first), second, std::bit_cast<int32_t>(third), ptr,
-                                   std::bit_cast<int32_t>(fifth), Version);
-#else
     fextl::vector<uint8_t> Tmp(second + sizeof(size_t));
     struct msgbuf* TmpMsg = reinterpret_cast<struct msgbuf*>(Tmp.data());
 
@@ -264,16 +233,12 @@ _ipc(FEXCore::Core::CpuStateFrame* Frame, uint32_t call, uint32_t first, uint32_
     }
 
     break;
-#endif
   }
   case OP_MSGGET: {
     Result = ::syscall(SYSCALL_DEF(msgget), first, second);
     break;
   }
   case OP_MSGCTL: {
-#if defined(ARCHITECTURE_wasm64)
-    return FEXWasmGuestMsgctl32(Frame, std::bit_cast<int32_t>(first), std::bit_cast<int32_t>(second), ptr);
-#else
     uint32_t msqid = first;
     int32_t cmd = second & 0xFF;
     msgun_32 msgun {};
@@ -322,7 +287,6 @@ _ipc(FEXCore::Core::CpuStateFrame* Frame, uint32_t call, uint32_t first, uint32_
     default: LOGMAN_MSG_A_FMT("Unhandled msgctl cmd: {}", cmd); return -EINVAL;
     }
     break;
-#endif
   }
   case OP_SHMAT: {
     if (Version == 1) {
@@ -331,18 +295,7 @@ _ipc(FEXCore::Core::CpuStateFrame* Frame, uint32_t call, uint32_t first, uint32_
     }
     auto Result = FEX::HLE::_SyscallHandler->GuestShmat(false, Frame->Thread, first, reinterpret_cast<const void*>(ptr), second);
     if (!FEX::HLE::HasSyscallError(Result)) {
-#if defined(ARCHITECTURE_wasm64)
-      const uint32_t GuestAddress = static_cast<uint32_t>(Result);
-      if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(third)), &GuestAddress,
-                            sizeof(GuestAddress)) != 0) {
-        // The kernel keeps a successful attachment when this legacy result
-        // pointer faults; return EFAULT without detaching its mapping.
-        return -EFAULT;
-      }
-      return 0;
-#else
       *reinterpret_cast<uint32_t*>(third) = Result;
-#endif
     }
     return Result;
   }
@@ -354,9 +307,6 @@ _ipc(FEXCore::Core::CpuStateFrame* Frame, uint32_t call, uint32_t first, uint32_
     break;
   }
   case OP_SHMCTL: {
-#if defined(ARCHITECTURE_wasm64)
-    return FEXWasmGuestShmctl32(Frame, std::bit_cast<int32_t>(first), std::bit_cast<int32_t>(second), ptr);
-#else
     int32_t shmid = first;
     int32_t shmcmd = second;
     int32_t cmd = shmcmd & 0xFF;
@@ -426,7 +376,6 @@ _ipc(FEXCore::Core::CpuStateFrame* Frame, uint32_t call, uint32_t first, uint32_
     default: LOGMAN_MSG_A_FMT("Unhandled shmctl cmd: {}", cmd); return -EINVAL;
     }
     break;
-#endif
   }
 
   default: return -ENOSYS;
@@ -436,11 +385,6 @@ _ipc(FEXCore::Core::CpuStateFrame* Frame, uint32_t call, uint32_t first, uint32_
 void RegisterSemaphore(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_IMPL_X32(ipc, _ipc);
 
-#if defined(ARCHITECTURE_wasm64)
-  REGISTER_SYSCALL_IMPL_X32(semctl, [](FEXCore::Core::CpuStateFrame* Frame, int32_t semid, int32_t semnum, int32_t cmd, uint32_t arg) -> uint64_t {
-    return FEXWasmGuestSemctlDirect32(Frame, semid, semnum, cmd, arg);
-  });
-#else
   REGISTER_SYSCALL_IMPL_X32(semctl, [](FEXCore::Core::CpuStateFrame* Frame, int semid, int semnum, int cmd, semun_32* semun) -> uint64_t {
     uint64_t Result {};
     bool IPC64 = cmd & 0x100;
@@ -513,6 +457,5 @@ void RegisterSemaphore(FEX::HLE::SyscallHandler* Handler) {
     }
     SYSCALL_ERRNO();
   });
-#endif
 }
 } // namespace FEX::HLE::x32

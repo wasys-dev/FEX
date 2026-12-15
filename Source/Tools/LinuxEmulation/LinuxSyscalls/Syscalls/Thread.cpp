@@ -15,19 +15,6 @@ $end_info$
 #include "LinuxSyscalls/x32/Syscalls.h"
 #include "LinuxSyscalls/x32/Thread.h"
 #include "LinuxSyscalls/Utils/Threads.h"
-#if ARCHITECTURE_wasm64
-#include "wafex/GuestFork.h"
-#include "wafex/GuestForkSyscall.h"
-#include "wafex/GuestCloneArguments.h"
-#include "wafex/GuestProcessName.h"
-#include "wafex/GuestProcessQuery.h"
-#include "wafex/GuestThreadTID.h"
-#include "wafex/GuestThreadArea.h"
-#include "wafex/GuestRobustList.h"
-#include "wafex/GuestSyscallUserDispatch.h"
-#include "wafex/GuestAuxv.h"
-#include "wafex/UserMemory.h"
-#endif
 
 #include <FEXCore/Core/Context.h>
 #include <FEXCore/Core/X86Enums.h>
@@ -35,7 +22,6 @@ $end_info$
 #include <FEXCore/IR/IR.h>
 #include <FEXCore/Utils/Allocator.h>
 #include <FEXCore/Utils/Event.h>
-#include <FEXCore/Utils/LogManager.h>
 
 #include <FEXHeaderUtils/Syscalls.h>
 
@@ -105,9 +91,6 @@ FEX::HLE::ThreadStateObject* CreateNewThread(FEXCore::Context::Context* CTX, FEX
   uint64_t flags = args->args.flags;
   auto NewThread = FEX::HLE::_SyscallHandler->TM.CreateThread(&Frame->State, args->args.parent_tid,
                                                               FEX::HLE::ThreadManager::GetStateObjectFromCPUState(Frame));
-#if defined(ARCHITECTURE_wasm64)
-  NewThread->Thread->CurrentFrame->WasmFPControl = Frame->WasmFPControl;
-#endif
 
   NewThread->Thread->CurrentFrame->State.gregs[FEXCore::X86State::REG_RAX] = 0;
   if (args->Type == TYPE_CLONE3) {
@@ -126,16 +109,7 @@ FEX::HLE::ThreadStateObject* CreateNewThread(FEXCore::Context::Context* CTX, FEX
     x64::AdjustRipForNewThread(NewThread->Thread->CurrentFrame);
   } else {
     if (flags & CLONE_SETTLS) {
-#if ARCHITECTURE_wasm64
-      // CloneHandler already copied and validated the guest descriptor. Apply
-      // the owned snapshot so a guest write cannot change TLS after preflight.
-      LOGMAN_THROW_A_FMT(args->WasmTLSDesc32SnapshotValid, "Missing validated i386 CLONE_SETTLS snapshot");
-      const auto TLSResult = FEXWasmGuestInstallThreadArea32(NewThread->Thread->CurrentFrame, args->WasmTLSDesc32Snapshot);
-      LOGMAN_THROW_A_FMT(TLSResult == 0, "Validated i386 CLONE_SETTLS installation failed: {}",
-                         static_cast<int64_t>(TLSResult));
-#else
       x32::SetThreadArea(NewThread->Thread->CurrentFrame, reinterpret_cast<void*>(args->args.tls));
-#endif
     }
     x32::AdjustRipForNewThread(NewThread->Thread->CurrentFrame);
   }
@@ -146,13 +120,6 @@ FEX::HLE::ThreadStateObject* CreateNewThread(FEXCore::Context::Context* CTX, FEX
     .Thread = NewThread,
   };
   NewThread->ExecutionThread = FEXCore::Threads::Thread::Create(ThreadHandler, &Arg);
-#ifdef ARCHITECTURE_wasm64
-  if (!NewThread->ExecutionThread) {
-    FEX::HLE::_SyscallHandler->TM.TrackThread(NewThread);
-    FEX::HLE::_SyscallHandler->TM.DestroyThread(NewThread, false);
-    return nullptr;
-  }
-#endif
 
   // Wait for the thread to have started.
   Arg.ThreadWaiting.Wait();
@@ -171,24 +138,13 @@ FEX::HLE::ThreadStateObject* CreateNewThread(FEXCore::Context::Context* CTX, FEX
 
   // Sets the child TID to pointer in ParentTID
   if (flags & CLONE_PARENT_SETTID) {
-#if defined(ARCHITECTURE_wasm64)
-    // The task is already created. A failed guest copy must not tear down the
-    // newly created thread.
-    (void)FEX::HLE::CopyGuestTID(Frame, args->args.parent_tid, static_cast<int32_t>(Result));
-#else
     *reinterpret_cast<pid_t*>(args->args.parent_tid) = Result;
-#endif
   }
 
   // Sets the child TID to the pointer in ChildTID
   if (flags & CLONE_CHILD_SETTID) {
     NewThread->ThreadInfo.set_child_tid = reinterpret_cast<int32_t*>(args->args.child_tid);
-#if defined(ARCHITECTURE_wasm64)
-    // The child shares the guest address space, but the pointer is a guest VA.
-    (void)FEX::HLE::CopyGuestTID(Frame, args->args.child_tid, static_cast<int32_t>(Result));
-#else
     *reinterpret_cast<pid_t*>(args->args.child_tid) = Result;
-#endif
   }
 
   // When the thread exits, clear the child thread ID at ChildTID
@@ -205,14 +161,7 @@ FEX::HLE::ThreadStateObject* CreateNewThread(FEXCore::Context::Context* CTX, FEX
     if (pidfd == -1) {
       LogMan::Msg::EFmt("Couldn't get pidfd of TID {}. errno={}\n", Result, errno);
     } else {
-#if defined(ARCHITECTURE_wasm64)
-      if (FEX::HLE::CopyGuestTID(Frame, args->args.pidfd, pidfd) != 0) {
-        // Do not leak a host pidfd when the guest output address is invalid.
-        ::close(pidfd);
-      }
-#else
       *reinterpret_cast<int*>(args->args.pidfd) = pidfd;
-#endif
     }
   }
 
@@ -238,9 +187,6 @@ uint64_t HandleNewClone(FEX::HLE::ThreadStateObject* Thread, FEXCore::Context::C
     // Overwrite thread
     Thread = FEX::HLE::_SyscallHandler->TM.CreateThread(&Frame->State, GuestArgs->parent_tid,
                                                         FEX::HLE::ThreadManager::GetStateObjectFromCPUState(Frame));
-#if defined(ARCHITECTURE_wasm64)
-    Thread->Thread->CurrentFrame->WasmFPControl = Frame->WasmFPControl;
-#endif
 
     Thread->Thread->CurrentFrame->State.gregs[FEXCore::X86State::REG_RAX] = 0;
     if (GuestArgs->stack == 0) {
@@ -309,21 +255,10 @@ uint64_t HandleNewClone(FEX::HLE::ThreadStateObject* Thread, FEXCore::Context::C
 }
 
 static int CloneFork(uint32_t flags, uint64_t exit_signal) {
-  const uint64_t HostFlags = (flags & (CLONE_FS | CLONE_FILES)) | exit_signal;
-#if ARCHITECTURE_wasm64
-  return FEXWasmCloneFork(HostFlags);
-#else
-  return ::syscall(SYSCALL_DEF(clone), HostFlags, nullptr, nullptr, nullptr, nullptr);
-#endif
+  return ::syscall(SYSCALL_DEF(clone), (flags & (CLONE_FS | CLONE_FILES)) | exit_signal, nullptr, nullptr, nullptr, nullptr);
 }
 
 uint64_t ForkGuest(FEXCore::Core::InternalThreadState* Thread, FEXCore::Core::CpuStateFrame* Frame, FEX::HLE::clone3_args* args) {
-#if ARCHITECTURE_wasm64
-  if (auto Result = FEX::HLE::TryWasmGuestFork(Frame, *args)) {
-    return *Result;
-  }
-#endif
-
   const uint64_t flags = args->args.flags;
   auto stack = reinterpret_cast<const void*>(args->args.stack);
   const uint64_t stack_size = args->args.stack_size;
@@ -507,14 +442,10 @@ void RegisterThread(FEX::HLE::SyscallHandler* Handler) {
   });
 
   REGISTER_SYSCALL_IMPL(clone3, ([](FEXCore::Core::CpuStateFrame* Frame, FEX::HLE::kernel_clone3_args* cl_args, size_t size) -> uint64_t {
-#if ARCHITECTURE_wasm64
-                          return FEXWasmGuestClone3(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(cl_args)), size);
-#else
                           FEX::HLE::clone3_args args {};
                           args.Type = TypeOfClone::TYPE_CLONE3;
                           memcpy(&args.args, cl_args, std::min(sizeof(FEX::HLE::kernel_clone3_args), size));
                           return CloneHandler(Frame, &args);
-#endif
                         }));
 
   REGISTER_SYSCALL_IMPL(exit, [](FEXCore::Core::CpuStateFrame* Frame, int status) -> uint64_t {
@@ -523,25 +454,11 @@ void RegisterThread(FEX::HLE::SyscallHandler* Handler) {
     FEXCore::Allocator::YesIKnowImNotSupposedToUseTheGlibcAllocator::HardDisable();
     auto ThreadObject = FEX::HLE::ThreadManager::GetStateObjectFromCPUState(Frame);
 
-#if defined(ARCHITECTURE_wasm64)
-    FEX::HLE::CleanupGuestRobustList(Frame);
-#endif
-
     if (ThreadObject->ThreadInfo.clear_child_tid) {
-#if defined(ARCHITECTURE_wasm64)
-      ThreadObject->WasmExiting.store(true, std::memory_order_release);
-      FEX::HLE::ClearGuestTID(Frame, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(ThreadObject->ThreadInfo.clear_child_tid)));
-#else
       auto Addr = std::atomic_ref<int32_t>(*ThreadObject->ThreadInfo.clear_child_tid);
       Addr.store(0);
       syscall(SYSCALL_DEF(futex), ThreadObject->ThreadInfo.clear_child_tid, FUTEX_WAKE, ~0ULL, 0, 0, 0);
-#endif
     }
-#if defined(ARCHITECTURE_wasm64)
-    else {
-      ThreadObject->WasmExiting.store(true, std::memory_order_release);
-    }
-#endif
 
     ThreadObject->StatusCode = status;
 
@@ -567,18 +484,6 @@ void RegisterThread(FEX::HLE::SyscallHandler* Handler) {
 #define PR_GET_AUXV 0x41555856
 #endif
                           switch (option) {
-#if ARCHITECTURE_wasm64
-                          case PR_SET_NAME:
-                          case PR_GET_NAME: return FEXWasmGuestProcessName64(Frame, option, arg2, arg3, arg4, arg5);
-                          case PR_GET_PDEATHSIG:
-                          case PR_GET_TID_ADDRESS:
-                          case PR_GET_CHILD_SUBREAPER: return FEXWasmGuestProcessQuery64(Frame, option, arg2, arg3, arg4, arg5);
-#ifndef PR_SET_SYSCALL_USER_DISPATCH
-#define PR_SET_SYSCALL_USER_DISPATCH 59
-#endif
-                          case PR_SET_SYSCALL_USER_DISPATCH:
-                            return FEXWasmSetSyscallUserDispatch64(Frame, arg2, arg3, arg4, arg5);
-#endif
                           case PR_SET_SECCOMP: {
                             uint32_t Operation {};
                             if (arg2 == SECCOMP_MODE_STRICT) Operation = SECCOMP_SET_MODE_STRICT;
@@ -588,9 +493,6 @@ void RegisterThread(FEX::HLE::SyscallHandler* Handler) {
                           }
                           case PR_GET_SECCOMP: return FEX::HLE::_SyscallHandler->SeccompEmulator.GetSeccomp(Frame);
                           case PR_GET_AUXV: {
-#if ARCHITECTURE_wasm64
-                            return FEXWasmGuestGetAuxv64(Frame, arg2, arg3, arg4, arg5);
-#else
                             if (arg4 || arg5) {
                               return -EINVAL;
                             }
@@ -601,13 +503,12 @@ void RegisterThread(FEX::HLE::SyscallHandler* Handler) {
                             const auto auxv = FEX::HLE::_SyscallHandler->GetCodeLoader()->GetAuxv();
                             const auto auxvBase = auxv.address;
                             const auto auxvSize = auxv.size;
-                            size_t MinSize = static_cast<size_t>(std::min<uint64_t>(auxvSize, UserSize));
+                            size_t MinSize = std::min(auxvSize, UserSize);
 
                             memcpy(addr, reinterpret_cast<void*>(auxvBase), MinSize);
 
                             // Returns the size of auxv without truncation.
                             return auxvSize;
-#endif
                           }
                           default: Result = ::prctl(option, arg2, arg3, arg4, arg5); break;
                           }
@@ -634,20 +535,12 @@ void RegisterThread(FEX::HLE::SyscallHandler* Handler) {
       Result = 0;
       break;
     case 0x1003: // ARCH_GET_FS
-#if ARCHITECTURE_wasm64
-      Result = FEXWasmCopyToUser(reinterpret_cast<void*>(addr), &Frame->State.fs_cached, sizeof(uint64_t)) == 0 ? 0 : -EFAULT;
-#else
       *reinterpret_cast<uint64_t*>(addr) = Frame->State.fs_cached;
       Result = 0;
-#endif
       break;
     case 0x1004: // ARCH_GET_GS
-#if ARCHITECTURE_wasm64
-      Result = FEXWasmCopyToUser(reinterpret_cast<void*>(addr), &Frame->State.gs_cached, sizeof(uint64_t)) == 0 ? 0 : -EFAULT;
-#else
       *reinterpret_cast<uint64_t*>(addr) = Frame->State.gs_cached;
       Result = 0;
-#endif
       break;
     case 0x3001:        // ARCH_CET_STATUS
       Result = -EINVAL; // We don't support CET, return EINVAL
@@ -668,12 +561,7 @@ void RegisterThread(FEX::HLE::SyscallHandler* Handler) {
 
   REGISTER_SYSCALL_IMPL(set_tid_address, [](FEXCore::Core::CpuStateFrame* Frame, int* tidptr) -> uint64_t {
     auto ThreadObject = FEX::HLE::ThreadManager::GetStateObjectFromCPUState(Frame);
-#if defined(ARCHITECTURE_wasm64)
-    // This syscall records the guest address; Linux does not probe it here.
-    ThreadObject->ThreadInfo.clear_child_tid = reinterpret_cast<int32_t*>(reinterpret_cast<uintptr_t>(tidptr));
-#else
     ThreadObject->ThreadInfo.clear_child_tid = tidptr;
-#endif
     return ThreadObject->ThreadInfo.TID;
   });
 

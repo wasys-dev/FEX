@@ -12,15 +12,9 @@ $end_info$
 #include "LinuxSyscalls/x32/Types.h"
 #include "LinuxSyscalls/x64/Syscalls.h"
 
-#if defined(ARCHITECTURE_wasm64)
-#include "wafex/GuestEpoll.h"
-#include "wafex/GuestEpollInternal.h"
-#endif
-
 #include <FEXCore/fextl/vector.h>
 
 #include <algorithm>
-#include <cstddef>
 #include <cstdint>
 #include <sys/epoll.h>
 #include <syscall.h>
@@ -34,20 +28,11 @@ namespace FEXCore::Core {
 struct CpuStateFrame;
 }
 
-#if defined(ARCHITECTURE_wasm64)
-static_assert(sizeof(FEX::HLE::x32::epoll_event32) == FEX::HLE::EpollInternal::LinuxKernelEpollEventSize);
-static_assert(offsetof(FEX::HLE::x32::epoll_event32, events) == offsetof(FEX::HLE::EpollInternal::LinuxX64EpollEvent, Events));
-static_assert(offsetof(FEX::HLE::x32::epoll_event32, data) == offsetof(FEX::HLE::EpollInternal::LinuxX64EpollEvent, Data));
-#endif
-
 namespace FEX::HLE::x32 {
 void RegisterEpoll(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_IMPL_X32(
     epoll_wait,
     [](FEXCore::Core::CpuStateFrame* Frame, int epfd, compat_ptr<FEX::HLE::x32::epoll_event32> events, int maxevents, int timeout) -> uint64_t {
-#if defined(ARCHITECTURE_wasm64)
-      return FEXWasmGuestEpollWait(Frame, epfd, static_cast<std::uint64_t>(static_cast<std::uintptr_t>(events)), maxevents, timeout);
-#else
       fextl::vector<struct epoll_event> Events(std::max(0, maxevents));
       uint64_t Result = ::syscall(SYSCALL_DEF(epoll_pwait), epfd, Events.data(), maxevents, timeout, nullptr, 8);
 
@@ -58,14 +43,10 @@ void RegisterEpoll(FEX::HLE::SyscallHandler* Handler) {
         }
       }
       SYSCALL_ERRNO();
-#endif
     });
 
   REGISTER_SYSCALL_IMPL_X32(
     epoll_ctl, [](FEXCore::Core::CpuStateFrame* Frame, int epfd, int op, int fd, compat_ptr<FEX::HLE::x32::epoll_event32> event) -> uint64_t {
-#if defined(ARCHITECTURE_wasm64)
-      return FEXWasmGuestEpollCtl(Frame, epfd, op, fd, static_cast<std::uint64_t>(static_cast<std::uintptr_t>(event)));
-#else
       struct epoll_event Event;
       struct epoll_event* EventPtr {};
       if (event) {
@@ -80,17 +61,11 @@ void RegisterEpoll(FEX::HLE::SyscallHandler* Handler) {
         *event = Event;
       }
       SYSCALL_ERRNO();
-#endif
     });
 
   REGISTER_SYSCALL_IMPL_X32(epoll_pwait,
                             [](FEXCore::Core::CpuStateFrame* Frame, int epfd, compat_ptr<FEX::HLE::x32::epoll_event32> events, int maxevent,
                                int timeout, const uint64_t* sigmask, size_t sigsetsize) -> uint64_t {
-#if defined(ARCHITECTURE_wasm64)
-                              return FEXWasmGuestEpollPwait64(
-                                Frame, epfd, static_cast<std::uint64_t>(static_cast<std::uintptr_t>(events)), maxevent, timeout,
-                                static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(sigmask)), static_cast<std::uint64_t>(sigsetsize));
-#else
                               fextl::vector<struct epoll_event> Events(std::max(0, maxevent));
 
                               uint64_t Result = ::syscall(SYSCALL_DEF(epoll_pwait), epfd, Events.data(), maxevent, timeout, sigmask, sigsetsize);
@@ -103,18 +78,11 @@ void RegisterEpoll(FEX::HLE::SyscallHandler* Handler) {
                               }
 
                               SYSCALL_ERRNO();
-#endif
                             });
 
   REGISTER_SYSCALL_IMPL_X32(epoll_pwait2,
                             [](FEXCore::Core::CpuStateFrame* Frame, int epfd, compat_ptr<FEX::HLE::x32::epoll_event32> events, int maxevent,
                                compat_ptr<timespec32> timeout, const uint64_t* sigmask, size_t sigsetsize) -> uint64_t {
-#if defined(ARCHITECTURE_wasm64)
-                              return FEXWasmGuestEpollPwait2(Frame, epfd, static_cast<std::uint64_t>(static_cast<std::uintptr_t>(events)),
-                                                             maxevent, static_cast<std::uint64_t>(static_cast<std::uintptr_t>(timeout)),
-                                                             static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(sigmask)),
-                                                             static_cast<std::uint64_t>(sigsetsize));
-#else
                               fextl::vector<struct epoll_event> Events(std::max(0, maxevent));
 
                               struct timespec tp64 {};
@@ -135,7 +103,6 @@ void RegisterEpoll(FEX::HLE::SyscallHandler* Handler) {
                               }
 
                               SYSCALL_ERRNO();
-#endif
                             });
 }
 } // namespace FEX::HLE::x32

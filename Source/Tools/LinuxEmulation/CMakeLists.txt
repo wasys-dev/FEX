@@ -28,45 +28,49 @@ add_library(LinuxEmulation STATIC
   LinuxSyscalls/SignalDelegator/GuestFramesManagement.cpp
   LinuxSyscalls/Utils/Threads.cpp
   LinuxSyscalls/x32/Syscalls.cpp
-  LinuxSyscalls/x32/EPoll.cpp
-  LinuxSyscalls/x32/FD.cpp
-  LinuxSyscalls/x32/FS.cpp
-  LinuxSyscalls/x32/Info.cpp
-  LinuxSyscalls/x32/IO.cpp
-  LinuxSyscalls/x32/Memory.cpp
-  LinuxSyscalls/x32/Msg.cpp
   LinuxSyscalls/x32/NotImplemented.cpp
-  LinuxSyscalls/x32/Semaphore.cpp
-  LinuxSyscalls/x32/Sched.cpp
-  LinuxSyscalls/x32/Signals.cpp
-  LinuxSyscalls/x32/Socket.cpp
-  LinuxSyscalls/x32/Stubs.cpp
-  LinuxSyscalls/x32/Thread.cpp
-  LinuxSyscalls/x32/Time.cpp
-  LinuxSyscalls/x32/Timer.cpp
-  LinuxSyscalls/x32/IoctlEmulation.cpp
-  LinuxSyscalls/x64/EPoll.cpp
-  LinuxSyscalls/x64/FD.cpp
   LinuxSyscalls/x64/Info.cpp
   LinuxSyscalls/x64/Memory.cpp
   LinuxSyscalls/x64/NotImplemented.cpp
-  LinuxSyscalls/x64/Semaphore.cpp
-  LinuxSyscalls/x64/Signals.cpp
-  LinuxSyscalls/x64/Thread.cpp
   LinuxSyscalls/x64/Syscalls.cpp
-  LinuxSyscalls/x64/Time.cpp
   LinuxSyscalls/Syscalls/EPoll.cpp
-  LinuxSyscalls/Syscalls/FD.cpp
-  LinuxSyscalls/Syscalls/FS.cpp
-  LinuxSyscalls/Syscalls/Passthrough.cpp
-  LinuxSyscalls/Syscalls/Info.cpp
   LinuxSyscalls/Syscalls/IO.cpp
-  LinuxSyscalls/Syscalls/Memory.cpp
-  LinuxSyscalls/Syscalls/Signals.cpp
-  LinuxSyscalls/Syscalls/Thread.cpp
   LinuxSyscalls/Syscalls/Timer.cpp
-  LinuxSyscalls/Syscalls/NotImplemented.cpp
   LinuxSyscalls/Syscalls/Stubs.cpp)
+
+if (NOT ARCHITECTURE_wasm64)
+  target_sources(LinuxEmulation PRIVATE
+    LinuxSyscalls/x32/EPoll.cpp
+    LinuxSyscalls/x32/FD.cpp
+    LinuxSyscalls/x32/FS.cpp
+    LinuxSyscalls/x32/Info.cpp
+    LinuxSyscalls/x32/IO.cpp
+    LinuxSyscalls/x32/Memory.cpp
+    LinuxSyscalls/x32/Msg.cpp
+    LinuxSyscalls/x32/Semaphore.cpp
+    LinuxSyscalls/x32/Sched.cpp
+    LinuxSyscalls/x32/Signals.cpp
+    LinuxSyscalls/x32/Socket.cpp
+    LinuxSyscalls/x32/Stubs.cpp
+    LinuxSyscalls/x32/Thread.cpp
+    LinuxSyscalls/x32/Time.cpp
+    LinuxSyscalls/x32/Timer.cpp
+    LinuxSyscalls/x32/IoctlEmulation.cpp
+    LinuxSyscalls/x64/EPoll.cpp
+    LinuxSyscalls/x64/FD.cpp
+    LinuxSyscalls/x64/Semaphore.cpp
+    LinuxSyscalls/x64/Signals.cpp
+    LinuxSyscalls/x64/Thread.cpp
+    LinuxSyscalls/x64/Time.cpp
+    LinuxSyscalls/Syscalls/FD.cpp
+    LinuxSyscalls/Syscalls/FS.cpp
+    LinuxSyscalls/Syscalls/Passthrough.cpp
+    LinuxSyscalls/Syscalls/Info.cpp
+    LinuxSyscalls/Syscalls/Memory.cpp
+    LinuxSyscalls/Syscalls/Signals.cpp
+    LinuxSyscalls/Syscalls/Thread.cpp
+    LinuxSyscalls/Syscalls/NotImplemented.cpp)
+endif()
 
 target_compile_options(LinuxEmulation PRIVATE
   -Wall

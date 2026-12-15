@@ -8,11 +8,6 @@ $end_info$
 #include "LinuxSyscalls/Syscalls.h"
 #include "LinuxSyscalls/x32/Syscalls.h"
 #include "LinuxSyscalls/x32/Types.h"
-#if ARCHITECTURE_wasm64
-#include "wafex/GuestMessageQueue.h"
-#include "wafex/GuestMessageQueueAttributes.h"
-#include "wafex/GuestMessageQueueNotify.h"
-#endif
 
 #include "LinuxSyscalls/x64/Syscalls.h"
 
@@ -29,12 +24,6 @@ void RegisterMsg(FEX::HLE::SyscallHandler* Handler) {
   REGISTER_SYSCALL_IMPL_X32(mq_timedsend,
                             [](FEXCore::Core::CpuStateFrame* Frame, FEX::HLE::mqd_t mqdes, const char* msg_ptr, size_t msg_len,
                                unsigned int msg_prio, const struct timespec32* abs_timeout) -> uint64_t {
-#if ARCHITECTURE_wasm64
-                              return FEXWasmGuestMqTimedsend32(
-                                Frame, mqdes, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(msg_ptr)),
-                                static_cast<uint32_t>(msg_len), msg_prio,
-                                static_cast<uint32_t>(reinterpret_cast<uintptr_t>(abs_timeout)));
-#else
                               struct timespec tp64 {};
                               struct timespec* timed_ptr {};
                               if (abs_timeout) {
@@ -45,18 +34,11 @@ void RegisterMsg(FEX::HLE::SyscallHandler* Handler) {
 
                               uint64_t Result = ::syscall(SYSCALL_DEF(mq_timedsend), mqdes, msg_ptr, msg_len, msg_prio, timed_ptr);
                               SYSCALL_ERRNO();
-#endif
                             });
 
   REGISTER_SYSCALL_IMPL_X32(mq_timedreceive,
                             [](FEXCore::Core::CpuStateFrame* Frame, FEX::HLE::mqd_t mqdes, char* msg_ptr, size_t msg_len,
                                unsigned int* msg_prio, const struct timespec32* abs_timeout) -> uint64_t {
-#if ARCHITECTURE_wasm64
-                              return FEXWasmGuestMqTimedreceive32(
-                                Frame, mqdes, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(msg_ptr)),
-                                static_cast<uint32_t>(msg_len), static_cast<uint32_t>(reinterpret_cast<uintptr_t>(msg_prio)),
-                                static_cast<uint32_t>(reinterpret_cast<uintptr_t>(abs_timeout)));
-#else
                               struct timespec tp64 {};
                               struct timespec* timed_ptr {};
                               if (abs_timeout) {
@@ -67,15 +49,10 @@ void RegisterMsg(FEX::HLE::SyscallHandler* Handler) {
 
                               uint64_t Result = ::syscall(SYSCALL_DEF(mq_timedreceive), mqdes, msg_ptr, msg_len, msg_prio, timed_ptr);
                               SYSCALL_ERRNO();
-#endif
                             });
 
   REGISTER_SYSCALL_IMPL_X32(
     mq_open, [](FEXCore::Core::CpuStateFrame* Frame, const char* name, int oflag, mode_t mode, compat_ptr<FEX::HLE::x32::mq_attr32> attr) -> uint64_t {
-#if ARCHITECTURE_wasm64
-      return FEXWasmGuestMqOpen32(Frame, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(name)), oflag, mode,
-                                  static_cast<uint32_t>(static_cast<uintptr_t>(attr)));
-#else
       mq_attr HostAttr {};
       mq_attr* HostAttr_p {};
       if ((oflag & O_CREAT) && attr) {
@@ -87,29 +64,19 @@ void RegisterMsg(FEX::HLE::SyscallHandler* Handler) {
       }
       uint64_t Result = ::syscall(SYSCALL_DEF(mq_open), name, oflag, mode, HostAttr_p);
       SYSCALL_ERRNO();
-#endif
     });
 
   REGISTER_SYSCALL_IMPL_X32(
     mq_notify, [](FEXCore::Core::CpuStateFrame* Frame, FEX::HLE::mqd_t mqdes, const compat_ptr<FEX::HLE::x32::sigevent32> sevp) -> uint64_t {
-#if ARCHITECTURE_wasm64
-      return FEXWasmGuestMqNotify32(Frame, mqdes, static_cast<uint32_t>(static_cast<uintptr_t>(sevp)));
-#else
       FaultSafeUserMemAccess::VerifyIsReadable(sevp, sizeof(*sevp));
       sigevent Host = *sevp;
       uint64_t Result = ::syscall(SYSCALL_DEF(mq_notify), mqdes, &Host);
       SYSCALL_ERRNO();
-#endif
     });
 
   REGISTER_SYSCALL_IMPL_X32(mq_getsetattr,
                             [](FEXCore::Core::CpuStateFrame* Frame, FEX::HLE::mqd_t mqdes, compat_ptr<FEX::HLE::x32::mq_attr32> newattr,
                                compat_ptr<FEX::HLE::x32::mq_attr32> oldattr) -> uint64_t {
-#if ARCHITECTURE_wasm64
-                              return FEXWasmGuestMqGetsetattr32(
-                                Frame, mqdes, static_cast<uint32_t>(static_cast<uintptr_t>(newattr)),
-                                static_cast<uint32_t>(static_cast<uintptr_t>(oldattr)));
-#else
                               mq_attr HostNew {};
                               mq_attr* HostNew_p {};
 
@@ -134,7 +101,6 @@ void RegisterMsg(FEX::HLE::SyscallHandler* Handler) {
                               }
 
                               SYSCALL_ERRNO();
-#endif
                             });
 }
 } // namespace FEX::HLE::x32
