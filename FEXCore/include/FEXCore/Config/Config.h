@@ -280,6 +280,13 @@ public:
     return ValueData;
   }
 
+#if defined(ARCHITECTURE_wasm64)
+  void Set(T NewValue) requires (!std::is_same_v<T, StringArrayType>)
+  {
+    ValueData = std::move(NewValue);
+  }
+#endif
+
 private:
   T ValueData {};
 

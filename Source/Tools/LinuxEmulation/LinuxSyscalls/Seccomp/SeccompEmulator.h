@@ -79,6 +79,12 @@ public:
     return CurrentKillSignal;
   }
 
+#if defined(ARCHITECTURE_wasm64)
+  void UpdateWasmAppFilename(const fextl::string& NewFilename) {
+    Filename.Set(NewFilename);
+  }
+#endif
+
   std::optional<int> SerializeFilters(FEXCore::Core::CpuStateFrame* Frame);
   void DeserializeFilters(FEXCore::Core::CpuStateFrame* Frame, int FD);
 

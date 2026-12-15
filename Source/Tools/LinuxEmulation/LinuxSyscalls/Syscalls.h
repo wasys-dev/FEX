@@ -217,6 +217,13 @@ public:
   void SetCodeLoader(FEX::CodeLoader* Loader) {
     LocalLoader = Loader;
   }
+#if defined(ARCHITECTURE_wasm64)
+  void UpdateWasmAppFilename(const fextl::string& NewFilename) {
+    Filename.Set(NewFilename);
+    FM.UpdateWasmAppFilename(NewFilename);
+    SeccompEmulator.UpdateWasmAppFilename(NewFilename);
+  }
+#endif
   FEX::HLE::SignalDelegator* GetSignalDelegator() {
     return SignalDelegation;
   }

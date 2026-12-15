@@ -104,6 +104,18 @@ public:
 
   bool ReplaceEmuFd(int fd, int flags, uint32_t mode);
 
+#if defined(ARCHITECTURE_wasm64)
+  void UpdateWasmAppFilename(const fextl::string& NewFilename) {
+    Filename.Set(NewFilename);
+  }
+  int GetWasmRootFSFD() const noexcept {
+    return RootFSFD;
+  }
+  int GetWasmProcFD() const noexcept {
+    return ProcFD;
+  }
+#endif
+
 #if defined(ASSERTIONS_ENABLED) && ASSERTIONS_ENABLED
   void TrackFEXFD(int FD) noexcept {
     std::lock_guard lk(FEXTrackingFDMutex);
