@@ -9,10 +9,6 @@ $end_info$
 #include "Thunks.h"
 #include "LinuxSyscalls/Syscalls.h"
 #include "LinuxSyscalls/ThreadManager.h"
-#if defined(ARCHITECTURE_wasm64)
-#include "wafex/CallbackRegistry.h"
-#include "wafex/ThunkArguments.h"
-#endif
 
 #include <FEXCore/Config/Config.h>
 #include <FEXCore/Core/CoreState.h>
@@ -25,11 +21,8 @@ $end_info$
 #include <FEXCore/fextl/string.h>
 #include <FEXCore/fextl/unordered_map.h>
 
-#include <array>
-#include <cstddef>
 #include <cstdint>
 #include <dlfcn.h>
-#include <string_view>
 
 #include <malloc.h>
 #include <mutex>
@@ -47,7 +40,6 @@ FEX_DEFAULT_VISIBILITY JEMALLOC_NOTHROW extern int glibc_je_is_known_allocation(
 }
 #endif
 
-#if !defined(ARCHITECTURE_wasm64)
 static __attribute__((aligned(16), naked, section("HostToGuestTrampolineTemplate"))) void HostToGuestTrampolineTemplate() {
 #if defined(ARCHITECTURE_x86_64)
   asm("lea 0f(%rip), %r11 \n"
@@ -75,7 +67,6 @@ static __attribute__((aligned(16), naked, section("HostToGuestTrampolineTemplate
 
 extern char __start_HostToGuestTrampolineTemplate[];
 extern char __stop_HostToGuestTrampolineTemplate[];
-#endif
 
 namespace FEX::HLE {
 
@@ -92,13 +83,11 @@ struct TrampolineInstanceInfo {
 // embedded TrampolineInstanceInfo
 struct HostToGuestTrampolinePtr;
 
-#if !defined(ARCHITECTURE_wasm64)
 static TrampolineInstanceInfo& GetInstanceInfo(HostToGuestTrampolinePtr* Trampoline) {
   const auto Length = __stop_HostToGuestTrampolineTemplate - __start_HostToGuestTrampolineTemplate;
   const auto InstanceInfoOffset = Length - sizeof(TrampolineInstanceInfo);
   return *reinterpret_cast<TrampolineInstanceInfo*>(reinterpret_cast<char*>(Trampoline) + InstanceInfoOffset);
 }
-#endif
 
 struct GuestcallInfo {
   uintptr_t GuestUnpacker;
@@ -132,12 +121,8 @@ struct ThunkHandler_impl final : public FEX::HLE::ThunkHandler {
 
   fextl::unordered_map<GuestcallInfo, HostToGuestTrampolinePtr*, GuestcallInfoHash> GuestcallToHostTrampoline;
 
-#if defined(ARCHITECTURE_wasm64)
-  FEXCore::CPU::WasmCallbackRegistry CallbackRegistry {FEX_WASM_MAX_MEMORY_PAGES};
-#else
   uint8_t* HostTrampolineInstanceDataPtr;
   size_t HostTrampolineInstanceDataAvailable = 0;
-#endif
 
   /*
       Set arg0/1 to arg regs, use CTX::HandleCallback to handle the callback
@@ -309,30 +294,6 @@ MakeHostTrampolineForGuestFunction(void* HostPacker, uintptr_t GuestTarget, uint
 
   const GuestcallInfo gci = {GuestUnpacker, GuestTarget};
 
-#if defined(ARCHITECTURE_wasm64)
-  std::lock_guard lk(ThunkHandler->ThunksMutex);
-  auto [Entry, Inserted] = ThunkHandler->GuestcallToHostTrampoline.try_emplace(gci, nullptr);
-  auto* Signature = static_cast<const FEXCore::CPU::CallbackSignature*>(HostPacker);
-  uintptr_t Token {};
-  if (Inserted) {
-    Token = ThunkHandler->CallbackRegistry.Make(Signature, GuestTarget, GuestUnpacker,
-      [](uintptr_t Unpacker, uintptr_t Target, void* Arguments) {
-        ThunkHandler_impl::CallCallback(reinterpret_cast<void*>(Unpacker), reinterpret_cast<void*>(Target), Arguments);
-      });
-  } else if (Signature) {
-    Token = ThunkHandler->CallbackRegistry.Finalize(reinterpret_cast<uintptr_t>(Entry->second), *Signature);
-  } else {
-    return Entry->second;
-  }
-  if (Token == 0) {
-    if (Inserted) {
-      ThunkHandler->GuestcallToHostTrampoline.erase(Entry);
-    }
-    ERROR_AND_DIE_FMT("Unable to publish a typed Wasm callback for guest function {:#x}", GuestTarget);
-  }
-  Entry->second = reinterpret_cast<HostToGuestTrampolinePtr*>(Token);
-  return Entry->second;
-#else
   // Try first with shared_lock
   {
     std::shared_lock lk(ThunkHandler->ThunksMutex);
@@ -375,34 +336,13 @@ MakeHostTrampolineForGuestFunction(void* HostPacker, uintptr_t GuestTarget, uint
 
   ThunkHandler->GuestcallToHostTrampoline[gci] = HostTrampoline;
   return HostTrampoline;
-#endif
 }
 
-FEX_DEFAULT_VISIBILITY HostToGuestTrampolinePtr* FinalizeHostTrampolineForGuestFunction(HostToGuestTrampolinePtr* TrampolineAddress, void* HostPacker) {
+FEX_DEFAULT_VISIBILITY void FinalizeHostTrampolineForGuestFunction(HostToGuestTrampolinePtr* TrampolineAddress, void* HostPacker) {
   if (TrampolineAddress == nullptr) {
-    return nullptr;
+    return;
   }
 
-#if defined(ARCHITECTURE_wasm64)
-  if (HostPacker == nullptr) {
-    ERROR_AND_DIE_FMT("Wasm callback finalization requires a typed packer");
-  }
-  auto* ThunkHandler = static_cast<ThunkHandler_impl*>(FEX::HLE::_SyscallHandler->GetThunkHandler());
-  std::lock_guard lk(ThunkHandler->ThunksMutex);
-  const uintptr_t Slot = ThunkHandler->CallbackRegistry.Finalize(reinterpret_cast<uintptr_t>(TrampolineAddress),
-    *static_cast<const FEXCore::CPU::CallbackSignature*>(HostPacker));
-  if (Slot == 0) {
-    ERROR_AND_DIE_FMT("Unable to finalize a typed Wasm callback");
-  }
-  auto* Result = reinterpret_cast<HostToGuestTrampolinePtr*>(Slot);
-  for (auto& [Key, Value] : ThunkHandler->GuestcallToHostTrampoline) {
-    (void)Key;
-    if (Value == TrampolineAddress) {
-      Value = Result;
-    }
-  }
-  return Result;
-#else
   auto& Trampoline = GetInstanceInfo(TrampolineAddress);
 
   LOGMAN_THROW_A_FMT(Trampoline.CallCallback == (uintptr_t)&ThunkHandler_impl::CallCallback, "Invalid trampoline at {} passed to {}",
@@ -412,84 +352,26 @@ FEX_DEFAULT_VISIBILITY HostToGuestTrampolinePtr* FinalizeHostTrampolineForGuestF
     LogMan::Msg::DFmt("Thunks: Finalizing trampoline at {} with host packer {}", fmt::ptr(TrampolineAddress), fmt::ptr(HostPacker));
     Trampoline.HostPacker = HostPacker;
   }
-  return TrampolineAddress;
-#endif
 }
 
 namespace ThunkFunctions {
   void LoadLib(void* ArgsV) {
-#if !defined(ARCHITECTURE_wasm64)
     struct LoadlibArgs {
       const char* Name;
     };
-#endif
 
-#if defined(ARCHITECTURE_wasm64)
-    constexpr std::size_t MaxNameSize = 4096;
-    const uint64_t ArgsAddress = reinterpret_cast<uintptr_t>(ArgsV);
-    const uint32_t GuestPointerSize = FEX::HLE::_SyscallHandler->Is64BitMode() ? sizeof(uint64_t) : sizeof(uint32_t);
-    uint64_t GuestNameAddress {};
-    if (!FEXWasmReadThunkPointer(ArgsAddress, GuestPointerSize, &GuestNameAddress)) {
-      return;
-    }
-
-    std::array<char, MaxNameSize> Name {};
-    std::size_t NameLength {};
-    const auto ReadResult = FEXWasmReadThunkString(Name.data(), GuestNameAddress, Name.size(), &NameLength);
-    if (ReadResult == FEXWasmThunkStringReadResult::GuestFault) {
-      return;
-    }
-    if (ReadResult == FEXWasmThunkStringReadResult::TooLong) {
-      ERROR_AND_DIE_FMT("LoadLib: thunk library name exceeds {} bytes", MaxNameSize - 1);
-    }
-
-    auto ThunkHandler = reinterpret_cast<ThunkHandler_impl*>(FEX::HLE::_SyscallHandler->GetThunkHandler());
-    ThunkHandler->LoadLib(std::string_view {Name.data(), NameLength});
-#else
     auto Args = reinterpret_cast<LoadlibArgs*>(ArgsV);
     auto ThunkHandler = reinterpret_cast<ThunkHandler_impl*>(FEX::HLE::_SyscallHandler->GetThunkHandler());
 
     ThunkHandler->LoadLib(Args->Name);
-#endif
   }
 
   void IsLibLoaded(void* ArgsRV) {
-#if !defined(ARCHITECTURE_wasm64)
     struct ArgsRV_t {
       const char* Name;
       bool rv;
     };
-#endif
 
-#if defined(ARCHITECTURE_wasm64)
-    constexpr std::size_t MaxNameSize = 4096;
-    const uint64_t ArgsAddress = reinterpret_cast<uintptr_t>(ArgsRV);
-    const uint32_t GuestPointerSize = FEX::HLE::_SyscallHandler->Is64BitMode() ? sizeof(uint64_t) : sizeof(uint32_t);
-    uint64_t GuestNameAddress {};
-    if (!FEXWasmReadThunkPointer(ArgsAddress, GuestPointerSize, &GuestNameAddress)) {
-      return;
-    }
-
-    std::array<char, MaxNameSize> Name {};
-    std::size_t NameLength {};
-    const auto ReadResult = FEXWasmReadThunkString(Name.data(), GuestNameAddress, Name.size(), &NameLength);
-    if (ReadResult == FEXWasmThunkStringReadResult::GuestFault) {
-      return;
-    }
-
-    bool Loaded = false;
-    if (ReadResult == FEXWasmThunkStringReadResult::Success) {
-      auto ThunkHandler = reinterpret_cast<ThunkHandler_impl*>(FEX::HLE::_SyscallHandler->GetThunkHandler());
-      std::shared_lock lk(ThunkHandler->ThunksMutex);
-      Loaded = ThunkHandler->Libs.contains(Name.data());
-    }
-
-    uint64_t ResultAddress {};
-    if (!FEXWasmValidateThunkResultRange(ArgsAddress, GuestPointerSize, sizeof(Loaded), &ResultAddress)) {
-      return;
-    }
-    (void)FEXWasmWriteThunkResult(ResultAddress, &Loaded, sizeof(Loaded));
-#else
     auto& [Name, rv] = *reinterpret_cast<ArgsRV_t*>(ArgsRV);
     auto ThunkHandler = reinterpret_cast<ThunkHandler_impl*>(FEX::HLE::_SyscallHandler->GetThunkHandler());
 
@@ -497,7 +379,6 @@ namespace ThunkFunctions {
       std::shared_lock lk(ThunkHandler->ThunksMutex);
       rv = ThunkHandler->Libs.contains(Name);
     }
-#endif
   }
 
   /**
@@ -531,31 +412,14 @@ namespace ThunkFunctions {
    * returned from thunked APIs can safely be called by the guest.
    */
   void LinkAddressToGuestFunction(void* argsv) {
-#if defined(ARCHITECTURE_wasm64)
-    // The guest thunk ABI uses two fixed uint64_t fields on both guest modes.
-    struct GuestArgs64 {
-      uint64_t OriginalCallee;
-      uint64_t TargetAddress;
-    };
-    static_assert(sizeof(GuestArgs64) == 2 * sizeof(uint64_t));
-
-    GuestArgs64 Args {};
-    if (!FEXWasmReadThunkArguments(&Args, reinterpret_cast<uintptr_t>(argsv), sizeof(Args))) {
-      return;
-    }
-
-    auto CTX = static_cast<FEXCore::Context::Context*>(ThreadObject->Thread->CTX);
-    CTX->AddThunkTrampolineIRHandler(static_cast<uintptr_t>(Args.OriginalCallee),
-                                     static_cast<uintptr_t>(Args.TargetAddress));
-#else
     struct args_t {
       uintptr_t original_callee;
       uintptr_t target_addr; // Guest function to call when branching to original_callee
     };
+
     auto args = reinterpret_cast<args_t*>(argsv);
     auto CTX = static_cast<FEXCore::Context::Context*>(ThreadObject->Thread->CTX);
     CTX->AddThunkTrampolineIRHandler(args->original_callee, args->target_addr);
-#endif
   }
 
   /**
@@ -570,46 +434,13 @@ namespace ThunkFunctions {
    * on its own.
    */
   void AllocateHostTrampolineForGuestFunction(void* ArgsRV) {
-#if defined(ARCHITECTURE_wasm64)
-    // Guest.h defines these as fixed 64-bit fields, including the return slot.
-    struct GuestArgs64 {
-      uint64_t GuestUnpacker;
-      uint64_t GuestTarget;
-    };
-    static_assert(sizeof(GuestArgs64) == 2 * sizeof(uint64_t));
-    constexpr std::size_t ResultOffset = sizeof(GuestArgs64);
-
-    const uint64_t ArgsAddress = reinterpret_cast<uintptr_t>(ArgsRV);
-    GuestArgs64 GuestArgs {};
-    if (!FEXWasmReadThunkArguments(&GuestArgs, ArgsAddress, sizeof(GuestArgs))) {
-      return;
-    }
-
-    uint64_t ResultAddress {};
-    if (!FEXWasmValidateThunkResultRange(ArgsAddress, ResultOffset, sizeof(uint64_t), &ResultAddress)) {
-      return;
-    }
-
-    const bool Is64BitGuest = FEX::HLE::_SyscallHandler->Is64BitMode();
-    if (!Is64BitGuest && ((GuestArgs.GuestUnpacker | GuestArgs.GuestTarget) >> 32) != 0) {
-      ERROR_AND_DIE_FMT("x86-32 thunk callback addresses must fit in 32 bits");
-    }
-
-    auto* Trampoline = MakeHostTrampolineForGuestFunction(nullptr, static_cast<uintptr_t>(GuestArgs.GuestTarget),
-                                                         static_cast<uintptr_t>(GuestArgs.GuestUnpacker));
-    const uint64_t Result = reinterpret_cast<uintptr_t>(Trampoline);
-    if (!Is64BitGuest && Result > UINT32_MAX) {
-      ERROR_AND_DIE_FMT("Wasm thunk callback token {:#x} cannot be represented by an x86-32 guest", Result);
-    }
-    (void)FEXWasmWriteThunkResult(ResultAddress, &Result, sizeof(Result));
-#else
     struct ArgsRV_t {
       uintptr_t GuestUnpacker;
       uintptr_t GuestTarget;
       uintptr_t rv; // Pointer to host trampoline + TrampolineInstanceInfo
     }* args = reinterpret_cast<ArgsRV_t*>(ArgsRV);
+
     args->rv = (uintptr_t)MakeHostTrampolineForGuestFunction(nullptr, args->GuestTarget, args->GuestUnpacker);
-#endif
   }
 } // namespace ThunkFunctions
 

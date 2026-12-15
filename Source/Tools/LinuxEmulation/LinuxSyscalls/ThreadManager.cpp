@@ -301,7 +301,7 @@ void ThreadManager::DestroyThread(FEX::HLE::ThreadStateObject* Thread, bool Need
     LOGMAN_THROW_A_FMT(It != Threads.end(), "Thread wasn't in Threads");
     Threads.erase(It);
 #if defined(ARCHITECTURE_wasm64)
-    FEXCore::CPU::FEXWasmUntrackActiveThread();
+    FEXCore::CPU::FEXWasmNotifyUntrackActiveThread();
 #endif
     if (Threads.empty()) {
       Thread->Thread->CTX->FlushAndCloseCodeMap();

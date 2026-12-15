@@ -11,7 +11,6 @@ endif()
 
 add_library(LinuxEmulation STATIC
   VDSO_Emulation.cpp
-  Thunks.cpp
   ArchHelpers/MContext.cpp
   GdbServer/Info.cpp
   LinuxSyscalls/GdbServer.cpp
@@ -21,8 +20,6 @@ add_library(LinuxEmulation STATIC
   LinuxSyscalls/LinuxAllocator.cpp
   ${SECCOMP_EMULATOR_SOURCES}
   LinuxSyscalls/SignalDelegator.cpp
-  LinuxSyscalls/Syscalls.cpp
-  LinuxSyscalls/SyscallsSMCTracking.cpp
   LinuxSyscalls/SyscallsVMATracking.cpp
   LinuxSyscalls/ThreadManager.cpp
   LinuxSyscalls/SignalDelegator/GuestFramesManagement.cpp
@@ -40,6 +37,9 @@ add_library(LinuxEmulation STATIC
 
 if (NOT ARCHITECTURE_wasm64)
   target_sources(LinuxEmulation PRIVATE
+    Thunks.cpp
+    LinuxSyscalls/Syscalls.cpp
+    LinuxSyscalls/SyscallsSMCTracking.cpp
     LinuxSyscalls/x32/EPoll.cpp
     LinuxSyscalls/x32/FD.cpp
     LinuxSyscalls/x32/FS.cpp

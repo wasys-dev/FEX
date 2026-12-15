@@ -78,6 +78,10 @@ private:
 
 FEX_DEFAULT_VISIBILITY FEXCore::Core::CpuStateFrame* GetCurrentWasmGuestFrame() noexcept;
 
+FEX_DEFAULT_VISIBILITY void FEXWasmNotifyTrackActiveThread() noexcept;
+FEX_DEFAULT_VISIBILITY void FEXWasmNotifyUntrackActiveThread() noexcept;
+FEX_DEFAULT_VISIBILITY void FEXWasmNotifyBumpTailCacheEpoch() noexcept;
+
 #ifndef WAFEX_X87_STATUS_H_INCLUDED
 #define WAFEX_X87_STATUS_H_INCLUDED
 
