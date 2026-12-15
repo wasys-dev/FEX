@@ -378,7 +378,7 @@ set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -fomit-frame-pointer")
 set(CMAKE_LINKER_FLAGS_RELEASE "${CMAKE_LINKER_FLAGS_RELEASE} -fomit-frame-pointer")
 
 ## Modules ##
-list(APPEND CMAKE_MODULE_PATH ${CMAKE_SOURCE_DIR}/Data/CMake/)
+list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/Data/CMake/)
 
 include(LinkerGC)
 
@@ -568,7 +568,7 @@ if (OVERRIDE_VERSION STREQUAL "detect")
   if (GIT_FOUND)
     execute_process(
       COMMAND ${GIT_EXECUTABLE} describe --always --abbrev=7
-      WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+      WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
       RESULT_VARIABLE GIT_DESCRIBE_RESULT
       OUTPUT_VARIABLE GIT_DESCRIBE_OUTPUT
       ERROR_QUIET
@@ -590,7 +590,7 @@ if (OVERRIDE_HASH STREQUAL "detect")
   if (GIT_FOUND)
     execute_process(
       COMMAND ${GIT_EXECUTABLE} rev-parse HEAD
-      WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+      WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
       RESULT_VARIABLE GIT_HASH_RESULT
       OUTPUT_VARIABLE GIT_HASH_OUTPUT
       ERROR_QUIET
@@ -650,21 +650,28 @@ add_subdirectory(FEXHeaderUtils/)
 add_subdirectory(CodeEmitter/)
 
 if (ARCHITECTURE_wasm64)
-  set(FEX_WASM_JIT_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../fex-wasm-jit" CACHE PATH
-    "Private wasm64 JIT prototype source directory")
-  if (NOT EXISTS "${FEX_WASM_JIT_SOURCE_DIR}/CMakeLists.txt")
-    message(FATAL_ERROR "FEX_WASM_JIT_SOURCE_DIR does not contain the private wasm64 JIT prototype")
-  endif()
+  if (NOT WAFEX_LOADED)
+    if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../CMakeLists.txt" AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../CodeEmitter/include/CodeEmitter/Emitter.h")
+      set(_fex_wasm_default_jit_dir "${CMAKE_CURRENT_SOURCE_DIR}/../..")
+    else()
+      set(_fex_wasm_default_jit_dir "${CMAKE_CURRENT_SOURCE_DIR}/../fex-wasm-jit")
+    endif()
+    set(FEX_WASM_JIT_SOURCE_DIR "${_fex_wasm_default_jit_dir}" CACHE PATH
+      "WebAssembly JIT backend source directory")
+    if (NOT EXISTS "${FEX_WASM_JIT_SOURCE_DIR}/CMakeLists.txt")
+      message(FATAL_ERROR "FEX_WASM_JIT_SOURCE_DIR does not contain the wafex JIT backend")
+    endif()
 
-  # Pass the real FEX headers into the prototype before its interface targets
-  # are created. Its standalone compatibility headers and tests stay disabled.
-  set(FEX_WASM_STANDALONE OFF)
-  set(BUILD_TESTS OFF)
-  set(FEX_WASM_FEXCORE_INCLUDE_DIRS
-    "${CMAKE_CURRENT_SOURCE_DIR}/FEXCore/Source"
-    "${CMAKE_CURRENT_SOURCE_DIR}/FEXCore/include"
-    "${CMAKE_BINARY_DIR}/include")
-  add_subdirectory("${FEX_WASM_JIT_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/fex-wasm-jit" EXCLUDE_FROM_ALL)
+    # Pass the real FEX headers into the backend before its interface targets
+    # are created. Its standalone compatibility headers and tests stay disabled.
+    set(FEX_WASM_STANDALONE OFF)
+    set(BUILD_TESTS OFF)
+    set(FEX_WASM_FEXCORE_INCLUDE_DIRS
+      "${CMAKE_CURRENT_SOURCE_DIR}/FEXCore/Source"
+      "${CMAKE_CURRENT_SOURCE_DIR}/FEXCore/include"
+      "${CMAKE_BINARY_DIR}/include")
+    add_subdirectory("${FEX_WASM_JIT_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/fex-wasm-jit" EXCLUDE_FROM_ALL)
+  endif()
 
   foreach(_fex_wasm_target IN ITEMS
       FEXWasmCodeEmitter
@@ -672,7 +679,7 @@ if (ARCHITECTURE_wasm64)
       FEXWasmIRCompiler
       FEXWasmBackendSources)
     if (NOT TARGET ${_fex_wasm_target})
-      message(FATAL_ERROR "Private wasm64 prototype did not define ${_fex_wasm_target}")
+      message(FATAL_ERROR "wafex backend did not define ${_fex_wasm_target}")
     endif()
   endforeach()
 endif()

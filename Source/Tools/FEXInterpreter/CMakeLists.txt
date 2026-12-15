@@ -24,6 +24,7 @@ target_include_directories(FEX PRIVATE ${CMAKE_BINARY_DIR}/generated)
 target_link_libraries(FEX PRIVATE ${LIBS})
 if (ARCHITECTURE_wasm64)
   target_link_libraries(FEX PRIVATE FEXWasmRuntimeExports)
+  set_target_properties(FEX PROPERTIES OUTPUT_NAME wafex)
 endif()
 
 target_compile_options(FEX PRIVATE ${FEX_TUNE_COMPILE_FLAGS})

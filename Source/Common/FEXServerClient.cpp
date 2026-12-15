@@ -267,11 +267,16 @@ int StartServer(std::string_view InterpreterPath, int watch_fd) {
     InterpreterDir = InterpreterDir.substr(0, LastSlash);
   }
 
-  fextl::string FEXServerPath = fextl::fmt::format("{}/FEXServer", InterpreterDir);
+#if defined(ARCHITECTURE_wasm64)
+  constexpr const char* ServerExeName = "wafex-server";
+#else
+  constexpr const char* ServerExeName = "FEXServer";
+#endif
+  fextl::string FEXServerPath = fextl::fmt::format("{}/{}", InterpreterDir, ServerExeName);
   // Check if a local FEXServer next to FEX exists
   // If it does then it takes priority over the installed one
   if (!FHU::Filesystem::Exists(FEXServerPath)) {
-    FEXServerPath = "FEXServer";
+    FEXServerPath = ServerExeName;
   }
 
   int fds[2] {};
