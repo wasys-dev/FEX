@@ -17,10 +17,7 @@ $end_info$
 
 #if defined(ARCHITECTURE_wasm64)
 #include <algorithm>
-#include <wafex/SignalFrame32.h>
-#include <wafex/SignalFrame64.h>
-#include <wafex/UserMemory.h>
-#include <wafex/X87Status.h>
+#include "Wasm64LinuxHooks.h"
 #endif
 
 #include <array>

@@ -7,10 +7,6 @@
 #include <FEXCore/Core/CoreState.h>
 #include <FEXCore/Core/X86Enums.h>
 
-#if defined(ARCHITECTURE_wasm64)
-#include <wafex/SignalContext.h>
-#endif
-
 #include <signal.h>
 #include <string.h>
 #ifndef _WIN32
@@ -27,6 +23,25 @@ enum ContextFlags : uint32_t {
 };
 
 #if defined(ARCHITECTURE_wasm64)
+#ifndef WAFEX_SIGNAL_CONTEXT_STRUCT_INCLUDED
+#define WAFEX_SIGNAL_CONTEXT_STRUCT_INCLUDED
+
+struct WasmContextBackup {
+  FEXCore::Core::CPUState GuestState {};
+  uint64_t sa_mask {};
+  uint64_t OriginalRIP {};
+  uint64_t FPStateLocation {};
+  uint64_t UContextLocation {};
+  uint64_t SigInfoLocation {};
+  uint64_t InSyscallInfo {};
+  uint64_t GuestStackLowerBound {};
+  int Signal {};
+  uint32_t Flags {};
+  bool FaultToTopAndGeneratedException {};
+};
+
+#endif // WAFEX_SIGNAL_CONTEXT_STRUCT_INCLUDED
+
 using ContextBackup = WasmContextBackup;
 #endif
 

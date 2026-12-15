@@ -10,9 +10,7 @@ $end_info$
 #include "LinuxSyscalls/Syscalls.h"
 
 #if defined(ARCHITECTURE_wasm64)
-#include "wafex/GuestExecutionScope.h"
-#include "wafex/SignalActionLock.h"
-#include "wafex/UserMemory.h"
+#include "Wasm64LinuxHooks.h"
 
 namespace FEX::HLE {
 void FEXWasmApplyHostSignalMaskIfChanged(uint64_t Mask);

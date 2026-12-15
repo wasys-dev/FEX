@@ -10,7 +10,7 @@
 #include <sys/resource.h>
 
 #ifdef ARCHITECTURE_wasm64
-#include <wafex/Stack.h>
+#include "Wasm64LinuxHooks.h"
 #include <cerrno>
 #include <sched.h>
 #include <signal.h>

@@ -4,8 +4,7 @@
 #include "LinuxSyscalls/Syscalls.h"
 #include "LinuxSyscalls/x32/Types.h"
 #if defined(ARCHITECTURE_wasm64)
-#include "wafex/GuestVDSO.h"
-#include "wafex/SoftwareMappings.h"
+#include "Wasm64LinuxHooks.h"
 #endif
 
 #include <FEXCore/Config/Config.h>

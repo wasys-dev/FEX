@@ -7,7 +7,7 @@ $end_info$
 
 #include "LinuxSyscalls/Seccomp/SeccompEmulator.h"
 #if defined(ARCHITECTURE_wasm64)
-#include <wafex/ClassicBPF.h>
+#include "Wasm64LinuxHooks.h"
 #else
 #include "LinuxSyscalls/Seccomp/BPFEmitter.h"
 #endif

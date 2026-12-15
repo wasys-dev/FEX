@@ -6,7 +6,7 @@
 #include "LinuxSyscalls/SignalDelegator.h"
 #include "LinuxSyscalls/Seccomp/SeccompEmulator.h"
 #if defined(ARCHITECTURE_wasm64)
-#include "wafex/GuestThreadSegments.h"
+#include "Wasm64LinuxHooks.h"
 #endif
 
 #include <FEXHeaderUtils/Syscalls.h>
