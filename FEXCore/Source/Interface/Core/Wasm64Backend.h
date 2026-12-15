@@ -2,15 +2,27 @@
 #pragma once
 
 #include <FEXCore/Core/X86Enums.h>
+#include <FEXCore/fextl/memory.h>
 
 #include <cstddef>
 #include <cstdint>
+
+namespace FEXCore::Context {
+class ContextImpl;
+}
 
 namespace FEXCore::Core {
 struct InternalThreadState;
 }
 
 namespace FEXCore::CPU {
+class CodeManager;
+class CPUBackend;
+
+[[nodiscard]] fextl::unique_ptr<CPUBackend> CreateWasm64JITCore(FEXCore::Context::ContextImpl* Context,
+                                                                FEXCore::Core::InternalThreadState* Thread,
+                                                                CodeManager& CodeManager);
+
 bool FEXWasmReadGuestInstructionBytes(FEXCore::Core::InternalThreadState* Thread, uint64_t GuestAddress, void* HostDestination,
                                       size_t Length, uint64_t* FaultAddress) noexcept;
 

@@ -14,8 +14,6 @@ $end_info$
 #endif
 #if defined(ARCHITECTURE_wasm64)
 #include "Interface/Core/Wasm64Backend.h"
-#include <wafex/Backend.h>
-#include <wafex/RuntimeImports.h>
 #else
 #include "Interface/Core/ArchHelpers/Arm64Emitter.h"
 #include "Interface/Core/JIT/JITClass.h"
@@ -26,11 +24,6 @@ $end_info$
 #include "Interface/Core/Frontend.h"
 #include "Interface/Core/OpcodeDispatcher.h"
 #include "Interface/Core/Dispatcher/Dispatcher.h"
-#if defined(ARCHITECTURE_wasm64)
-#include "Interface/Context/ContextRuntime.h"
-#include "Interface/Core/CodeManager.h"
-#include "Interface/Utils/LinuxModuleTransport.h"
-#endif
 #include "Interface/Core/X86Tables/X86Tables.h"
 #include <Interface/GDBJIT/GDBJIT.h>
 #include "Interface/IR/IR.h"
@@ -483,15 +476,7 @@ FEXCore::Core::InternalThreadState* ContextImpl::CreateThread(const FEXCore::Cor
 void ContextImpl::DestroyThread(FEXCore::Core::InternalThreadState* Thread) {
 #if defined(ARCHITECTURE_wasm64)
   // Keep the manager and transport alive until the backend releases its handles.
-  [[maybe_unused]] std::shared_ptr<WasmThreadRuntime> Runtime;
-  {
-    std::scoped_lock lk {CodeBufferListLock};
-    auto It = WasmRuntimes.find(Thread);
-    if (It != WasmRuntimes.end()) {
-      Runtime = std::move(It->second);
-      WasmRuntimes.erase(It);
-    }
-  }
+  [[maybe_unused]] std::shared_ptr<void> Runtime = DetachWasmThreadRuntime(Thread);
 #endif
 
   FEXCore::Allocator::VirtualProtect(&Thread->InterruptFaultPage, sizeof(Thread->InterruptFaultPage),
@@ -964,8 +949,7 @@ ContextImpl::CompileCodeResult ContextImpl::CompileCode(FEXCore::Core::InternalT
 
 uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestRIP, uint64_t MaxInst) {
 #if defined(ARCHITECTURE_wasm64)
-  auto Handle = CompileWasmBlock(Frame, GuestRIP, MaxInst);
-  return Handle ? GetWasmCodeManager(Frame->Thread).ResolveFunction(*Handle).value_or(0) : 0;
+  return CompileWasmBlockToSlot(Frame, GuestRIP, MaxInst);
 #else
   if constexpr (BLOCK_DEBUGGING) {
     // Block debugging logic is hand-written and needs to be handled with care.

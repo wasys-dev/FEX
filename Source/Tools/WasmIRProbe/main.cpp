@@ -35,8 +35,6 @@
 #include "Tools/WasmIRProbe/SSEFloatQuery.h"
 #include "Tools/WasmIRProbe/SSEFMAProbe.h"
 #include "Tools/WasmIRProbe/SSEHalfQuery.h"
-#include <wafex/CPUFeatures.h>
-#include <wafex/ProcessorInfo.h>
 
 #include <algorithm>
 #include <array>

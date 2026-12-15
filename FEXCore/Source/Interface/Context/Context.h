@@ -147,6 +147,8 @@ public:
   FEX_DEFAULT_VISIBILITY CPU::WasmGuestAddressSpace& GetWasmAddressSpace();
   CPU::CodeManager& GetWasmCodeManager(Core::InternalThreadState* Thread);
   std::optional<CPU::CodeHandle> CompileWasmBlock(Core::CpuStateFrame* Frame, uint64_t GuestRIP, uint64_t MaxInst = 0);
+  uintptr_t CompileWasmBlockToSlot(Core::CpuStateFrame* Frame, uint64_t GuestRIP, uint64_t MaxInst = 0);
+  std::shared_ptr<void> DetachWasmThreadRuntime(Core::InternalThreadState* Thread);
   uint64_t RunWasmSignalHandler(FEXCore::Core::InternalThreadState* Thread) override;
 
 private:
