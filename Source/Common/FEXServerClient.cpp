@@ -268,7 +268,11 @@ int StartServer(std::string_view InterpreterPath, int watch_fd) {
   }
 
 #if defined(ARCHITECTURE_wasm64)
-  constexpr const char* ServerExeName = "wafex-server";
+#if defined(FEX_SERVER_EXE_NAME)
+  constexpr const char* ServerExeName = FEX_SERVER_EXE_NAME;
+#else
+  constexpr const char* ServerExeName = "FEXServer";
+#endif
   fextl::string FEXServerPath = fextl::fmt::format("{}/{}", InterpreterDir, ServerExeName);
   if (!FHU::Filesystem::Exists(FEXServerPath)) {
     const auto LegacyPath = fextl::fmt::format("{}/FEXServer", InterpreterDir);

@@ -410,7 +410,7 @@ void CPUIDEmu::SetupHostHybridFlag() {
 
 #elif defined(ARCHITECTURE_wasm64)
 uint64_t GetCycleCounterFrequency() {
-  // FEXWasmCycleCounter reports CLOCK_MONOTONIC in nanoseconds.
+  // The Wasm64 cycle counter reports CLOCK_MONOTONIC in nanoseconds.
   return 1'000'000'000;
 }
 

@@ -23,17 +23,17 @@ class CPUBackend;
                                                                 FEXCore::Core::InternalThreadState* Thread,
                                                                 CodeManager& CodeManager);
 
-bool FEXWasmReadGuestInstructionBytes(FEXCore::Core::InternalThreadState* Thread, uint64_t GuestAddress, void* HostDestination,
+bool Wasm64ReadGuestInstructionBytes(FEXCore::Core::InternalThreadState* Thread, uint64_t GuestAddress, void* HostDestination,
                                       size_t Length, uint64_t* FaultAddress) noexcept;
 
-bool FEXWasmReadGuestReadOnlyData(FEXCore::Core::InternalThreadState* Thread, uint64_t GuestAddress, void* HostDestination,
+bool Wasm64ReadGuestReadOnlyData(FEXCore::Core::InternalThreadState* Thread, uint64_t GuestAddress, void* HostDestination,
                                   size_t Length) noexcept;
 
-bool FEXWasmTranslateGuestReadOnlyPage(FEXCore::Core::InternalThreadState* Thread, uint64_t GuestPage,
+bool Wasm64TranslateGuestReadOnlyPage(FEXCore::Core::InternalThreadState* Thread, uint64_t GuestPage,
                                        uint64_t* HostPageOut) noexcept;
 
-#ifndef WAFEX_X87_STATUS_H_INCLUDED
-#define WAFEX_X87_STATUS_H_INCLUDED
+#ifndef WASM64_X87_STATUS_H_INCLUDED
+#define WASM64_X87_STATUS_H_INCLUDED
 
 // The other x87 status fields already have shared FEX save/restore paths.
 inline constexpr unsigned WasmX87AdditionalStatusFlags[] {
@@ -56,5 +56,5 @@ inline void RestoreWasmX87AdditionalStatus(uint8_t* Flags, uint16_t Status) noex
   }
 }
 
-#endif // WAFEX_X87_STATUS_H_INCLUDED
+#endif // WASM64_X87_STATUS_H_INCLUDED
 } // namespace FEXCore::CPU

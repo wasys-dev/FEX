@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
-#ifndef WAFEX_INTERPRETER_HOOKS_H_INCLUDED
-#define WAFEX_INTERPRETER_HOOKS_H_INCLUDED
+#ifndef WASM64_INTERPRETER_HOOKS_H_INCLUDED
+#define WASM64_INTERPRETER_HOOKS_H_INCLUDED
 
 #include <cstddef>
 #include <cstdint>
@@ -25,8 +25,8 @@ class SyscallMmapInterface;
 class SyscallHandler;
 struct ThreadStateObject;
 
-#ifndef WAFEX_ELF_IMAGE_STRUCT_INCLUDED
-#define WAFEX_ELF_IMAGE_STRUCT_INCLUDED
+#ifndef WASM64_ELF_IMAGE_STRUCT_INCLUDED
+#define WASM64_ELF_IMAGE_STRUCT_INCLUDED
 
 struct WasmELFImage {
   uintptr_t LoadBias {};
@@ -35,10 +35,10 @@ struct WasmELFImage {
   uintptr_t BrkBase {};
 };
 
-#endif // WAFEX_ELF_IMAGE_STRUCT_INCLUDED
+#endif // WASM64_ELF_IMAGE_STRUCT_INCLUDED
 
-#ifndef WAFEX_GUEST_STACK_STRUCTS_INCLUDED
-#define WAFEX_GUEST_STACK_STRUCTS_INCLUDED
+#ifndef WASM64_GUEST_STACK_STRUCTS_INCLUDED
+#define WASM64_GUEST_STACK_STRUCTS_INCLUDED
 
 struct WasmGuestStack {
   uintptr_t Base {};
@@ -56,10 +56,10 @@ struct WasmGuestInitialStackState {
   std::uint64_t AuxvSize;
 };
 
-#endif // WAFEX_GUEST_STACK_STRUCTS_INCLUDED
+#endif // WASM64_GUEST_STACK_STRUCTS_INCLUDED
 
-#ifndef WAFEX_GUEST_IN_PROCESS_EXEC_STRUCT_INCLUDED
-#define WAFEX_GUEST_IN_PROCESS_EXEC_STRUCT_INCLUDED
+#ifndef WASM64_GUEST_IN_PROCESS_EXEC_STRUCT_INCLUDED
+#define WASM64_GUEST_IN_PROCESS_EXEC_STRUCT_INCLUDED
 
 struct WasmInProcessExecRequest {
   int ExecFD {-1};
@@ -73,7 +73,7 @@ struct WasmInProcessExecRequest {
 using WasmInProcessExecHandlerFn =
   std::optional<std::uint64_t> (*)(FEXCore::Core::CpuStateFrame* Frame, const WasmInProcessExecRequest& Request);
 
-#endif // WAFEX_GUEST_IN_PROCESS_EXEC_STRUCT_INCLUDED
+#endif // WASM64_GUEST_IN_PROCESS_EXEC_STRUCT_INCLUDED
 
 [[nodiscard]] bool IsWasmGuestExecFilenameEnvironment(std::string_view Entry) noexcept;
 void SetWasmGuestProcExePath(std::string_view Path) noexcept;
@@ -108,4 +108,4 @@ int EnableWasmGuestMappings(FEXCore::Context::Context* Context, SyscallHandler* 
 
 } // namespace FEX::HLE
 
-#endif // WAFEX_INTERPRETER_HOOKS_H_INCLUDED
+#endif // WASM64_INTERPRETER_HOOKS_H_INCLUDED

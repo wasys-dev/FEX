@@ -21,6 +21,9 @@ endif()
 add_library(${NAME} STATIC ${SRCS})
 target_link_libraries(${NAME} FEXCore_Base cpp-optparse tiny-json::tiny-json FEXHeaderUtils range-v3::range-v3)
 target_include_directories(${NAME} PRIVATE ${CMAKE_BINARY_DIR}/generated)
+if (ARCHITECTURE_wasm64 AND DEFINED FEX_SERVER_OUTPUT_NAME AND NOT "${FEX_SERVER_OUTPUT_NAME}" STREQUAL "")
+  target_compile_definitions(${NAME} PRIVATE "FEX_SERVER_EXE_NAME=\"${FEX_SERVER_OUTPUT_NAME}\"")
+endif()
 
 set_target_properties(${NAME} PROPERTIES
   C_VISIBILITY_PRESET hidden

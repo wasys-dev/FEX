@@ -117,14 +117,14 @@ endif()
 if (ARCHITECTURE_wasm64)
   # The generated backend and its CPU-query C ABI exchange v128 values.
   add_compile_options(-msimd128)
-  set(FEX_WASM_MAX_MEMORY_PAGES "" CACHE STRING "Required maximum shared memory64 size in 64 KiB pages")
-  if (NOT FEX_WASM_MAX_MEMORY_PAGES MATCHES "^[1-9][0-9]*$")
+  set(WASM64_MAX_MEMORY_PAGES "" CACHE STRING "Required maximum shared memory64 size in 64 KiB pages")
+  if (NOT WASM64_MAX_MEMORY_PAGES MATCHES "^[1-9][0-9]*$")
     message(FATAL_ERROR
-      "wasm64 requires an explicit positive FEX_WASM_MAX_MEMORY_PAGES value "
-      "(-DFEX_WASM_MAX_MEMORY_PAGES=<pages>) matching the runtime memory maximum")
+      "wasm64 requires an explicit positive WASM64_MAX_MEMORY_PAGES value "
+      "(-DWASM64_MAX_MEMORY_PAGES=<pages>) matching the runtime memory maximum")
   endif()
-  if (FEX_WASM_MAX_MEMORY_PAGES GREATER 281474976710656)
-    message(FATAL_ERROR "FEX_WASM_MAX_MEMORY_PAGES exceeds the memory64 limit of 2^48 pages")
+  if (WASM64_MAX_MEMORY_PAGES GREATER 281474976710656)
+    message(FATAL_ERROR "WASM64_MAX_MEMORY_PAGES exceeds the memory64 limit of 2^48 pages")
   endif()
 endif()
 
@@ -650,36 +650,36 @@ add_subdirectory(FEXHeaderUtils/)
 add_subdirectory(CodeEmitter/)
 
 if (ARCHITECTURE_wasm64)
-  if (NOT WAFEX_LOADED)
+  if (NOT WASM64_BACKEND_LOADED)
     if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../CMakeLists.txt" AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../CodeEmitter/include/CodeEmitter/Emitter.h")
-      set(_fex_wasm_default_jit_dir "${CMAKE_CURRENT_SOURCE_DIR}/../..")
+      set(_wasm64_default_jit_dir "${CMAKE_CURRENT_SOURCE_DIR}/../..")
     else()
-      set(_fex_wasm_default_jit_dir "${CMAKE_CURRENT_SOURCE_DIR}/../fex-wasm-jit")
+      set(_wasm64_default_jit_dir "${CMAKE_CURRENT_SOURCE_DIR}/../wasm64-backend")
     endif()
-    set(FEX_WASM_JIT_SOURCE_DIR "${_fex_wasm_default_jit_dir}" CACHE PATH
+    set(WASM64_BACKEND_SOURCE_DIR "${_wasm64_default_jit_dir}" CACHE PATH
       "WebAssembly JIT backend source directory")
-    if (NOT EXISTS "${FEX_WASM_JIT_SOURCE_DIR}/CMakeLists.txt")
-      message(FATAL_ERROR "FEX_WASM_JIT_SOURCE_DIR does not contain the wafex JIT backend")
+    if (NOT EXISTS "${WASM64_BACKEND_SOURCE_DIR}/CMakeLists.txt")
+      message(FATAL_ERROR "WASM64_BACKEND_SOURCE_DIR does not contain the Wasm64 JIT backend")
     endif()
 
     # Pass the real FEX headers into the backend before its interface targets
     # are created. Its standalone compatibility headers and tests stay disabled.
-    set(FEX_WASM_STANDALONE OFF)
+    set(WASM64_BACKEND_STANDALONE OFF)
     set(BUILD_TESTS OFF)
-    set(FEX_WASM_FEXCORE_INCLUDE_DIRS
+    set(WASM64_FEXCORE_INCLUDE_DIRS
       "${CMAKE_CURRENT_SOURCE_DIR}/FEXCore/Source"
       "${CMAKE_CURRENT_SOURCE_DIR}/FEXCore/include"
       "${CMAKE_BINARY_DIR}/include")
-    add_subdirectory("${FEX_WASM_JIT_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/fex-wasm-jit" EXCLUDE_FROM_ALL)
+    add_subdirectory("${WASM64_BACKEND_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/wasm64-backend" EXCLUDE_FROM_ALL)
   endif()
 
-  foreach(_fex_wasm_target IN ITEMS
-      FEXWasmCodeEmitter
-      FEXWasmCodeRuntime
-      FEXWasmIRCompiler
-      FEXWasmBackendSources)
-    if (NOT TARGET ${_fex_wasm_target})
-      message(FATAL_ERROR "wafex backend did not define ${_fex_wasm_target}")
+  foreach(_wasm64_target IN ITEMS
+      Wasm64CodeEmitter
+      Wasm64CodeRuntime
+      Wasm64IRCompiler
+      Wasm64BackendSources)
+    if (NOT TARGET ${_wasm64_target})
+      message(FATAL_ERROR "Wasm64 backend did not define ${_wasm64_target}")
     endif()
   endforeach()
 endif()

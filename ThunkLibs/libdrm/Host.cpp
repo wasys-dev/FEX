@@ -13,7 +13,7 @@ $end_info$
 
 #include "common/Host.h"
 #if defined(__wasm64__)
-#include <wafex/ThunkArguments.h>
+#include <wasm64/ThunkArguments.h>
 #endif
 #include <dlfcn.h>
 #include <malloc.h>
@@ -33,10 +33,10 @@ static int fexfn_impl_libdrm_drmHashLookup(void* Hash, unsigned long Key, void**
   if (Result == 0) {
     const std::uint64_t GuestAddress = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(GuestValue));
     std::uint64_t ValidatedAddress {};
-    if (!FEXWasmValidateThunkResultRange(GuestAddress, 0, sizeof(Value), &ValidatedAddress) ||
-        !FEXWasmWriteThunkResult(ValidatedAddress, &Value, sizeof(Value))) {
+    if (!Wasm64ValidateThunkResultRange(GuestAddress, 0, sizeof(Value), &ValidatedAddress) ||
+        !Wasm64WriteThunkResult(ValidatedAddress, &Value, sizeof(Value))) {
       errno = HostErrno;
-      throw FEXWasmCallbackPacketFault {};
+      throw Wasm64CallbackPacketFault {};
     }
   }
 
@@ -61,18 +61,18 @@ static int fexfn_libdrm_hash_iteration(fexfn_libdrm_hash_iteration_fn Function, 
   if (Result > 0) {
     const std::uint64_t GuestKeyAddress = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(GuestKey));
     std::uint64_t ValidatedKeyAddress {};
-    if (!FEXWasmValidateThunkResultRange(GuestKeyAddress, 0, sizeof(Key), &ValidatedKeyAddress) ||
-        !FEXWasmWriteThunkResult(ValidatedKeyAddress, &Key, sizeof(Key))) {
+    if (!Wasm64ValidateThunkResultRange(GuestKeyAddress, 0, sizeof(Key), &ValidatedKeyAddress) ||
+        !Wasm64WriteThunkResult(ValidatedKeyAddress, &Key, sizeof(Key))) {
       errno = HostErrno;
-      throw FEXWasmCallbackPacketFault {};
+      throw Wasm64CallbackPacketFault {};
     }
 
     const std::uint64_t GuestValueAddress = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(GuestValue));
     std::uint64_t ValidatedValueAddress {};
-    if (!FEXWasmValidateThunkResultRange(GuestValueAddress, 0, sizeof(Value), &ValidatedValueAddress) ||
-        !FEXWasmWriteThunkResult(ValidatedValueAddress, &Value, sizeof(Value))) {
+    if (!Wasm64ValidateThunkResultRange(GuestValueAddress, 0, sizeof(Value), &ValidatedValueAddress) ||
+        !Wasm64WriteThunkResult(ValidatedValueAddress, &Value, sizeof(Value))) {
       errno = HostErrno;
-      throw FEXWasmCallbackPacketFault {};
+      throw Wasm64CallbackPacketFault {};
     }
   }
 

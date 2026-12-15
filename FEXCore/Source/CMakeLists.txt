@@ -62,7 +62,7 @@ set(SRCS
 
 if (ARCHITECTURE_wasm64)
   # Wasm backend sources are provided by the private prototype's
-  # FEXWasmBackendSources interface target in AddObject below.
+  # Wasm64BackendSources interface target in AddObject below.
 else()
   # Keep the original ARM JIT sources in every non-wasm build. In particular,
   # x86 host debug builds use these sources to validate generated ARM code.
@@ -96,7 +96,7 @@ endif()
 set(DEFINES)
 
 if (ARCHITECTURE_wasm64)
-  list(APPEND DEFINES -DJIT_WASM64=1 -DFEX_WASM_MAX_MEMORY_PAGES=${FEX_WASM_MAX_MEMORY_PAGES})
+  list(APPEND DEFINES -DJIT_WASM64=1 -DWASM64_MAX_MEMORY_PAGES=${WASM64_MAX_MEMORY_PAGES})
 else()
   list(APPEND DEFINES -DJIT_ARM64)
 endif()
@@ -126,7 +126,7 @@ endif()
 set(LIBS fmt::fmt xxHash::xxhash FEXHeaderUtils CodeEmitter cephes_128bit)
 
 if (ARCHITECTURE_wasm64)
-  list(APPEND LIBS FEXWasmCodeEmitter FEXWasmCodeRuntime)
+  list(APPEND LIBS Wasm64CodeEmitter Wasm64CodeRuntime)
 endif()
 
 if (ENABLE_VIXL_DISASSEMBLER OR ENABLE_VIXL_SIMULATOR)
@@ -291,8 +291,8 @@ function(AddObject Name)
 
   target_link_libraries(${Name} PRIVATE FEXCore_Base)
   if (ARCHITECTURE_wasm64)
-    target_link_libraries(${Name} PRIVATE FEXWasmBackendSources)
-    fex_wasm_configure_runtime_sources(${Name})
+    target_link_libraries(${Name} PRIVATE Wasm64BackendSources)
+    wasm64_configure_runtime_sources(${Name})
   endif()
   target_compile_options(${Name} PRIVATE ${FEX_TUNE_COMPILE_FLAGS})
   AddDefaultOptionsToTarget(${Name})
@@ -305,7 +305,7 @@ function(AddLibrary Name Type)
     # Consumers of the Wasm loader headers must select the same address-space
     # representation as the backend, including tools without runtime exports.
     target_compile_definitions(${Name} INTERFACE
-      FEX_WASM_SOFTWARE_MAPPINGS=$<BOOL:${FEX_WASM_SOFTWARE_MAPPINGS}>)
+      WASM64_SOFTWARE_MAPPINGS=$<BOOL:${WASM64_SOFTWARE_MAPPINGS}>)
   endif()
 
   # During generation of the import library (dll.a), MinGW needs some extra symbols from libraries
@@ -322,7 +322,7 @@ AddLibrary(${PROJECT_NAME}_shared SHARED)
 if (ARCHITECTURE_wasm64)
   # Keep the standalone shared backend's own helper exports without
   # propagating them to every executable that links the FEXCore library.
-  target_link_libraries(${PROJECT_NAME}_shared PRIVATE FEXWasmRuntimeExports)
+  target_link_libraries(${PROJECT_NAME}_shared PRIVATE Wasm64RuntimeExports)
 endif()
 
 if (NOT MINGW AND NOT BUILD_STEAM_SUPPORT)

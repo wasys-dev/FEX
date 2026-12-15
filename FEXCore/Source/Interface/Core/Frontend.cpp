@@ -158,7 +158,7 @@ std::optional<uint8_t> Decoder::PeekByte(uint8_t Offset) {
 
     uint8_t Byte {};
     uint64_t FaultAddress = ByteAddress;
-    if (FEXCore::CPU::FEXWasmReadGuestInstructionBytes(Thread, ByteAddress, &Byte, sizeof(Byte), &FaultAddress)) {
+    if (FEXCore::CPU::Wasm64ReadGuestInstructionBytes(Thread, ByteAddress, &Byte, sizeof(Byte), &FaultAddress)) {
       return Byte;
     }
     HitNonExecutableRange = true;
@@ -197,7 +197,7 @@ std::pair<uint64_t, bool> Decoder::ReadData(uint8_t Size) {
       std::memcpy(&Res, &InstStream.AdjustedInstStream[InstructionSize], Size);
     } else {
       uint64_t FaultAddress = Address;
-      if (!FEXCore::CPU::FEXWasmReadGuestInstructionBytes(Thread, Address, &Res, Size, &FaultAddress)) {
+      if (!FEXCore::CPU::Wasm64ReadGuestInstructionBytes(Thread, Address, &Res, Size, &FaultAddress)) {
         HitNonExecutableRange = true;
         RecordInstructionFetchFaultAddress(FaultAddress);
         Res = 0;
@@ -1246,7 +1246,7 @@ void Decoder::BranchTargetInMultiblockRange() {
         uint8_t Probe[64];
         uint64_t FaultAddr = 0;
         const uint64_t Avail = std::min<uint64_t>({sizeof(Probe), SectionMaxAddress - TargetRIP, ExecutableRangeEnd - TargetRIP});
-        if (Avail >= 4 && FEXCore::CPU::FEXWasmReadGuestInstructionBytes(Thread, TargetRIP, Probe, Avail, &FaultAddr) &&
+        if (Avail >= 4 && FEXCore::CPU::Wasm64ReadGuestInstructionBytes(Thread, TargetRIP, Probe, Avail, &FaultAddr) &&
             !(Probe[0] == 0x00 && Probe[1] == 0x00)) {
           bool LooksSmall = false;
           for (uint64_t i = 0; i < Avail; ++i) {
@@ -1315,7 +1315,7 @@ void Decoder::BranchTargetInMultiblockRange() {
         uint64_t ValidCount = 0;
         for (uint64_t Idx = 0; Idx < MaxJumpTableEntries; ++Idx) {
           uint64_t Candidate = 0;
-          if (!FEXCore::CPU::FEXWasmReadGuestReadOnlyData(Thread, TableAddr + Idx * sizeof(uint64_t),
+          if (!FEXCore::CPU::Wasm64ReadGuestReadOnlyData(Thread, TableAddr + Idx * sizeof(uint64_t),
                                                           &Candidate, sizeof(Candidate))) {
             break;
           }
@@ -1325,7 +1325,7 @@ void Decoder::BranchTargetInMultiblockRange() {
           }
           uint8_t Probe[2];
           uint64_t FaultAddr = 0;
-          if (!FEXCore::CPU::FEXWasmReadGuestInstructionBytes(Thread, Candidate, Probe, sizeof(Probe), &FaultAddr) ||
+          if (!FEXCore::CPU::Wasm64ReadGuestInstructionBytes(Thread, Candidate, Probe, sizeof(Probe), &FaultAddr) ||
               (Probe[0] == 0x00 && Probe[1] == 0x00)) {
             break;
           }

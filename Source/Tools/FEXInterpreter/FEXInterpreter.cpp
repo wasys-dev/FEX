@@ -158,7 +158,7 @@ namespace FEX::Allocator {
 
 fextl::vector<FEXCore::Allocator::MemoryRegion> InitMemoryRegions(bool Is64Bit) {
   const auto PageSize = sysconf(_SC_PAGESIZE);
-#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+#if defined(ARCHITECTURE_wasm64) && WASM64_SOFTWARE_MAPPINGS
   // The software guest address space tracks guest ranges independently. The
   // native x86-32 allocator reservation at 4–8 GiB is not a host VA exclusion
   // region for the bounded Wasm memory and would attempt native mappings there.
@@ -182,7 +182,7 @@ fextl::unique_ptr<FEX::HLE::MemAllocator> InitAllocator(bool Is64Bit) {
     return {};
   }
 
-#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+#if defined(ARCHITECTURE_wasm64) && WASM64_SOFTWARE_MAPPINGS
   // Guest address ranges are tracked by the software address space. Do not
   // reserve native 32-bit guest VA or exhaust the host allocator's reserves.
   return FEX::HLE::CreatePassthroughAllocator();

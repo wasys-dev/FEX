@@ -11,7 +11,7 @@
 #include "VDSO_Emulation.h"
 #if defined(ARCHITECTURE_wasm64)
 #include "Wasm64InterpreterHooks.h"
-#if FEX_WASM_SOFTWARE_MAPPINGS
+#if WASM64_SOFTWARE_MAPPINGS
 #include <FEXCore/Debug/InternalThreadState.h>
 #endif
 #endif
@@ -68,7 +68,7 @@ class ELFCodeLoader final : public FEX::CodeLoader {
 #if defined(ARCHITECTURE_wasm64)
   fextl::string GuestExecFilename {};
 #endif
-#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+#if defined(ARCHITECTURE_wasm64) && WASM64_SOFTWARE_MAPPINGS
   uint64_t PendingWasmVSyscallPage {};
 #endif
 
@@ -167,7 +167,7 @@ class ELFCodeLoader final : public FEX::CodeLoader {
       WasmLoadBias = Image->LoadBias;
       WasmBrkBase = Image->BrkBase;
     }
-#if FEX_WASM_SOFTWARE_MAPPINGS
+#if WASM64_SOFTWARE_MAPPINGS
     else {
       if (Thread == nullptr) {
         errno = EINVAL;
@@ -182,7 +182,7 @@ class ELFCodeLoader final : public FEX::CodeLoader {
       WasmBrkBase = *FixedBrk;
     }
 #endif
-    if (DynELF || FEX_WASM_SOFTWARE_MAPPINGS) {
+    if (DynELF || WASM64_SOFTWARE_MAPPINGS) {
       if (BrkBase) {
         *BrkBase = WasmBrkBase;
       }
@@ -719,7 +719,7 @@ public:
 
     bool BrkAlreadyWritable = false;
 #if defined(ARCHITECTURE_wasm64)
-    BrkAlreadyWritable = MainElf.ehdr.e_type == ET_DYN || FEX_WASM_SOFTWARE_MAPPINGS;
+    BrkAlreadyWritable = MainElf.ehdr.e_type == ET_DYN || WASM64_SOFTWARE_MAPPINGS;
 #endif
     if (BrkStart && !BrkAlreadyWritable) {
       // BRK usually comes directly after where the ELF is loaded.
@@ -784,7 +784,7 @@ public:
           LogMan::Msg::EFmt("Failed to map the vsyscall page");
           return false;
         }
-#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+#if defined(ARCHITECTURE_wasm64) && WASM64_SOFTWARE_MAPPINGS
         // GuestMmap returns a guest VA for software mappings. Defer populating
         // the stub until guest mappings are enabled below.
         PendingWasmVSyscallPage = reinterpret_cast<uint64_t>(VSyscallPage);
@@ -823,7 +823,7 @@ public:
 
     AuxVariables.emplace_back(auxv_t {0, 0}); // Null ender
 
-#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+#if defined(ARCHITECTURE_wasm64) && WASM64_SOFTWARE_MAPPINGS
     // Every ELF and stack VMA must be present before enabling translated
     // guest accesses used to populate the initial stack image.
     if (FEX::HLE::EnableWasmGuestMappings(Thread->CTX, static_cast<FEX::HLE::SyscallHandler*>(Handler), Thread) != 0) {

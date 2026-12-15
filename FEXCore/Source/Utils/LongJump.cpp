@@ -17,7 +17,7 @@ namespace FEXCore::UncheckedLongJump {
 [[noreturn]]
 FEX_DEFAULT_VISIBILITY void LongJump(JumpBuf& Buffer, uint64_t Value) {
   if (Value == 0 || Value > static_cast<uint64_t>(INT_MAX)) {
-    std::fputs("FEX wasm longjmp value must be in [1, INT_MAX]\n", stderr);
+    std::fputs("wasm64 longjmp value must be in [1, INT_MAX]\n", stderr);
     std::abort();
   }
 

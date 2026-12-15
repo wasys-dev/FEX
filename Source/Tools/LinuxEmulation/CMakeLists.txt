@@ -101,9 +101,9 @@ target_link_libraries(LinuxEmulation PRIVATE
 
 target_link_libraries(LinuxEmulation INTERFACE FEXCore)
 if (ARCHITECTURE_wasm64)
-  target_link_libraries(LinuxEmulation PRIVATE FEXWasmCodeRuntime FEXWasmLinuxRuntimeSources)
-  fex_wasm_configure_runtime_sources(LinuxEmulation)
-  target_compile_definitions(LinuxEmulation PRIVATE FEX_WASM_MAX_MEMORY_PAGES=${FEX_WASM_MAX_MEMORY_PAGES})
+  target_link_libraries(LinuxEmulation PRIVATE Wasm64CodeRuntime Wasm64LinuxRuntimeSources)
+  wasm64_configure_runtime_sources(LinuxEmulation)
+  target_compile_definitions(LinuxEmulation PRIVATE WASM64_MAX_MEMORY_PAGES=${WASM64_MAX_MEMORY_PAGES})
 endif()
 
 set(HEADERS_TO_VERIFY

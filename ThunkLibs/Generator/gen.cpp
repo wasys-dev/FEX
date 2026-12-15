@@ -565,13 +565,13 @@ void GenerateThunkLibsAction::OnAnalysisComplete(clang::ASTContext& context) {
               "#endif\n"
               "#include <cstddef>\n"
               "#include <cstdint>\n"
-              "#include <wafex/ThunkArguments.h>\n";
+              "#include <wasm64/ThunkArguments.h>\n";
       if (has_host_errno_packet) {
         file << "#include <errno.h>\n"
-                "struct FEXWasmThunkErrnoRestore {\n"
+                "struct Wasm64ThunkErrnoRestore {\n"
                 "  int Value;\n"
-                "  FEXWasmThunkErrnoRestore() noexcept : Value(errno) {}\n"
-                "  ~FEXWasmThunkErrnoRestore() noexcept { errno = Value; }\n"
+                "  Wasm64ThunkErrnoRestore() noexcept : Value(errno) {}\n"
+                "  ~Wasm64ThunkErrnoRestore() noexcept { errno = Value; }\n"
                 "};\n";
       }
     }
@@ -713,33 +713,33 @@ void GenerateThunkLibsAction::OnAnalysisComplete(clang::ASTContext& context) {
         const bool HasReturnValue = !thunk.return_type->isVoidType();
         const bool HasArguments = !thunk.param_types.empty();
         if (errno_packet) {
-          file << "  FEXWasmThunkErrnoRestore fex_wasm_errno_restore;\n";
+          file << "  Wasm64ThunkErrnoRestore wasm64_errno_restore;\n";
         }
-        file << "  const std::uint64_t fex_wasm_guest_args_address = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(args));\n"
+        file << "  const std::uint64_t wasm64_guest_args_address = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(args));\n"
                 "  "
-             << struct_name << " fex_wasm_local_args{};\n";
+             << struct_name << " wasm64_local_args{};\n";
 
         if (HasReturnValue) {
-          file << "  if (!FEXWasmReadThunkArguments(&fex_wasm_local_args, fex_wasm_guest_args_address, "
+          file << "  if (!Wasm64ReadThunkArguments(&wasm64_local_args, wasm64_guest_args_address, "
                     "offsetof(" << struct_name << ", rv))) return;\n"
-                    "  std::uint64_t fex_wasm_guest_result_address{};\n";
+                    "  std::uint64_t wasm64_guest_result_address{};\n";
           if (errno_packet) {
-            file << "  if (!FEXWasmValidateThunkResultRange(fex_wasm_guest_args_address, offsetof(" << struct_name
-                 << ", errno_value), sizeof(fex_wasm_local_args.errno_value) + sizeof(fex_wasm_local_args.rv), "
-                    "&fex_wasm_guest_result_address)) return;\n";
+            file << "  if (!Wasm64ValidateThunkResultRange(wasm64_guest_args_address, offsetof(" << struct_name
+                 << ", errno_value), sizeof(wasm64_local_args.errno_value) + sizeof(wasm64_local_args.rv), "
+                    "&wasm64_guest_result_address)) return;\n";
           } else {
-            file << "  if (!FEXWasmValidateThunkResultRange(fex_wasm_guest_args_address, offsetof(" << struct_name
-                 << ", rv), sizeof(fex_wasm_local_args.rv), &fex_wasm_guest_result_address)) return;\n";
+            file << "  if (!Wasm64ValidateThunkResultRange(wasm64_guest_args_address, offsetof(" << struct_name
+                 << ", rv), sizeof(wasm64_local_args.rv), &wasm64_guest_result_address)) return;\n";
           }
         } else if (errno_packet) {
-          file << "  if (!FEXWasmReadThunkArguments(&fex_wasm_local_args, fex_wasm_guest_args_address, sizeof(fex_wasm_local_args))) return;\n"
-                  "  std::uint64_t fex_wasm_guest_result_address{};\n"
-                  "  if (!FEXWasmValidateThunkResultRange(fex_wasm_guest_args_address, offsetof(" << struct_name
-               << ", errno_value), sizeof(fex_wasm_local_args.errno_value), &fex_wasm_guest_result_address)) return;\n";
+          file << "  if (!Wasm64ReadThunkArguments(&wasm64_local_args, wasm64_guest_args_address, sizeof(wasm64_local_args))) return;\n"
+                  "  std::uint64_t wasm64_guest_result_address{};\n"
+                  "  if (!Wasm64ValidateThunkResultRange(wasm64_guest_args_address, offsetof(" << struct_name
+               << ", errno_value), sizeof(wasm64_local_args.errno_value), &wasm64_guest_result_address)) return;\n";
         } else if (HasArguments) {
-          file << "  if (!FEXWasmReadThunkArguments(&fex_wasm_local_args, fex_wasm_guest_args_address, sizeof(fex_wasm_local_args))) return;\n";
+          file << "  if (!Wasm64ReadThunkArguments(&wasm64_local_args, wasm64_guest_args_address, sizeof(wasm64_local_args))) return;\n";
         }
-        file << "  args = &fex_wasm_local_args;\n";
+        file << "  args = &wasm64_local_args;\n";
       }
 
       for (unsigned param_idx = 0; param_idx != thunk.param_types.size(); ++param_idx) {
@@ -800,17 +800,17 @@ void GenerateThunkLibsAction::OnAnalysisComplete(clang::ASTContext& context) {
         // by unwrap_host remain references, while values are forwarded as
         // rvalues just as they would be from the original expression.
         for (std::size_t idx = 0; idx < thunk.param_types.size(); ++idx) {
-          file << "  decltype(auto) fex_wasm_host_arg_" << idx << " = (" << format_errno_param(idx) << ");\n";
+          file << "  decltype(auto) wasm64_host_arg_" << idx << " = (" << format_errno_param(idx) << ");\n";
         }
 
         file << "  errno = static_cast<int>(args->errno_value);\n";
         if (!thunk.return_type->isVoidType()) {
-          file << "  auto fex_wasm_host_return = ";
+          file << "  auto wasm64_host_return = ";
         }
         fmt::print(file, "{}(", function_to_call);
         {
           auto format_param = [&](std::size_t idx) {
-            return fmt::format("static_cast<decltype(fex_wasm_host_arg_{0})&&>(fex_wasm_host_arg_{0})", idx);
+            return fmt::format("static_cast<decltype(wasm64_host_arg_{0})&&>(wasm64_host_arg_{0})", idx);
           };
           fmt::print(file, "{}", format_function_args(thunk, format_param));
         }
@@ -819,9 +819,9 @@ void GenerateThunkLibsAction::OnAnalysisComplete(clang::ASTContext& context) {
         if (!thunk.return_type->isVoidType()) {
           file << "  args->rv = ";
           if (!thunk.return_type->isFunctionPointerType() && !thunk.param_annotations[-1].is_passthrough) {
-            fmt::print(file, "to_guest(to_host_layout<{}>(fex_wasm_host_return))", thunk.return_type.getAsString());
+            fmt::print(file, "to_guest(to_host_layout<{}>(wasm64_host_return))", thunk.return_type.getAsString());
           } else {
-            file << "fex_wasm_host_return";
+            file << "wasm64_host_return";
           }
           file << ";\n";
         }
@@ -866,14 +866,14 @@ void GenerateThunkLibsAction::OnAnalysisComplete(clang::ASTContext& context) {
       }
 
       if (IsWasm64Target && errno_packet) {
-        file << "  const auto* fex_wasm_errno_result_bytes = reinterpret_cast<const std::uint8_t*>(&fex_wasm_local_args) + offsetof("
+        file << "  const auto* wasm64_errno_result_bytes = reinterpret_cast<const std::uint8_t*>(&wasm64_local_args) + offsetof("
              << struct_name << ", errno_value);\n"
-             << "  if (!FEXWasmWriteThunkResult(fex_wasm_guest_result_address, fex_wasm_errno_result_bytes, "
-             << "sizeof(fex_wasm_local_args.errno_value)"
-             << (thunk.return_type->isVoidType() ? ")) return;\n" : " + sizeof(fex_wasm_local_args.rv))) return;\n");
+             << "  if (!Wasm64WriteThunkResult(wasm64_guest_result_address, wasm64_errno_result_bytes, "
+             << "sizeof(wasm64_local_args.errno_value)"
+             << (thunk.return_type->isVoidType() ? ")) return;\n" : " + sizeof(wasm64_local_args.rv))) return;\n");
       } else if (IsWasm64Target && !thunk.return_type->isVoidType()) {
-        file << "  const auto fex_wasm_local_result = fex_wasm_local_args.rv;\n"
-                "  if (!FEXWasmWriteThunkResult(fex_wasm_guest_result_address, &fex_wasm_local_result, sizeof(fex_wasm_local_result))) return;\n";
+        file << "  const auto wasm64_local_result = wasm64_local_args.rv;\n"
+                "  if (!Wasm64WriteThunkResult(wasm64_guest_result_address, &wasm64_local_result, sizeof(wasm64_local_result))) return;\n";
       }
 
       file << "}\n";

@@ -23,8 +23,8 @@ enum ContextFlags : uint32_t {
 };
 
 #if defined(ARCHITECTURE_wasm64)
-#ifndef WAFEX_SIGNAL_CONTEXT_STRUCT_INCLUDED
-#define WAFEX_SIGNAL_CONTEXT_STRUCT_INCLUDED
+#ifndef WASM64_SIGNAL_CONTEXT_STRUCT_INCLUDED
+#define WASM64_SIGNAL_CONTEXT_STRUCT_INCLUDED
 
 struct WasmContextBackup {
   FEXCore::Core::CPUState GuestState {};
@@ -40,7 +40,7 @@ struct WasmContextBackup {
   bool FaultToTopAndGeneratedException {};
 };
 
-#endif // WAFEX_SIGNAL_CONTEXT_STRUCT_INCLUDED
+#endif // WASM64_SIGNAL_CONTEXT_STRUCT_INCLUDED
 
 using ContextBackup = WasmContextBackup;
 #endif

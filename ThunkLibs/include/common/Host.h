@@ -17,8 +17,8 @@ $end_info$
 #include "PackedArguments.h"
 
 #if defined(__wasm__)
-#include "wafex/CallbackPacker.h"
-#include "wafex/CallbackPacket.h"
+#include "wasm64/CallbackPacker.h"
+#include "wasm64/CallbackPacket.h"
 #endif
 
 // Import FEX::HLE functions for use in host thunk libraries.
@@ -574,8 +574,8 @@ struct CallbackUnpack<Result(Args...)> {
     auto& packed_args = *GuestStack.New<PackedArguments<Result, guest_layout<Args>...>>(to_guest(to_host_layout(args))...);
 #endif
 #if defined(__wasm__)
-    if (!FEXWasmInvokeGuestCallbackPacket(guestcall, &packed_args, sizeof(packed_args), alignof(decltype(packed_args)))) {
-      throw FEXWasmCallbackPacketFault {};
+    if (!Wasm64InvokeGuestCallbackPacket(guestcall, &packed_args, sizeof(packed_args), alignof(decltype(packed_args)))) {
+      throw Wasm64CallbackPacketFault {};
     }
 #else
     guestcall->CallCallback(guestcall->GuestUnpacker, guestcall->GuestTarget, &packed_args);

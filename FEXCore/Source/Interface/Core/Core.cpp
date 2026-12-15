@@ -693,7 +693,7 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
               std::array<uint8_t, 256> ExpectedBytes {};
 #if defined(ARCHITECTURE_wasm64)
               uint64_t FetchFaultAddress {};
-              if (!FEXCore::CPU::FEXWasmReadGuestInstructionBytes(Thread, InstAddress, ExpectedBytes.data(), CodeLength, &FetchFaultAddress)) {
+              if (!FEXCore::CPU::Wasm64ReadGuestInstructionBytes(Thread, InstAddress, ExpectedBytes.data(), CodeLength, &FetchFaultAddress)) {
                 // Do not execute code decoded from a stale or inaccessible
                 // mapping. The normal invalidation/restart path will decode
                 // again and report the execute fault from the current map.

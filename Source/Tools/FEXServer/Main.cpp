@@ -116,7 +116,7 @@ static void SetupSignals() {
 }
 
 #if defined(ARCHITECTURE_wasm64)
-constexpr char DetachedServerEnvName[] = "__FEX_WASM_DETACHED_SERVER";
+constexpr char DetachedServerEnvName[] = "__WASM64_DETACHED_SERVER";
 
 struct InheritedDescriptor {
   int FD {-1};

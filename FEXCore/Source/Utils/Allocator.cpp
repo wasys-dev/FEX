@@ -107,10 +107,10 @@ FEX_DEFAULT_VISIBILITY size_t GetHostVABits() {
 #if defined(ARCHITECTURE_wasm64)
   // Use the configured memory64 maximum instead of probing mappings: the
   // bounded Wasm runtime need not have its full maximum currently committed.
-  constexpr uint64_t MaximumPages = FEX_WASM_MAX_MEMORY_PAGES;
+  constexpr uint64_t MaximumPages = WASM64_MAX_MEMORY_PAGES;
   constexpr uint64_t Memory64PageLimit = uint64_t {1} << 48;
-  static_assert(MaximumPages > 0, "FEX_WASM_MAX_MEMORY_PAGES must be positive");
-  static_assert(MaximumPages <= Memory64PageLimit, "FEX_WASM_MAX_MEMORY_PAGES exceeds memory64");
+  static_assert(MaximumPages > 0, "WASM64_MAX_MEMORY_PAGES must be positive");
+  static_assert(MaximumPages <= Memory64PageLimit, "WASM64_MAX_MEMORY_PAGES exceeds memory64");
 
   // One Wasm page is 2^16 bytes. bit_width(pages - 1) + 16 computes the
   // address capacity without multiplying pages by 65536 (which could overflow

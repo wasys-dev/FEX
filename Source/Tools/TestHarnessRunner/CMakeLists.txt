@@ -16,5 +16,5 @@ target_include_directories(TestHarnessRunner PRIVATE ${CMAKE_BINARY_DIR}/generat
 
 target_link_libraries(TestHarnessRunner PRIVATE ${LIBS})
 if (ARCHITECTURE_wasm64)
-  target_link_libraries(TestHarnessRunner PRIVATE FEXWasmRuntimeExports)
+  target_link_libraries(TestHarnessRunner PRIVATE Wasm64RuntimeExports)
 endif()

@@ -12,8 +12,8 @@ target_link_libraries(FEXServer PRIVATE FEXCore Common CommonTools JemallocDummy
 
 LinkerGC(FEXServer)
 
-if (ARCHITECTURE_wasm64)
-  set_target_properties(FEXServer PROPERTIES OUTPUT_NAME wafex-server)
+if (ARCHITECTURE_wasm64 AND DEFINED FEX_SERVER_OUTPUT_NAME AND NOT "${FEX_SERVER_OUTPUT_NAME}" STREQUAL "")
+  set_target_properties(FEXServer PROPERTIES OUTPUT_NAME "${FEX_SERVER_OUTPUT_NAME}")
 endif()
 
 install(TARGETS FEXServer RUNTIME

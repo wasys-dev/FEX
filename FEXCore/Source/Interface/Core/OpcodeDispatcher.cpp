@@ -83,7 +83,7 @@ void OpDispatchBuilder::ThunkOp(OpcodeArgs) {
   if (Op->PC <= std::numeric_limits<uint64_t>::max() - 2) {
     HashAddress = Op->PC + 2;
     FaultAddress = HashAddress;
-    HashReadable = FEXCore::CPU::FEXWasmReadGuestInstructionBytes(Thread, HashAddress, &ThunkHash, sizeof(ThunkHash), &FaultAddress);
+    HashReadable = FEXCore::CPU::Wasm64ReadGuestInstructionBytes(Thread, HashAddress, &ThunkHash, sizeof(ThunkHash), &FaultAddress);
   }
 
   if (!HashReadable) {

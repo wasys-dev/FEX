@@ -226,7 +226,7 @@ public:
     std::lock_guard lk(ThreadCreationMutex);
     Threads.emplace_back(Thread);
 #if defined(ARCHITECTURE_wasm64)
-    FEXCore::CPU::FEXWasmNotifyTrackActiveThread();
+    FEXCore::CPU::Wasm64NotifyTrackActiveThread();
 #endif
   }
 
@@ -297,7 +297,7 @@ public:
     // To be more optimal the frontend should provide this code with a valid Thread object earlier.
     auto CodeInvalidationlk = FEXCore::GuardSignalDeferringSectionWithFallback(CTX->GetCodeInvalidationMutex(), CallingThread);
 #if defined(ARCHITECTURE_wasm64)
-    FEXCore::CPU::FEXWasmNotifyBumpTailCacheEpoch();
+    FEXCore::CPU::Wasm64NotifyBumpTailCacheEpoch();
 #endif
     CTX->InvalidateCodeBuffersCodeRange(Start, Length);
     for (auto& Thread : Threads) {
@@ -314,7 +314,7 @@ public:
     // To be more optimal the frontend should provide this code with a valid Thread object earlier.
     auto CodeInvalidationlk = FEXCore::GuardSignalDeferringSectionWithFallback(CTX->GetCodeInvalidationMutex(), CallingThread);
 #if defined(ARCHITECTURE_wasm64)
-    FEXCore::CPU::FEXWasmNotifyBumpTailCacheEpoch();
+    FEXCore::CPU::Wasm64NotifyBumpTailCacheEpoch();
 #endif
     CTX->InvalidateCodeBuffersCodeRange(Start, Length);
     for (auto& Thread : Threads) {

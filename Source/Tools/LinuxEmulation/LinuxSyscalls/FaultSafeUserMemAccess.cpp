@@ -170,11 +170,11 @@ bool IsFaultLocation(uint64_t PC) {
 
 #elif defined(ARCHITECTURE_wasm64)
 size_t CopyFromUser(void* Dest, const void* Src, size_t Size) {
-  return static_cast<size_t>(FEXWasmCopyFromUser(Dest, Src, Size));
+  return static_cast<size_t>(Wasm64CopyFromUser(Dest, Src, Size));
 }
 
 size_t CopyToUser(void* Dest, const void* Src, size_t Size) {
-  return static_cast<size_t>(FEXWasmCopyToUser(Dest, Src, Size));
+  return static_cast<size_t>(Wasm64CopyToUser(Dest, Src, Size));
 }
 
 bool IsFaultLocation(uint64_t PC) {
