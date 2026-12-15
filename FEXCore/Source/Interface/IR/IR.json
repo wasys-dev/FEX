@@ -2476,7 +2476,8 @@
         "Desc": ["Wasm-only signed saturating arithmetic on adjacent word pairs from each x86 source vector."],
         "DestSize": "RegisterSize",
         "ElementSize": "OpSize::i16Bit",
-        "EmitValidation": ["RegisterSize == FEXCore::IR::OpSize::i64Bit || RegisterSize == FEXCore::IR::OpSize::i128Bit"]
+        "EmitValidation": ["RegisterSize == FEXCore::IR::OpSize::i64Bit || RegisterSize == FEXCore::IR::OpSize::i128Bit"],
+        "JITDispatch": false
       },
 
       "FPR = VAddP OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$VectorLower, FPR:$VectorUpper": {
@@ -2585,7 +2586,8 @@
         "Desc": ["Wasm-only packed signed word Q15 multiplication with x86 rounding and wraparound."],
         "DestSize": "RegisterSize",
         "ElementSize": "OpSize::i16Bit",
-        "EmitValidation": ["RegisterSize == FEXCore::IR::OpSize::i64Bit || RegisterSize == FEXCore::IR::OpSize::i128Bit"]
+        "EmitValidation": ["RegisterSize == FEXCore::IR::OpSize::i64Bit || RegisterSize == FEXCore::IR::OpSize::i128Bit"],
+        "JITDispatch": false
       },
       "FPR = VUMull OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Vector1, FPR:$Vector2": {
         "DestSize": "RegisterSize",
@@ -2795,7 +2797,8 @@
         "Desc": ["Wasm-only x86 byte shuffle preserving bit 7's zeroing behavior and ignoring unused index bits."],
         "DestSize": "RegisterSize",
         "ElementSize": "OpSize::i8Bit",
-        "EmitValidation": ["RegisterSize == FEXCore::IR::OpSize::i64Bit || RegisterSize == FEXCore::IR::OpSize::i128Bit"]
+        "EmitValidation": ["RegisterSize == FEXCore::IR::OpSize::i64Bit || RegisterSize == FEXCore::IR::OpSize::i128Bit"],
+        "JITDispatch": false
       },
       "FPR = VTBL1 OpSize:#RegisterSize, FPR:$VectorTable, FPR:$VectorIndices": {
         "Desc": ["Does a vector table lookup from one register in to the destination",
@@ -3105,7 +3108,8 @@
       },
       "FPR = WasmSHA256RNDS2 FPR:$CDGH, FPR:$ABEF, FPR:$WK": {
         "Desc": ["Wasm-only x86 SHA256RNDS2. Consume WK dwords 0 and 1 and return the updated ABEF."],
-        "DestSize": "FEXCore::IR::OpSize::i128Bit"
+        "DestSize": "FEXCore::IR::OpSize::i128Bit",
+        "JITDispatch": false
       },
       "FPR = VSha256H FPR:$Src1, FPR:$Src2, FPR:$Src3": {
         "Desc": ["Does vector scalar VSha256H instruction"],
