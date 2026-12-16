@@ -124,37 +124,54 @@ if (ARCHITECTURE_wasm64)
     message(FATAL_ERROR
       "WASM64_IMPORT_STUB_TOOL does not name an existing tool file: ${_wasm64_import_stub_tool}")
   endif()
-  if (NOT WASM64_BACKEND_SOURCE_DIR OR NOT EXISTS "${WASM64_BACKEND_SOURCE_DIR}/scripts/prepare-thunk-provider.py")
-    message(FATAL_ERROR "Wasm host thunk provider imports require scripts/prepare-thunk-provider.py from WASM64_BACKEND_SOURCE_DIR")
-  endif()
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
-  set(_wasm64_provider_material_dir "${CMAKE_CURRENT_BINARY_DIR}/wasm-runtime-provider")
-  set(_wasm64_provider_stub "${_wasm64_provider_material_dir}/runtime-provider.stub")
-  set(_wasm64_provider_allow_file "${_wasm64_provider_material_dir}/runtime-provider-data-imports.allow")
-  set(_wasm64_provider_prepare_args
-    --import-stub-tool "${_wasm64_import_stub_tool}"
-    --provider "${_wasm64_provider_input}"
-    --stub-output "${_wasm64_provider_stub}"
-    --allow-output "${_wasm64_provider_allow_file}")
-  foreach(_symbol IN LISTS WASM64_HOST_THUNK_DATA_IMPORTS)
-    list(APPEND _wasm64_provider_prepare_args --data-import "${_symbol}")
-  endforeach()
-
-  # With no override, build imports from the exact FEX executable linked into
-  # host thunks. The target dependency schedules provider parsing after FEX is
-  # linked; FEX itself does not depend on HostLibs, so this adds no cycle.
-  add_custom_command(
-    OUTPUT "${_wasm64_provider_stub}" "${_wasm64_provider_allow_file}"
-    COMMAND "${Python3_EXECUTABLE}" "${WASM64_BACKEND_SOURCE_DIR}/scripts/prepare-thunk-provider.py"
-      ${_wasm64_provider_prepare_args}
-    DEPENDS
-      ${_wasm64_provider_dependency}
-      "${WASM64_BACKEND_SOURCE_DIR}/scripts/prepare-thunk-provider.py"
+  if (COMMAND wasm64_configure_host_thunk_provider)
+    wasm64_configure_host_thunk_provider(
+      "${_wasm64_provider_input}"
+      "${_wasm64_provider_dependency}"
       "${_wasm64_import_stub_tool}"
-    VERBATIM)
-  add_custom_target(wasm64_host_thunk_provider DEPENDS
-    "${_wasm64_provider_stub}" "${_wasm64_provider_allow_file}")
+      "${WASM64_HOST_THUNK_DATA_IMPORTS}"
+      _wasm64_provider_stub
+      _wasm64_provider_allow_file
+      _wasm64_provider_target)
+  else()
+    set(WASM64_THUNK_PROVIDER_SCRIPT "" CACHE FILEPATH
+      "Optional provider stub generator script for standalone wasm64 host thunk builds")
+    if (NOT WASM64_THUNK_PROVIDER_SCRIPT OR NOT EXISTS "${WASM64_THUNK_PROVIDER_SCRIPT}")
+      message(FATAL_ERROR
+        "Wasm host thunk provider imports require either wasm64_configure_host_thunk_provider() "
+        "or WASM64_THUNK_PROVIDER_SCRIPT")
+    endif()
+
+    set(_wasm64_provider_material_dir "${CMAKE_CURRENT_BINARY_DIR}/wasm-runtime-provider")
+    set(_wasm64_provider_stub "${_wasm64_provider_material_dir}/runtime-provider.stub")
+    set(_wasm64_provider_allow_file "${_wasm64_provider_material_dir}/runtime-provider-data-imports.allow")
+    set(_wasm64_provider_prepare_args
+      --import-stub-tool "${_wasm64_import_stub_tool}"
+      --provider "${_wasm64_provider_input}"
+      --stub-output "${_wasm64_provider_stub}"
+      --allow-output "${_wasm64_provider_allow_file}")
+    foreach(_symbol IN LISTS WASM64_HOST_THUNK_DATA_IMPORTS)
+      list(APPEND _wasm64_provider_prepare_args --data-import "${_symbol}")
+    endforeach()
+
+    # With no override, build imports from the exact FEX executable linked into
+    # host thunks. The target dependency schedules provider parsing after FEX is
+    # linked; FEX itself does not depend on HostLibs, so this adds no cycle.
+    add_custom_command(
+      OUTPUT "${_wasm64_provider_stub}" "${_wasm64_provider_allow_file}"
+      COMMAND "${Python3_EXECUTABLE}" "${WASM64_THUNK_PROVIDER_SCRIPT}"
+        ${_wasm64_provider_prepare_args}
+      DEPENDS
+        ${_wasm64_provider_dependency}
+        "${WASM64_THUNK_PROVIDER_SCRIPT}"
+        "${_wasm64_import_stub_tool}"
+      VERBATIM)
+    add_custom_target(wasm64_host_thunk_provider DEPENDS
+      "${_wasm64_provider_stub}" "${_wasm64_provider_allow_file}")
+    set(_wasm64_provider_target wasm64_host_thunk_provider)
+  endif()
 
   set(_wasm64_materials "${WASM64_SDK_ROOT}/share/linux-wasm-dynamic-sdk/build-materials")
   set(_wasm64_libcxx_include "${_wasm64_materials}/compiler/include/c++/v1")
@@ -411,12 +428,9 @@ function(add_host_lib NAME GUEST_BITNESS)
   target_include_directories(${NAME}-host-${GUEST_BITNESS} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/gen_${GUEST_BITNESS}/")
   target_link_libraries(${NAME}-host-${GUEST_BITNESS} PRIVATE dl)
   if (ARCHITECTURE_wasm64)
-    # Wasm host-thunk wrappers include shared Wasm64 headers, which in turn
-    # use FEXCore's public compiler annotations. Add the public header roots
-    # without linking the FEXCore implementation into every host thunk.
+    # Wasm host-thunk wrappers use FEXCore's public compiler annotations. Add the
+    # public header roots without linking the FEXCore implementation into every host thunk.
     target_include_directories(${NAME}-host-${GUEST_BITNESS} PRIVATE
-      "${WASM64_BACKEND_SOURCE_DIR}/Source"
-      "${WASM64_BACKEND_SOURCE_DIR}/include"
       "${FEX_PROJECT_SOURCE_DIR}/FEXCore/include"
       "${CMAKE_BINARY_DIR}/include")
   endif()
@@ -448,7 +462,7 @@ function(add_host_lib NAME GUEST_BITNESS)
   endif()
 
   if (ARCHITECTURE_wasm64)
-    add_dependencies(${NAME}-host-${GUEST_BITNESS} wasm64_host_thunk_provider)
+    add_dependencies(${NAME}-host-${GUEST_BITNESS} ${_wasm64_provider_target})
     target_link_options(${NAME}-host-${GUEST_BITNESS} PRIVATE "${_wasm64_provider_stub}")
     set_property(TARGET ${NAME}-host-${GUEST_BITNESS} APPEND PROPERTY
       LINK_DEPENDS "${_wasm64_provider_stub}")

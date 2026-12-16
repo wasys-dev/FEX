@@ -995,61 +995,15 @@ public:
 
 #if defined(ARCHITECTURE_wasm64)
   bool SetupWasmInitialStack(FEXCore::Core::CpuStateFrame* Frame) {
-    std::vector<std::string_view> Arguments;
-    std::vector<std::string_view> Environment;
     std::vector<FEX::HLE::WasmGuestAuxiliaryEntry> Auxv;
-    try {
-      Arguments.reserve(ApplicationArgs.size());
-      for (const auto& Argument : ApplicationArgs) {
-        Arguments.emplace_back(Argument.data(), Argument.size());
-      }
-      Environment.reserve(EnvironmentVariables.size());
-      for (const auto& Variable : EnvironmentVariables) {
-        Environment.emplace_back(Variable.data(), Variable.size());
-      }
-      Auxv.reserve(AuxVariables.size());
-      for (const auto& Variable : AuxVariables) {
-        Auxv.push_back({Variable.key, Variable.val});
-      }
-    } catch (const std::bad_alloc&) {
-      errno = ENOMEM;
-      return false;
-    } catch (const std::length_error&) {
-      errno = ENOMEM;
-      return false;
+    Auxv.reserve(AuxVariables.size());
+    for (const auto& Variable : AuxVariables) {
+      Auxv.push_back({Variable.key, Variable.val});
     }
-
-    FEX::HLE::WasmGuestInitialStackState InitialState {};
     const auto Platform = Is64BitMode() ? platform_name_x86_64 : platform_name_i686;
-    const int Error = FEX::HLE::BuildWasmGuestInitialStack(
-      Frame, StackPointer, StackSize(), Is64BitMode(), Arguments, Environment,
-      std::string_view {GuestExecFilename.data(), GuestExecFilename.size()}, Auxv, Platform, InitialState);
-    if (Error != 0) {
-      errno = Error;
-      LogMan::Msg::EFmt("Failed to populate Wasm guest initial stack: {}", Error);
-      return false;
-    }
-
-    StackPointer = InitialState.StackPointer;
-    AuxTabBase = InitialState.AuxvAddress;
-    AuxTabSize = InitialState.AuxvSize;
-
-#if defined(HAS_PROGRAM_INVOCATION_NAME) && HAS_PROGRAM_INVOCATION_NAME
-    // These are host globals. Keep them on stable host-owned argument storage;
-    // the corresponding guest string lives at a guest VA in the copied image.
-    const char* InvocationName = ApplicationArgs.front().c_str();
-    const std::string_view InvocationView {InvocationName};
-    auto* ShortName = InvocationName;
-    const auto Slash = InvocationView.rfind('/');
-    if (Slash != InvocationView.npos) {
-      ShortName = InvocationName + Slash + 1;
-    }
-    program_invocation_name = const_cast<char*>(InvocationName);
-    program_invocation_short_name = const_cast<char*>(ShortName);
-#endif
-    // Wasm guest VAs are not host VMAs, so PR_SET_MM cannot publish them as
-    // this host process's /proc/self/cmdline range.
-    return true;
+    return FEX::HLE::SetupWasmGuestInitialStack(
+      Frame, StackPointer, StackSize(), Is64BitMode(), ApplicationArgs, EnvironmentVariables,
+      std::string_view {GuestExecFilename.data(), GuestExecFilename.size()}, Auxv, Platform, AuxTabBase, AuxTabSize);
   }
 #endif
 

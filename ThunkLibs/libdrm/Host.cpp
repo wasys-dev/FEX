@@ -12,9 +12,6 @@ $end_info$
 #include <xf86drm.h>
 
 #include "common/Host.h"
-#if defined(__wasm64__)
-#include <wasm64/ThunkArguments.h>
-#endif
 #include <dlfcn.h>
 #include <malloc.h>
 

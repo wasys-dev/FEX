@@ -3,6 +3,10 @@
 #ifndef WASM64_INTERPRETER_HOOKS_H_INCLUDED
 #define WASM64_INTERPRETER_HOOKS_H_INCLUDED
 
+#include <FEXCore/fextl/list.h>
+#include <FEXCore/fextl/string.h>
+#include <FEXCore/fextl/vector.h>
+
 #include <cstddef>
 #include <cstdint>
 #include <elf.h>
@@ -10,6 +14,16 @@
 #include <span>
 #include <string>
 #include <string_view>
+
+namespace FEXCore::Config {
+using StringArrayType = fextl::list<fextl::string>;
+template<typename T>
+class Value;
+} // namespace FEXCore::Config
+
+namespace FEX::VDSO {
+struct VDSOMapping;
+}
 
 namespace FEXCore::Context {
 class Context;
@@ -21,6 +35,7 @@ struct CpuStateFrame;
 } // namespace FEXCore::Core
 
 namespace FEX::HLE {
+class SignalDelegator;
 class SyscallMmapInterface;
 class SyscallHandler;
 struct ThreadStateObject;
@@ -103,6 +118,20 @@ AllocateWasmGuestStack(FEXCore::Core::InternalThreadState* Thread, SyscallMmapIn
 [[nodiscard]] std::optional<uintptr_t>
 InstallWasmFixedELFImage(FEXCore::Context::Context* Context, SyscallHandler* Handler, FEXCore::Core::InternalThreadState* Thread, int FD,
                          std::span<const Elf64_Phdr> Headers, size_t BrkReserve, std::uint64_t LoadBias = 0, bool RejectOverlap = false);
+
+[[nodiscard]] bool SetupWasmGuestInitialStack(
+  FEXCore::Core::CpuStateFrame* Frame, uintptr_t& StackPointer, size_t StackSize, bool Is64Bit,
+  std::span<const fextl::string> ApplicationArgs, std::span<const fextl::string> EnvironmentVariables,
+  std::string_view GuestExecFilename, std::span<const WasmGuestAuxiliaryEntry> AuxVariables, std::string_view PlatformName,
+  uintptr_t& AuxTabBase, size_t& AuxTabSize) noexcept;
+
+[[nodiscard]] bool Wasm64ShouldSetupFEXServer() noexcept;
+void Wasm64ExecuteWithInProcessExec(FEXCore::Context::Context* CTX, SyscallHandler* SyscallHandler,
+                                    FEX::HLE::SignalDelegator* SignalDelegation, const fextl::string& LDPath,
+                                    const fextl::vector<fextl::string>& ParsedArgs,
+                                    FEXCore::Config::Value<FEXCore::Config::StringArrayType>* Environment, bool HasDebugServer,
+                                    FEXCore::Core::InternalThreadState* ParentThread, FEX::VDSO::VDSOMapping& VDSOMapping,
+                                    int LoggingOutputFD, int FEXServerLogFD);
 
 int EnableWasmGuestMappings(FEXCore::Context::Context* Context, SyscallHandler* Handler, FEXCore::Core::InternalThreadState* Thread);
 

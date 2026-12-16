@@ -10,14 +10,12 @@
 #include "Common/Config.h"
 
 #include <array>
-#include <cerrno>
-#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <unistd.h>
 #include <optional>
-#include <spawn.h>
 #include <span>
 #include <sstream>
 #include <sys/mman.h>
@@ -114,157 +112,7 @@ void ParseArguments(int argc, char** argv) {
 } // namespace ArgOptions
 
 namespace Exec {
-#if ARCHITECTURE_wasm64
-namespace {
-class ScopedFD {
-public:
-  ScopedFD() = default;
-  explicit ScopedFD(int FD_) : FD{FD_} {}
-  ScopedFD(const ScopedFD&) = delete;
-  ScopedFD& operator=(const ScopedFD&) = delete;
-
-  ScopedFD(ScopedFD&& Other) noexcept : FD{Other.Release()} {}
-  ScopedFD& operator=(ScopedFD&& Other) noexcept {
-    if (this != &Other) {
-      Close();
-      FD = Other.Release();
-    }
-    return *this;
-  }
-
-  ~ScopedFD() { Close(); }
-
-  int Get() const { return FD; }
-  int Release() {
-    const int Result = FD;
-    FD = -1;
-    return Result;
-  }
-
-  int Close() {
-    if (FD == -1) {
-      return 0;
-    }
-    const int ToClose = Release();
-    return ::close(ToClose) == -1 ? errno : 0;
-  }
-
-private:
-  int FD = -1;
-};
-
-class SpawnFileActions {
-public:
-  SpawnFileActions() {
-    InitResult = ::posix_spawn_file_actions_init(&Actions);
-    Initialized = InitResult == 0;
-  }
-
-  SpawnFileActions(const SpawnFileActions&) = delete;
-  SpawnFileActions& operator=(const SpawnFileActions&) = delete;
-
-  ~SpawnFileActions() {
-    if (Initialized) {
-      (void)::posix_spawn_file_actions_destroy(&Actions);
-    }
-  }
-
-  int InitError() const { return InitResult; }
-  posix_spawn_file_actions_t* Get() { return &Actions; }
-
-  int AddClose(int FD) {
-    return ::posix_spawn_file_actions_addclose(&Actions, FD);
-  }
-
-  int AddCloseIfOpen(int FD) {
-    const int PreviousError = errno;
-    if (::fcntl(FD, F_GETFD) == -1) {
-      const int Error = errno;
-      if (Error == EBADF) {
-        errno = PreviousError;
-        return 0;
-      }
-      return Error;
-    }
-    return AddClose(FD);
-  }
-
-  int AddDup2(int Source, int Target) {
-    return ::posix_spawn_file_actions_adddup2(&Actions, Source, Target);
-  }
-
-  int Destroy() {
-    if (!Initialized) {
-      return 0;
-    }
-    Initialized = false;
-    return ::posix_spawn_file_actions_destroy(&Actions);
-  }
-
-private:
-  posix_spawn_file_actions_t Actions {};
-  int InitResult = 0;
-  bool Initialized = false;
-};
-
-int NormalizePipeFD(ScopedFD& FD) {
-  if (FD.Get() >= 3) {
-    return 0;
-  }
-
-  const int NewFD = ::fcntl(FD.Get(), F_DUPFD_CLOEXEC, 3);
-  if (NewFD == -1) {
-    return errno;
-  }
-
-  const int CloseError = FD.Close();
-  if (CloseError != 0) {
-    (void)::close(NewFD);
-    return CloseError;
-  }
-  FD = ScopedFD{NewFD};
-  return 0;
-}
-
-int WaitForChild(pid_t Child, int& Status) {
-  for (;;) {
-    const pid_t Result = ::waitpid(Child, &Status, 0);
-    if (Result == Child) {
-      return 0;
-    }
-    if (Result == -1 && errno == EINTR) {
-      continue;
-    }
-    if (Result >= 0) {
-      errno = ECHILD;
-    }
-    return -1;
-  }
-}
-
-bool RedirectChangesTarget(int Redirect, int Target) {
-  return Redirect == -1 || (Redirect >= 0 && Redirect != Target);
-}
-} // namespace
-#endif
-
 int32_t ExecAndWaitForResponse(const char* path, char* const* args) {
-#if ARCHITECTURE_wasm64
-  pid_t pid = -1;
-  const int SpawnError = ::posix_spawnp(&pid, path, nullptr, nullptr, args, ::environ);
-  if (SpawnError != 0) {
-    errno = SpawnError;
-    return -1;
-  }
-
-  int32_t Status {};
-  if (WaitForChild(pid, Status) == -1) {
-    return -1;
-  }
-  if (WIFEXITED(Status)) {
-    return static_cast<int8_t>(WEXITSTATUS(Status));
-  }
-#else
   pid_t pid = fork();
   if (pid == 0) {
     execvp(path, args);
@@ -276,98 +124,11 @@ int32_t ExecAndWaitForResponse(const char* path, char* const* args) {
       return (int8_t)WEXITSTATUS(Status);
     }
   }
-#endif
 
   return -1;
 }
 
 int32_t ExecAndWaitForResponseRedirect(const char* path, char* const* args, int stdoutRedirect = -2, int stderrRedirect = -2) {
-#if ARCHITECTURE_wasm64
-  std::array<ScopedFD, 2> StableSources;
-  const bool ChangesStdout = RedirectChangesTarget(stdoutRedirect, STDOUT_FILENO);
-  const bool ChangesStderr = RedirectChangesTarget(stderrRedirect, STDERR_FILENO);
-
-  for (int Source : {STDOUT_FILENO, STDERR_FILENO}) {
-    const bool UsedByStdout = stdoutRedirect >= 0 && stdoutRedirect != STDOUT_FILENO && stdoutRedirect == Source;
-    const bool UsedByStderr = stderrRedirect >= 0 && stderrRedirect != STDERR_FILENO && stderrRedirect == Source;
-    const bool IsClobbered = Source == STDOUT_FILENO ? ChangesStdout : ChangesStderr;
-    if (!IsClobbered || (!UsedByStdout && !UsedByStderr)) {
-      continue;
-    }
-
-    const int Duplicate = ::fcntl(Source, F_DUPFD_CLOEXEC, 3);
-    if (Duplicate == -1) {
-      return -1;
-    }
-    StableSources[Source - STDOUT_FILENO] = ScopedFD{Duplicate};
-  }
-
-  SpawnFileActions Actions;
-  if (Actions.InitError() != 0) {
-    errno = Actions.InitError();
-    return -1;
-  }
-
-  auto StableSource = [&](int Source) {
-    if ((Source == STDOUT_FILENO || Source == STDERR_FILENO) &&
-        StableSources[Source - STDOUT_FILENO].Get() != -1) {
-      return StableSources[Source - STDOUT_FILENO].Get();
-    }
-    return Source;
-  };
-  auto AddRedirect = [&](int Redirect, int Target) {
-    if (Redirect == -2) {
-      return 0;
-    }
-    if (Redirect == -1) {
-      return Actions.AddCloseIfOpen(Target);
-    }
-    const int Source = StableSource(Redirect);
-    return Actions.AddDup2(Source, Target);
-  };
-
-  int ActionError = AddRedirect(stdoutRedirect, STDOUT_FILENO);
-  if (ActionError == 0) {
-    ActionError = AddRedirect(stderrRedirect, STDERR_FILENO);
-  }
-  if (ActionError != 0) {
-    (void)Actions.Destroy();
-    errno = ActionError;
-    return -1;
-  }
-
-  pid_t pid = -1;
-  const int SpawnError = ::posix_spawnp(&pid, path, Actions.Get(), nullptr, args, ::environ);
-  const int DestroyError = Actions.Destroy();
-  int CloseError = 0;
-  for (ScopedFD& FD : StableSources) {
-    const int Error = FD.Close();
-    if (CloseError == 0 && Error != 0) {
-      CloseError = Error;
-    }
-  }
-  if (SpawnError != 0) {
-    errno = SpawnError;
-    return -1;
-  }
-
-  int32_t Status {};
-  const int WaitError = WaitForChild(pid, Status);
-  if (WaitError == -1) {
-    return -1;
-  }
-  if (DestroyError != 0) {
-    errno = DestroyError;
-    return -1;
-  }
-  if (CloseError != 0) {
-    errno = CloseError;
-    return -1;
-  }
-  if (WIFEXITED(Status)) {
-    return static_cast<int8_t>(WEXITSTATUS(Status));
-  }
-#else
   pid_t pid = fork();
   if (pid == 0) {
     if (stdoutRedirect == -1) {
@@ -400,113 +161,11 @@ int32_t ExecAndWaitForResponseRedirect(const char* path, char* const* args, int 
       return (int8_t)WEXITSTATUS(Status);
     }
   }
-#endif
 
   return -1;
 }
 
 std::string ExecAndWaitForResponseText(const char* path, char* const* args) {
-#if ARCHITECTURE_wasm64
-  int PipeFDs[2] {-1, -1};
-  if (::pipe(PipeFDs) == -1) {
-    return {};
-  }
-  ScopedFD PipeRead{PipeFDs[0]};
-  ScopedFD PipeWrite{PipeFDs[1]};
-
-  int PipeError = NormalizePipeFD(PipeRead);
-  if (PipeError == 0) {
-    PipeError = NormalizePipeFD(PipeWrite);
-  }
-  if (PipeError != 0) {
-    errno = PipeError;
-    return {};
-  }
-
-  SpawnFileActions Actions;
-  if (Actions.InitError() != 0) {
-    errno = Actions.InitError();
-    return {};
-  }
-
-  int ActionError = Actions.AddClose(PipeRead.Get());
-  if (ActionError == 0) {
-    ActionError = Actions.AddDup2(PipeWrite.Get(), STDOUT_FILENO);
-  }
-  if (ActionError == 0) {
-    ActionError = Actions.AddClose(PipeWrite.Get());
-  }
-  if (ActionError == 0) {
-    ActionError = Actions.AddCloseIfOpen(STDERR_FILENO);
-  }
-  if (ActionError != 0) {
-    (void)Actions.Destroy();
-    errno = ActionError;
-    return {};
-  }
-
-  pid_t pid = -1;
-  const int SpawnError = ::posix_spawnp(&pid, path, Actions.Get(), nullptr, args, ::environ);
-  const int DestroyError = Actions.Destroy();
-  if (SpawnError != 0) {
-    errno = SpawnError;
-    return {};
-  }
-
-  const int CloseWriteError = PipeWrite.Close();
-  if (CloseWriteError != 0) {
-    (void)PipeRead.Close();
-    int Status {};
-    (void)WaitForChild(pid, Status);
-    errno = CloseWriteError;
-    return {};
-  }
-
-  char Buffer[1024] {};
-  std::string Output {};
-  int ReadError = 0;
-  try {
-    for (;;) {
-      const ssize_t Size = ::read(PipeRead.Get(), Buffer, sizeof(Buffer));
-      if (Size > 0) {
-        Output.append(Buffer, static_cast<size_t>(Size));
-      } else if (Size == 0) {
-        break;
-      } else if (errno == EINTR) {
-        continue;
-      } else {
-        ReadError = errno;
-        break;
-      }
-    }
-  } catch (...) {
-    (void)PipeRead.Close();
-    int Status {};
-    (void)WaitForChild(pid, Status);
-    throw;
-  }
-
-  const int CloseReadError = PipeRead.Close();
-  int32_t Status {};
-  if (WaitForChild(pid, Status) == -1) {
-    return {};
-  }
-  if (ReadError != 0) {
-    errno = ReadError;
-    return {};
-  }
-  if (CloseReadError != 0) {
-    errno = CloseReadError;
-    return {};
-  }
-  if (DestroyError != 0) {
-    errno = DestroyError;
-    return {};
-  }
-  if (WIFEXITED(Status)) {
-    return Output;
-  }
-#else
   int fd[2];
   pipe(fd);
 
@@ -547,7 +206,6 @@ std::string ExecAndWaitForResponseText(const char* path, char* const* args) {
       return Output;
     }
   }
-#endif
 
   return {};
 }

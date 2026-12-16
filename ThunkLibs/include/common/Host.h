@@ -17,8 +17,7 @@ $end_info$
 #include "PackedArguments.h"
 
 #if defined(__wasm__)
-#include "wasm64/CallbackPacker.h"
-#include "wasm64/CallbackPacket.h"
+#include "Wasm64ThunkABI.h"
 #endif
 
 // Import FEX::HLE functions for use in host thunk libraries.

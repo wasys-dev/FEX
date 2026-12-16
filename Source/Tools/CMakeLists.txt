@@ -14,7 +14,7 @@ if (NOT MINGW)
     add_subdirectory(FEXGDBReader/)
   endif()
 
-  if (NOT BUILD_STEAM_SUPPORT)
+  if (NOT BUILD_STEAM_SUPPORT AND NOT ARCHITECTURE_wasm64)
     add_subdirectory(FEXRootFSFetcher/)
   endif()
 

@@ -565,7 +565,7 @@ void GenerateThunkLibsAction::OnAnalysisComplete(clang::ASTContext& context) {
               "#endif\n"
               "#include <cstddef>\n"
               "#include <cstdint>\n"
-              "#include <wasm64/ThunkArguments.h>\n";
+              "#include <common/Wasm64ThunkABI.h>\n";
       if (has_host_errno_packet) {
         file << "#include <errno.h>\n"
                 "struct Wasm64ThunkErrnoRestore {\n"
