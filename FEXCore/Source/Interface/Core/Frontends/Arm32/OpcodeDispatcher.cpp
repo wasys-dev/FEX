@@ -461,6 +461,51 @@ bool EmitArm32RegionToIR(IREmitter& Emitter,
                                : Emitter._Sbfe(Sz, WidthM1 + 1u, Lsb, S1).Node;
           B.WriteGPR(Rd, Res, Sz);
         }
+        // BFC / BFI
+        else if ((Insn & 0x0FE00070u) == 0x07C00010u) {
+          uint32_t Msb = (Insn >> 16) & 0x1Fu;
+          uint32_t Rd = (Insn >> 12) & 0xFu;
+          uint32_t Lsb = (Insn >> 7) & 0x1Fu;
+          uint32_t Rn = Insn & 0xFu;
+          uint32_t Width = (Msb >= Lsb) ? (Msb - Lsb + 1u) : 1u;
+          Ref Src = (Rn == 15u) ? B.Zero(Sz) : B.ReadGPR(Rn, Sz);
+          B.WriteGPR(Rd, Emitter._Bfi(Sz, Width, Lsb, B.ReadGPR(Rd, Sz), Src).Node, Sz);
+        }
+        // SDIV / UDIV (A32)
+        else if ((Insn & 0x0FD0F0F0u) == 0x0710F010u) {
+          bool IsUnsigned = (Insn >> 21) & 1u;
+          uint32_t Rd = (Insn >> 16) & 0xFu;
+          uint32_t Rm = (Insn >> 8) & 0xFu;
+          uint32_t Rn = Insn & 0xFu;
+          Ref S1 = B.ReadGPR(Rn, Sz);
+          Ref S2 = B.ReadGPR(Rm, Sz);
+          Ref SafeDiv = Emitter._Select(Sz, Sz, CondClass::EQ, S2, B.Zero(Sz), B.Const32(1u), S2).Node;
+          Ref Q = Emitter._AllocateGPR(true).Node;
+          Ref R = Emitter._AllocateGPR(true).Node;
+          if (IsUnsigned) Emitter._UDiv(Sz, S1, Emitter.Invalid(), SafeDiv, Q, R);
+          else Emitter._Div(Sz, S1, Emitter.Invalid(), SafeDiv, Q, R);
+          B.WriteGPR(Rd, Emitter._Select(Sz, Sz, CondClass::EQ, S2, B.Zero(Sz), B.Zero(Sz), Q).Node, Sz);
+        }
+        // REV / REV16 / RBIT / REVSH
+        else if ((Insn & 0x0FBF0F70u) == 0x06BF0F30u) {
+          uint32_t Rd = (Insn >> 12) & 0xFu;
+          uint32_t Rm = Insn & 0xFu;
+          bool IsRbitOrRevsh = (Insn >> 22) & 1u;
+          bool Is16OrRevsh = (Insn >> 7) & 1u;
+          Ref S1 = B.ReadGPR(Rm, Sz);
+          Ref Res = nullptr;
+          if (!IsRbitOrRevsh && !Is16OrRevsh) { // REV
+            Res = Emitter._Rev(Sz, S1).Node;
+          } else if (IsRbitOrRevsh && !Is16OrRevsh) { // RBIT
+            Res = Emitter._Rbit(Sz, S1).Node;
+          } else {
+            Ref Lo = Emitter._And(Sz, Emitter._Lshr(Sz, S1, B.Const32(8u)).Node, B.Const32(0x00FF00FFu)).Node;
+            Ref Hi = Emitter._And(Sz, Emitter._Lshl(Sz, S1, B.Const32(8u)).Node, B.Const32(0xFF00FF00u)).Node;
+            Ref Swapped = Emitter._Or(Sz, Lo, Hi).Node;
+            Res = IsRbitOrRevsh ? Emitter._Sbfe(Sz, 16, 0, Swapped).Node : Swapped;
+          }
+          B.WriteGPR(Rd, Res, Sz);
+        }
         // UMULL / SMULL
         else if ((Insn & 0x0FA000F0u) == 0x00800090u) {
           bool IsSigned = (Insn >> 22) & 1u;
