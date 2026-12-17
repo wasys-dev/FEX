@@ -412,9 +412,7 @@ bool EmitArm32RegionToIR(IREmitter& Emitter,
           uint32_t Rd = (Insn >> 12) & 0xFu;
           uint32_t Rm = Insn & 0xFu;
           Ref S1 = B.ReadGPR(Rm, Sz);
-          Ref Msb = Emitter._FindMSB(Sz, S1).Node;
-          Ref Clz = Emitter._Sub(Sz, B.Const32(31u), Msb).Node;
-          B.WriteGPR(Rd, Emitter._Select(Sz, Sz, CondClass::EQ, S1, B.Zero(Sz), B.Const32(32u), Clz).Node, Sz);
+          B.WriteGPR(Rd, Emitter._CountLeadingZeroes(Sz, S1).Node, Sz);
         }
         // LDREX / LDREXD / LDREXB / LDREXH and STREX / STREXD / STREXB / STREXH
         else if ((Insn & 0x0F900FF0u) == 0x01900F90u) { // LDREX*

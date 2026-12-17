@@ -318,10 +318,12 @@ static bool EmitArm64NonTermInsn(IREmitter& Emitter, IRBlockBuilder& B, uint32_t
             } else if (Opc == 3u && Sf) {
               Res = Emitter._Rev(OpSize::i64Bit, S1).Node;
             } else if (Opc == 4u) { // CLZ (0 -> Bits)
+              Res = Emitter._CountLeadingZeroes(Sz, S1).Node;
+            } else if (Opc == 5u) { // CLS (Count Leading Sign bits)
               uint32_t Bits = Sf ? 64u : 32u;
-              Ref Msb = Emitter._FindMSB(Sz, S1).Node;
-              Ref Clz = Emitter._Sub(Sz, B.Const(Sz, Bits - 1u), Msb).Node;
-              Res = Emitter._Select(Sz, Sz, CondClass::EQ, S1, B.Zero(Sz), B.Const(Sz, Bits), Clz).Node;
+              Ref SignMask = Emitter._Ashr(Sz, S1, B.Const(Sz, Bits - 1u)).Node;
+              Ref Xored = Emitter._Xor(Sz, S1, SignMask).Node;
+              Res = Emitter._Sub(Sz, Emitter._CountLeadingZeroes(Sz, Xored).Node, B.Const(Sz, 1u)).Node;
             } else {
               Handled = false;
             }
