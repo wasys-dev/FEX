@@ -561,7 +561,7 @@ bool EmitArm32RegionToIR(IREmitter& Emitter,
         PC += Len;
       }
 
-      if (!Terminated && BlockStarts.count(PC)) {
+      if (!Terminated && BlockMap.count(PC)) {
         B.FlushAll();
         Emitter._Jump(BlockMap[PC]);
         Terminated = true;

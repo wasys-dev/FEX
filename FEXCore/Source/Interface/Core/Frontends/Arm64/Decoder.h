@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#include <FEXCore/IR/IR.h>
+#include "Interface/IR/IREmitter.h"
 
 #include <cstddef>
 #include <cstdint>

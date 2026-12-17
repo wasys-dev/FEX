@@ -352,7 +352,7 @@ bool EmitRiscVRegionToIR(IREmitter& Emitter,
         PC += 4;
       }
 
-      if (BlockStarts.count(PC)) {
+      if (BlockMap.count(PC)) {
         B.FlushAll();
         Emitter._Jump(BlockMap[PC]);
         Terminated = true;
