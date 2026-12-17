@@ -147,15 +147,19 @@ endif()
 if (ARCHITECTURE_wasm64)
   # The generated backend and its CPU-query C ABI exchange v128 values.
   add_compile_options(-msimd128)
-  set(WASM64_MAX_MEMORY_PAGES "" CACHE STRING "Required maximum shared memory64 size in 64 KiB pages")
-  if (NOT WASM64_MAX_MEMORY_PAGES MATCHES "^[1-9][0-9]*$")
+  set(WAFEX_MAX_MEMORY_PAGES "" CACHE STRING "Required maximum shared memory64 size in 64 KiB pages")
+  if (NOT WAFEX_MAX_MEMORY_PAGES MATCHES "^[1-9][0-9]*$" AND DEFINED WASM64_MAX_MEMORY_PAGES AND WASM64_MAX_MEMORY_PAGES MATCHES "^[1-9][0-9]*$")
+    set(WAFEX_MAX_MEMORY_PAGES "${WASM64_MAX_MEMORY_PAGES}" CACHE STRING "Required maximum shared memory64 size in 64 KiB pages" FORCE)
+  endif()
+  if (NOT WAFEX_MAX_MEMORY_PAGES MATCHES "^[1-9][0-9]*$")
     message(FATAL_ERROR
-      "wasm64 requires an explicit positive WASM64_MAX_MEMORY_PAGES value "
-      "(-DWASM64_MAX_MEMORY_PAGES=<pages>) matching the runtime memory maximum")
+      "wasm64 requires an explicit positive WAFEX_MAX_MEMORY_PAGES value "
+      "(-DWAFEX_MAX_MEMORY_PAGES=<pages>) matching the runtime memory maximum")
   endif()
-  if (WASM64_MAX_MEMORY_PAGES GREATER 281474976710656)
-    message(FATAL_ERROR "WASM64_MAX_MEMORY_PAGES exceeds the memory64 limit of 2^48 pages")
+  if (WAFEX_MAX_MEMORY_PAGES GREATER 281474976710656)
+    message(FATAL_ERROR "WAFEX_MAX_MEMORY_PAGES exceeds the memory64 limit of 2^48 pages")
   endif()
+  set(WASM64_MAX_MEMORY_PAGES "${WAFEX_MAX_MEMORY_PAGES}")
 endif()
 
 if (NOT (ARCHITECTURE_arm64 OR ARCHITECTURE_arm64ec OR ARCHITECTURE_x86_64 OR ARCHITECTURE_wasm64))
@@ -744,27 +748,30 @@ add_subdirectory(FEXHeaderUtils/)
 add_subdirectory(CodeEmitter/)
 
 if (ARCHITECTURE_wasm64)
-  if (NOT WASM64_BACKEND_LOADED)
+  if (NOT WAFEX_LOADED AND NOT WASM64_BACKEND_LOADED)
     if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../CMakeLists.txt" AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../CodeEmitter/include/CodeEmitter/Emitter.h")
-      set(_wasm64_default_jit_dir "${CMAKE_CURRENT_SOURCE_DIR}/../..")
+      set(_wafex_default_jit_dir "${CMAKE_CURRENT_SOURCE_DIR}/../..")
     else()
-      set(_wasm64_default_jit_dir "${CMAKE_CURRENT_SOURCE_DIR}/../wasm64-backend")
+      set(_wafex_default_jit_dir "${CMAKE_CURRENT_SOURCE_DIR}/../wasm64-backend")
     endif()
-    set(WASM64_BACKEND_SOURCE_DIR "${_wasm64_default_jit_dir}" CACHE PATH
+    set(WAFEX_BACKEND_SOURCE_DIR "${_wafex_default_jit_dir}" CACHE PATH
       "WebAssembly JIT backend source directory")
-    if (NOT EXISTS "${WASM64_BACKEND_SOURCE_DIR}/CMakeLists.txt")
-      message(FATAL_ERROR "WASM64_BACKEND_SOURCE_DIR does not contain the Wasm64 JIT backend")
+    if (DEFINED WASM64_BACKEND_SOURCE_DIR AND NOT "${WASM64_BACKEND_SOURCE_DIR}" STREQUAL "" AND NOT EXISTS "${WAFEX_BACKEND_SOURCE_DIR}/CMakeLists.txt")
+      set(WAFEX_BACKEND_SOURCE_DIR "${WASM64_BACKEND_SOURCE_DIR}" CACHE PATH "WebAssembly JIT backend source directory" FORCE)
+    endif()
+    if (NOT EXISTS "${WAFEX_BACKEND_SOURCE_DIR}/CMakeLists.txt")
+      message(FATAL_ERROR "WAFEX_BACKEND_SOURCE_DIR does not contain the wafex JIT backend")
     endif()
 
     # Pass the real FEX headers into the backend before its interface targets
     # are created. Its standalone compatibility headers and tests stay disabled.
-    set(WASM64_BACKEND_STANDALONE OFF)
+    set(WAFEX_STANDALONE OFF)
     set(BUILD_TESTS OFF)
-    set(WASM64_FEXCORE_INCLUDE_DIRS
+    set(WAFEX_FEXCORE_INCLUDE_DIRS
       "${CMAKE_CURRENT_SOURCE_DIR}/FEXCore/Source"
       "${CMAKE_CURRENT_SOURCE_DIR}/FEXCore/include"
       "${CMAKE_BINARY_DIR}/include")
-    add_subdirectory("${WASM64_BACKEND_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/wasm64-backend" EXCLUDE_FROM_ALL)
+    add_subdirectory("${WAFEX_BACKEND_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/wasm64-backend" EXCLUDE_FROM_ALL)
   endif()
 
   foreach(_wafex_target IN ITEMS
@@ -779,7 +786,9 @@ if (ARCHITECTURE_wasm64)
 endif()
 
 if (NOT FEX_EXTRA_IR_JSON)
-  if (DEFINED WASM64_BACKEND_SOURCE_DIR AND EXISTS "${WASM64_BACKEND_SOURCE_DIR}/Source/Interface/IR/WasmIR.json")
+  if (DEFINED WAFEX_BACKEND_SOURCE_DIR AND EXISTS "${WAFEX_BACKEND_SOURCE_DIR}/Source/Interface/IR/WasmIR.json")
+    set(FEX_EXTRA_IR_JSON "${WAFEX_BACKEND_SOURCE_DIR}/Source/Interface/IR/WasmIR.json" CACHE STRING "Extra IR JSON files" FORCE)
+  elseif (DEFINED WASM64_BACKEND_SOURCE_DIR AND EXISTS "${WASM64_BACKEND_SOURCE_DIR}/Source/Interface/IR/WasmIR.json")
     set(FEX_EXTRA_IR_JSON "${WASM64_BACKEND_SOURCE_DIR}/Source/Interface/IR/WasmIR.json" CACHE STRING "Extra IR JSON files" FORCE)
   elseif (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../Source/Interface/IR/WasmIR.json")
     set(FEX_EXTRA_IR_JSON "${CMAKE_CURRENT_SOURCE_DIR}/../../Source/Interface/IR/WasmIR.json" CACHE STRING "Extra IR JSON files" FORCE)

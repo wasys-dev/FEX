@@ -99,7 +99,7 @@ endif()
 set(DEFINES)
 
 if (ARCHITECTURE_wasm64)
-  list(APPEND DEFINES -DJIT_WASM64=1 -DWASM64_MAX_MEMORY_PAGES=${WASM64_MAX_MEMORY_PAGES})
+  list(APPEND DEFINES -DJIT_WASM64=1 -DWAFEX_MAX_MEMORY_PAGES=${WAFEX_MAX_MEMORY_PAGES} -DWASM64_MAX_MEMORY_PAGES=${WAFEX_MAX_MEMORY_PAGES})
 else()
   list(APPEND DEFINES -DJIT_ARM64)
 endif()
@@ -304,7 +304,7 @@ function(AddObject Name)
   target_link_libraries(${Name} PRIVATE FEXCore_Base)
   if (ARCHITECTURE_wasm64)
     target_link_libraries(${Name} PRIVATE WafexBackendSources)
-    wasm64_configure_runtime_sources(${Name})
+    wafex_configure_runtime_sources(${Name})
   endif()
   target_compile_options(${Name} PRIVATE ${FEX_TUNE_COMPILE_FLAGS})
   AddDefaultOptionsToTarget(${Name})
@@ -317,7 +317,8 @@ function(AddLibrary Name Type)
     # Consumers of the Wasm loader headers must select the same address-space
     # representation as the backend, including tools without runtime exports.
     target_compile_definitions(${Name} INTERFACE
-      WASM64_SOFTWARE_MAPPINGS=$<BOOL:${WASM64_SOFTWARE_MAPPINGS}>)
+      WAFEX_SOFTWARE_MAPPINGS=$<BOOL:${WAFEX_SOFTWARE_MAPPINGS}>
+      WASM64_SOFTWARE_MAPPINGS=$<BOOL:${WAFEX_SOFTWARE_MAPPINGS}>)
   endif()
 
   # During generation of the import library (dll.a), MinGW needs some extra

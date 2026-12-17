@@ -102,8 +102,10 @@ target_link_libraries(LinuxEmulation PRIVATE
 target_link_libraries(LinuxEmulation INTERFACE FEXCore)
 if (ARCHITECTURE_wasm64)
   target_link_libraries(LinuxEmulation PRIVATE WafexCodeRuntime WafexLinuxRuntimeSources)
-  wasm64_configure_runtime_sources(LinuxEmulation)
-  target_compile_definitions(LinuxEmulation PRIVATE WASM64_MAX_MEMORY_PAGES=${WASM64_MAX_MEMORY_PAGES})
+  wafex_configure_runtime_sources(LinuxEmulation)
+  target_compile_definitions(LinuxEmulation PRIVATE
+    WAFEX_MAX_MEMORY_PAGES=${WAFEX_MAX_MEMORY_PAGES}
+    WASM64_MAX_MEMORY_PAGES=${WAFEX_MAX_MEMORY_PAGES})
 endif()
 
 set(HEADERS_TO_VERIFY

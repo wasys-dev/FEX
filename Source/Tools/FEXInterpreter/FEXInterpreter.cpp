@@ -695,6 +695,19 @@ int main(int argc, char** argv, char** const envp) {
   // Pull RIP and stack pointer from loader and set the thread data to it.
   ParentThread->Thread->CurrentFrame->State.rip = Loader.DefaultRIP();
   ParentThread->Thread->CurrentFrame->State.gregs[FEXCore::X86State::REG_RSP] = Loader.GetStackPointer();
+  const auto GuestArch = Loader.GetGuestArch();
+  ParentThread->Thread->CurrentFrame->State.GuestExt.GuestArchTag = static_cast<uint32_t>(GuestArch);
+  if (GuestArch == FEXCore::GuestArch::Arm64) {
+    ParentThread->Thread->CurrentFrame->State.GuestExt.ExtGPR[15] = Loader.GetStackPointer();
+  } else if (GuestArch == FEXCore::GuestArch::Arm32) {
+    ParentThread->Thread->CurrentFrame->State.gregs[13] = Loader.GetStackPointer();
+    if ((Loader.DefaultRIP() & 1ULL) != 0) {
+      ParentThread->Thread->CurrentFrame->State.GuestExt.ModeFlags |= 1U;
+      ParentThread->Thread->CurrentFrame->State.rip &= ~1ULL;
+    }
+  } else if (GuestArch == FEXCore::GuestArch::RiscV64 || GuestArch == FEXCore::GuestArch::RiscV32) {
+    ParentThread->Thread->CurrentFrame->State.gregs[2] = Loader.GetStackPointer();
+  }
 
   // Close the loader FDs after everything has been parsed and mapped.
   Loader.CloseFDs();
