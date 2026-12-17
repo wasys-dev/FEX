@@ -43,6 +43,7 @@ ArmTerm ClassifyArm32(const uint8_t* Code, size_t CodeSize, uint64_t BasePC, uin
       T.IsTerm = true;
       T.HasTarget = true;
       T.HasFallthrough = (Cond != 0xEu);
+      T.IsCall = (Insn & 0x01000000u) != 0u;
       T.TargetPC = static_cast<uint64_t>(static_cast<uint32_t>(PC + 8 + Off));
       return T;
     }
@@ -106,7 +107,7 @@ ArmTerm ClassifyArm32(const uint8_t* Code, size_t CodeSize, uint64_t BasePC, uin
       uint32_t J1 = (Hw2 >> 13) & 1u, J2 = (Hw2 >> 11) & 1u;
       uint32_t I1 = ~(J1 ^ S) & 1u, I2 = ~(J2 ^ S) & 1u;
       int32_t Off = SignExtend32((S << 24) | (I1 << 23) | (I2 << 22) | ((Hw1 & 0x3FFu) << 12) | ((Hw2 & 0x7FFu) << 1), 25);
-      T.IsTerm = true; T.HasTarget = true;
+      T.IsTerm = true; T.HasTarget = true; T.IsCall = true;
       T.TargetPC = static_cast<uint64_t>(static_cast<uint32_t>(PC + 4 + Off));
       return T;
     }

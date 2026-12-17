@@ -61,6 +61,7 @@ struct ArmTerm {
   bool IsTerm {false};
   bool HasTarget {false};
   bool HasFallthrough {false};
+  bool IsCall {false};
   uint64_t TargetPC {0};
 };
 

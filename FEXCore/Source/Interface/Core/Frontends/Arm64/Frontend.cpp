@@ -15,8 +15,10 @@ std::vector<uint64_t> DiscoverA64Blocks(const uint8_t* Code,
                                         uint32_t MaxInstructions) {
   std::set<uint64_t> BlockStarts;
   std::queue<uint64_t> Work;
+  const uint64_t MinDiscoveryPC = EntryPC >= 512ULL ? (EntryPC - 512ULL) : 0ULL;
+  const uint64_t MaxDiscoveryPC = EntryPC + 8192ULL;
   auto AddStart = [&](uint64_t PC) {
-    if (PC >= EntryPC && PC <= EntryPC + 8192ULL && PC >= BasePC && PC + 4 <= BasePC + CodeSize && (PC & 3u) == 0) {
+    if (PC >= MinDiscoveryPC && PC <= MaxDiscoveryPC && PC >= BasePC && PC + 4 <= BasePC + CodeSize && (PC & 3u) == 0) {
       if (BlockStarts.insert(PC).second) {
         Work.push(PC);
       }

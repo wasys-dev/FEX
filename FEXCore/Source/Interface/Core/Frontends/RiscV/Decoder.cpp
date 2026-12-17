@@ -18,7 +18,7 @@ RVTerm ClassifyRV(const uint8_t* Code, size_t CodeSize, uint64_t BasePC, uint64_
           (((Low >> 12) & 1u) << 11) | (((Low >> 11) & 1u) << 4) | (((Low >> 9) & 3u) << 8) |
           (((Low >> 8) & 1u) << 10) | (((Low >> 7) & 1u) << 6) | (((Low >> 6) & 1u) << 7) |
           (((Low >> 3) & 7u) << 1) | (((Low >> 2) & 1u) << 5);
-      T.IsTerm = true; T.HasTarget = true;
+      T.IsTerm = true; T.HasTarget = true; T.IsCall = (Funct3 == 1u);
       T.TargetPC = PC + static_cast<uint64_t>(SignExtend(Imm, 12));
       return T;
     }
@@ -44,7 +44,8 @@ RVTerm ClassifyRV(const uint8_t* Code, size_t CodeSize, uint64_t BasePC, uint64_
   if (Opcode == 0x6Fu) { // JAL
     uint32_t Imm = (((Insn >> 31) & 1u) << 20) | (((Insn >> 12) & 0xFFu) << 12) |
                    (((Insn >> 20) & 1u) << 11) | (((Insn >> 21) & 0x3FFu) << 1);
-    T.IsTerm = true; T.HasTarget = true;
+    uint32_t Rd = (Insn >> 7) & 0x1Fu;
+    T.IsTerm = true; T.HasTarget = true; T.IsCall = (Rd != 0u);
     T.TargetPC = PC + static_cast<uint64_t>(SignExtend(Imm, 21));
     return T;
   }
