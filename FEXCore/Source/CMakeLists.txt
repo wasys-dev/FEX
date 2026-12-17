@@ -65,7 +65,7 @@ include(Interface/Core/Frontends/CMakeLists.txt)
 
 if (ARCHITECTURE_wasm64)
   # Wasm backend sources are provided by the private prototype's
-  # Wasm64BackendSources interface target in AddObject below.
+  # WafexBackendSources interface target in AddObject below.
 else()
   # Keep the original ARM JIT sources in every non-wasm build. In particular,
   # x86 host debug builds use these sources to validate generated ARM code.
