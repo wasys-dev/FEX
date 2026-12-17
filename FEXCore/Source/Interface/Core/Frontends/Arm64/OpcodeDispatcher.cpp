@@ -85,15 +85,19 @@ static bool EmitArm64NonTermInsn(IREmitter& Emitter, IRBlockBuilder& B, uint32_t
           uint32_t Rd = Insn & 31u;
           OpSize Sz = Sf ? OpSize::i64Bit : OpSize::i32Bit;
           Ref Src1 = B.ReadGPR(Rn, Sz, false); // SP allowed
-          Ref Src2 = B.Const(Sz, Imm);
           if (SetFlags && Rd == 31u) {
+            Ref Src2 = B.Const(Sz, Imm);
             if (Sub) Emitter._SubNZCV(Sz, Src1, Src2);
             else Emitter._AddNZCV(Sz, Src1, Src2);
           } else if (SetFlags) {
+            Ref Src2 = B.Const(Sz, Imm);
             Ref Res = Sub ? Emitter._SubWithFlags(Sz, Src1, Src2).Node
                           : Emitter._AddWithFlags(Sz, Src1, Src2).Node;
             B.WriteGPR(Rd, Res, Sz, true);
+          } else if (Imm == 0) {
+            B.WriteGPR(Rd, Src1, Sz, false);
           } else {
+            Ref Src2 = B.Const(Sz, Imm);
             Ref Res = Sub ? Emitter._Sub(Sz, Src1, Src2).Node
                           : Emitter._Add(Sz, Src1, Src2).Node;
             B.WriteGPR(Rd, Res, Sz, false);
@@ -220,49 +224,90 @@ static bool EmitArm64NonTermInsn(IREmitter& Emitter, IRBlockBuilder& B, uint32_t
           uint32_t Shift = (Insn >> 22) & 3u;
           bool N = (Insn >> 21) & 1u;
           uint32_t Imm6 = (Insn >> 10) & 0x3Fu;
-          Ref S1 = B.ReadGPR(Rn, Sz, true);
-          Ref S2 = B.ReadGPR(Rm, Sz, true);
-          if (Imm6 != 0) {
-            Ref ShAmt = B.Const(Sz, Imm6);
-            S2 = (Shift == 0u) ? Emitter._Lshl(Sz, S2, ShAmt).Node
-               : (Shift == 1u) ? Emitter._Lshr(Sz, S2, ShAmt).Node
-               : (Shift == 2u) ? Emitter._Ashr(Sz, S2, ShAmt).Node
-                               : Emitter._Ror(Sz, S2, ShAmt).Node;
-          }
-          if (N) S2 = Emitter._Not(Sz, S2).Node;
-          if (Opc == 3u) { // ANDS / BICS
-            if (Rd == 31u) Emitter._TestNZ(Sz, S1, S2);
-            else B.WriteGPR(Rd, Emitter._AndWithFlags(Sz, S1, S2).Node, Sz, true);
-          } else {
-            Ref Res = (Opc == 0u) ? Emitter._And(Sz, S1, S2).Node
-                    : (Opc == 1u) ? Emitter._Or(Sz, S1, S2).Node
-                                  : Emitter._Xor(Sz, S1, S2).Node;
+          const uint32_t MaxShift = Sf ? 64u : 32u;
+          if (Opc == 1u && !N && Imm6 == 0u && Rn == 31u) { // MOV Xd, Xm / MOV Wd, Wm
+            B.WriteGPR(Rd, B.ReadGPR(Rm, Sz, true), Sz, true);
+          } else if (Opc == 1u && N && Rn == 31u) { // MVN Xd, Xm (shifted)
+            Ref S2 = B.ReadGPR(Rm, Sz, true);
+            if (Imm6 != 0) {
+              Ref ShAmt = B.Const(Sz, Imm6);
+              S2 = (Shift == 0u) ? Emitter._Lshl(Sz, S2, ShAmt).Node
+                 : (Shift == 1u) ? Emitter._Lshr(Sz, S2, ShAmt).Node
+                 : (Shift == 2u) ? Emitter._Ashr(Sz, S2, ShAmt).Node
+                                 : Emitter._Ror(Sz, S2, ShAmt).Node;
+            }
+            B.WriteGPR(Rd, Emitter._Not(Sz, S2).Node, Sz, true);
+          } else if (Opc == 0u && N && Imm6 == 0u) { // BIC Xd, Xn, Xm
+            B.WriteGPR(Rd, Emitter._Andn(Sz, B.ReadGPR(Rn, Sz, true), B.ReadGPR(Rm, Sz, true)).Node, Sz, true);
+          } else if (Opc == 1u && !N && Rn != 31u && Imm6 != 0u && Imm6 < MaxShift && (Shift == 0u || Shift == 1u)) {
+            Ref S1 = B.ReadGPR(Rn, Sz, true);
+            Ref S2 = B.ReadGPR(Rm, Sz, true);
+            Ref Res = (Shift == 0u) ? Emitter._Orlshl(Sz, S1, S2, static_cast<uint8_t>(Imm6)).Node
+                                    : Emitter._Orlshr(Sz, S1, S2, static_cast<uint8_t>(Imm6)).Node;
             B.WriteGPR(Rd, Res, Sz, true);
+          } else {
+            Ref S1 = B.ReadGPR(Rn, Sz, true);
+            Ref S2 = B.ReadGPR(Rm, Sz, true);
+            if (Imm6 != 0) {
+              Ref ShAmt = B.Const(Sz, Imm6);
+              S2 = (Shift == 0u) ? Emitter._Lshl(Sz, S2, ShAmt).Node
+                 : (Shift == 1u) ? Emitter._Lshr(Sz, S2, ShAmt).Node
+                 : (Shift == 2u) ? Emitter._Ashr(Sz, S2, ShAmt).Node
+                                 : Emitter._Ror(Sz, S2, ShAmt).Node;
+            }
+            if (N) S2 = Emitter._Not(Sz, S2).Node;
+            if (Opc == 3u) { // ANDS / BICS
+              if (Rd == 31u) Emitter._TestNZ(Sz, S1, S2);
+              else B.WriteGPR(Rd, Emitter._AndWithFlags(Sz, S1, S2).Node, Sz, true);
+            } else {
+              Ref Res = (Opc == 0u) ? Emitter._And(Sz, S1, S2).Node
+                      : (Opc == 1u) ? Emitter._Or(Sz, S1, S2).Node
+                                    : Emitter._Xor(Sz, S1, S2).Node;
+              B.WriteGPR(Rd, Res, Sz, true);
+            }
           }
         } else if (Op1 == 0u && (Op2 & 0x9u) == 0x8u) { // Add/Sub (shifted register)
           bool Sub = (Insn >> 30) & 1u;
           bool SetFlags = (Insn >> 29) & 1u;
           uint32_t Shift = (Insn >> 22) & 3u;
           uint32_t Imm6 = (Insn >> 10) & 0x3Fu;
-          Ref S1 = B.ReadGPR(Rn, Sz, true);
-          Ref S2 = B.ReadGPR(Rm, Sz, true);
-          if (Imm6 != 0) {
-            Ref ShAmt = B.Const(Sz, Imm6);
-            S2 = (Shift == 0u) ? Emitter._Lshl(Sz, S2, ShAmt).Node
-               : (Shift == 1u) ? Emitter._Lshr(Sz, S2, ShAmt).Node
-                               : Emitter._Ashr(Sz, S2, ShAmt).Node;
-          }
-          if (SetFlags && Rd == 31u) {
-            if (Sub) Emitter._SubNZCV(Sz, S1, S2);
-            else Emitter._AddNZCV(Sz, S1, S2);
-          } else if (SetFlags) {
-            Ref Res = Sub ? Emitter._SubWithFlags(Sz, S1, S2).Node
-                          : Emitter._AddWithFlags(Sz, S1, S2).Node;
+          const uint32_t MaxShift = Sf ? 64u : 32u;
+          if (!SetFlags && Sub && Imm6 == 0u && Rn == 31u) { // NEG Xd, Xm
+            B.WriteGPR(Rd, Emitter._Neg(Sz, B.ReadGPR(Rm, Sz, true)).Node, Sz, true);
+          } else if (!SetFlags && !Sub && Rm == 31u) { // ADD Xd, Xn, XZR
+            B.WriteGPR(Rd, B.ReadGPR(Rn, Sz, true), Sz, true);
+          } else if (!SetFlags && !Sub && Imm6 == 0u && Rn == 31u) { // ADD Xd, XZR, Xm
+            B.WriteGPR(Rd, B.ReadGPR(Rm, Sz, true), Sz, true);
+          } else if (!SetFlags && Imm6 != 0u && Imm6 < MaxShift && Shift <= 2u) {
+            Ref S1 = B.ReadGPR(Rn, Sz, true);
+            Ref S2 = B.ReadGPR(Rm, Sz, true);
+            ShiftType ShType = (Shift == 0u) ? ShiftType::LSL
+                             : (Shift == 1u) ? ShiftType::LSR
+                                             : ShiftType::ASR;
+            Ref Res = Sub ? Emitter._SubShift(Sz, S1, S2, ShType, static_cast<uint8_t>(Imm6)).Node
+                          : Emitter._AddShift(Sz, S1, S2, ShType, static_cast<uint8_t>(Imm6)).Node;
             B.WriteGPR(Rd, Res, Sz, true);
           } else {
-            Ref Res = Sub ? Emitter._Sub(Sz, S1, S2).Node
-                          : Emitter._Add(Sz, S1, S2).Node;
-            B.WriteGPR(Rd, Res, Sz, true);
+            Ref S1 = B.ReadGPR(Rn, Sz, true);
+            Ref S2 = B.ReadGPR(Rm, Sz, true);
+            if (Imm6 != 0) {
+              Ref ShAmt = B.Const(Sz, Imm6);
+              S2 = (Shift == 0u) ? Emitter._Lshl(Sz, S2, ShAmt).Node
+                 : (Shift == 1u) ? Emitter._Lshr(Sz, S2, ShAmt).Node
+                                 : Emitter._Ashr(Sz, S2, ShAmt).Node;
+            }
+            if (SetFlags && Rd == 31u) {
+              if (Sub) Emitter._SubNZCV(Sz, S1, S2);
+              else Emitter._AddNZCV(Sz, S1, S2);
+            } else if (SetFlags) {
+              Ref Res = Sub ? Emitter._SubWithFlags(Sz, S1, S2).Node
+                            : Emitter._AddWithFlags(Sz, S1, S2).Node;
+              B.WriteGPR(Rd, Res, Sz, true);
+            } else {
+              Ref Res = Sub ? Emitter._Sub(Sz, S1, S2).Node
+                            : Emitter._Add(Sz, S1, S2).Node;
+              B.WriteGPR(Rd, Res, Sz, true);
+            }
           }
         } else if (Op1 == 0u && (Op2 & 0x9u) == 0x9u) { // Add/Sub (extended register)
           bool Sub = (Insn >> 30) & 1u;
