@@ -239,7 +239,7 @@ struct alignas(64) CPUState {
 
   // Extended guest state for non-x86 frontends (Arm64, Arm32, RiscV64, RiscV32).
   // Appended at the tail of CPUState so all architectural x86 offsets stay unchanged.
-  struct MultiArchState {
+  struct GuestExtState {
     alignas(16) uint64_t ExtGPR[16] {};    // Architectural GPR[16..31]
     alignas(16) uint64_t ExtVec[16][2] {}; // Architectural Vec[16..31]
     uint64_t TPIDR {};
@@ -251,7 +251,7 @@ struct alignas(64) CPUState {
     uint32_t GuestArchTag {};
     uint32_t ModeFlags {};
   };
-  MultiArchState MultiArch {};
+  GuestExtState GuestExt {};
 
   // PF/AF are statically mapped as-if they were r16/r17 (which do not exist in
   // x86 otherwise). This allows a straightforward mapping for SRA.
