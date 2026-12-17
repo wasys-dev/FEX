@@ -196,8 +196,59 @@ bool EmitArm32RegionToIR(IREmitter& Emitter,
           Terminated = true;
           break;
         }
+        // CLZ
+        if ((Insn & 0x0FFF0FF0u) == 0x016F0F10u) {
+          uint32_t Rd = (Insn >> 12) & 0xFu;
+          uint32_t Rm = Insn & 0xFu;
+          Ref S1 = B.ReadGPR(Rm, Sz);
+          Ref Msb = Emitter._FindMSB(Sz, S1).Node;
+          Ref Clz = Emitter._Sub(Sz, B.Const32(31u), Msb).Node;
+          B.WriteGPR(Rd, Emitter._Select(Sz, Sz, CondClass::EQ, S1, B.Zero(Sz), B.Const32(32u), Clz).Node, Sz);
+        }
+        // LDREX / STREX
+        else if ((Insn & 0x0FF00FF0u) == 0x01900F90u) { // LDREX
+          uint32_t Rn = (Insn >> 16) & 0xFu;
+          uint32_t Rt = (Insn >> 12) & 0xFu;
+          Emitter._Fence(FenceType::LoadStore);
+          B.WriteGPR(Rt, Emitter._LoadMem(RegClass::GPR, Sz, B.ReadGPR(Rn, Sz), Emitter.Invalid(), Sz, MemOffsetType::SXTX, 1).Node, Sz);
+        } else if ((Insn & 0x0FF00FF0u) == 0x01800F90u) { // STREX
+          uint32_t Rn = (Insn >> 16) & 0xFu;
+          uint32_t Rd = (Insn >> 12) & 0xFu;
+          uint32_t Rt = Insn & 0xFu;
+          Emitter._Fence(FenceType::LoadStore);
+          Emitter._StoreMem(RegClass::GPR, Sz, B.ReadGPR(Rt, Sz), B.ReadGPR(Rn, Sz), Emitter.Invalid(), Sz, MemOffsetType::SXTX, 1);
+          Emitter._Fence(FenceType::LoadStore);
+          B.WriteGPR(Rd, B.Zero(Sz), Sz);
+        }
+        // UBFX / SBFX
+        else if ((Insn & 0x0FA00070u) == 0x07A00050u) {
+          bool IsUnsigned = (Insn >> 22) & 1u;
+          uint32_t WidthM1 = (Insn >> 16) & 0x1Fu;
+          uint32_t Rd = (Insn >> 12) & 0xFu;
+          uint32_t Lsb = (Insn >> 7) & 0x1Fu;
+          uint32_t Rn = Insn & 0xFu;
+          Ref S1 = B.ReadGPR(Rn, Sz);
+          Ref Res = IsUnsigned ? Emitter._Bfe(Sz, WidthM1 + 1u, Lsb, S1).Node
+                               : Emitter._Sbfe(Sz, WidthM1 + 1u, Lsb, S1).Node;
+          B.WriteGPR(Rd, Res, Sz);
+        }
+        // UMULL / SMULL
+        else if ((Insn & 0x0FA000F0u) == 0x00800090u) {
+          bool IsSigned = (Insn >> 22) & 1u;
+          uint32_t RdHi = (Insn >> 16) & 0xFu;
+          uint32_t RdLo = (Insn >> 12) & 0xFu;
+          uint32_t Rm = (Insn >> 8) & 0xFu;
+          uint32_t Rn = Insn & 0xFu;
+          Ref S1 = IsSigned ? Emitter._Sbfe(OpSize::i64Bit, 32, 0, B.ReadGPR(Rn, Sz)).Node
+                            : Emitter._Bfe(OpSize::i64Bit, 32, 0, B.ReadGPR(Rn, Sz)).Node;
+          Ref S2 = IsSigned ? Emitter._Sbfe(OpSize::i64Bit, 32, 0, B.ReadGPR(Rm, Sz)).Node
+                            : Emitter._Bfe(OpSize::i64Bit, 32, 0, B.ReadGPR(Rm, Sz)).Node;
+          Ref Prod64 = Emitter._Mul(OpSize::i64Bit, S1, S2).Node;
+          B.WriteGPR(RdLo, Emitter._Trunc(OpSize::i32Bit, Prod64).Node, Sz);
+          B.WriteGPR(RdHi, Emitter._Trunc(OpSize::i32Bit, Emitter._Lshr(OpSize::i64Bit, Prod64, B.Const64(32)).Node).Node, Sz);
+        }
         // MOVW / MOVT
-        if ((Insn & 0x0FB00000u) == 0x03000000u) {
+        else if ((Insn & 0x0FB00000u) == 0x03000000u) {
           bool IsMovt = (Insn >> 22) & 1u;
           uint32_t Rd = (Insn >> 12) & 0xFu;
           uint32_t Imm16 = (((Insn >> 16) & 0xFu) << 12) | (Insn & 0xFFFu);

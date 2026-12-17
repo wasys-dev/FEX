@@ -314,7 +314,7 @@ bool EmitRiscVRegionToIR(IREmitter& Emitter,
           if (Res) WriteRV(B, Rd, Res, OpSz);
           break;
         }
-        case 0x2Fu: { // AMO (Atomics)
+        case 0x2Fu: { // AMO (Atomics + LR/SC)
           OpSize MemSz = (Funct3 == 3u) ? OpSize::i64Bit : OpSize::i32Bit;
           uint32_t Funct5 = (Insn >> 27) & 0x1Fu;
           Ref Addr = ReadRV(B, Rs1, XLen);
@@ -322,10 +322,50 @@ bool EmitRiscVRegionToIR(IREmitter& Emitter,
           Ref Old = nullptr;
           if (Funct5 == 0x00u) Old = Emitter._AtomicFetchAdd(MemSz, Val, Addr).Node;
           else if (Funct5 == 0x01u) Old = Emitter._AtomicSwap(MemSz, Val, Addr).Node;
-          else if (Funct5 == 0x04u) Old = Emitter._AtomicFetchXor(MemSz, Val, Addr).Node;
+          else if (Funct5 == 0x02u) { // LR.W / LR.D
+            Emitter._Fence(FenceType::LoadStore);
+            Old = Emitter._LoadMem(RegClass::GPR, MemSz, Addr, Emitter.Invalid(), MemSz, MemOffsetType::SXTX, 1).Node;
+          } else if (Funct5 == 0x03u) { // SC.W / SC.D
+            Emitter._Fence(FenceType::LoadStore);
+            Emitter._StoreMem(RegClass::GPR, MemSz, Val, Addr, Emitter.Invalid(), MemSz, MemOffsetType::SXTX, 1);
+            Emitter._Fence(FenceType::LoadStore);
+            Old = B.Zero(MemSz);
+          } else if (Funct5 == 0x04u) Old = Emitter._AtomicFetchXor(MemSz, Val, Addr).Node;
           else if (Funct5 == 0x08u) Old = Emitter._AtomicFetchOr(MemSz, Val, Addr).Node;
           else if (Funct5 == 0x0Cu) Old = Emitter._AtomicFetchAnd(MemSz, Val, Addr).Node;
           if (Old) WriteRV(B, Rd, Old, MemSz);
+          break;
+        }
+        case 0x07u: { // FLW / FLD
+          OpSize MemSz = (Funct3 == 3u) ? OpSize::i64Bit : OpSize::i32Bit;
+          int64_t Imm = SignExtend(Insn >> 20, 12);
+          Ref Addr = Emitter._Add(XLen, ReadRV(B, Rs1, XLen), B.Const(XLen, static_cast<uint64_t>(Imm))).Node;
+          B.WriteVec(Rd, Emitter._LoadMem(RegClass::FPR, MemSz, Addr, Emitter.Invalid(), MemSz, MemOffsetType::SXTX, 1).Node);
+          break;
+        }
+        case 0x27u: { // FSW / FSD
+          OpSize MemSz = (Funct3 == 3u) ? OpSize::i64Bit : OpSize::i32Bit;
+          uint32_t Imm = (((Insn >> 25) & 0x7Fu) << 5) | ((Insn >> 7) & 0x1Fu);
+          Ref Addr = Emitter._Add(XLen, ReadRV(B, Rs1, XLen), B.Const(XLen, static_cast<uint64_t>(SignExtend(Imm, 12)))).Node;
+          Emitter._StoreMem(RegClass::FPR, MemSz, B.ReadVec(Rs2), Addr, Emitter.Invalid(), MemSz, MemOffsetType::SXTX, 1);
+          break;
+        }
+        case 0x53u: { // OP-FP (F/D)
+          uint32_t Fmt = Funct7 & 3u;
+          OpSize FpSz = (Fmt == 1u) ? OpSize::i64Bit : OpSize::i32Bit;
+          uint32_t Top5 = Funct7 >> 2;
+          if (Fmt <= 1u) {
+            if (Top5 == 0x00u) B.WriteVec(Rd, Emitter._VFAddScalarInsert(OpSize::i128Bit, FpSz, B.ReadVec(Rs1), B.ReadVec(Rs2), true).Node);
+            else if (Top5 == 0x01u) B.WriteVec(Rd, Emitter._VFSubScalarInsert(OpSize::i128Bit, FpSz, B.ReadVec(Rs1), B.ReadVec(Rs2), true).Node);
+            else if (Top5 == 0x02u) B.WriteVec(Rd, Emitter._VFMulScalarInsert(OpSize::i128Bit, FpSz, B.ReadVec(Rs1), B.ReadVec(Rs2), true).Node);
+            else if (Top5 == 0x03u) B.WriteVec(Rd, Emitter._VFDivScalarInsert(OpSize::i128Bit, FpSz, B.ReadVec(Rs1), B.ReadVec(Rs2), true).Node);
+            else if (Top5 == 0x0Bu) B.WriteVec(Rd, Emitter._VFSqrtScalarInsert(OpSize::i128Bit, FpSz, B.ReadVec(Rs1), B.ReadVec(Rs1), true).Node);
+            else if (Top5 == 0x1Cu && Funct3 == 0u) { // FMV.X.W / FMV.X.D
+              WriteRV(B, Rd, Emitter._VExtractToGPR(OpSize::i128Bit, FpSz, B.ReadVec(Rs1), 0).Node, FpSz);
+            } else if (Top5 == 0x1Eu && Funct3 == 0u) { // FMV.W.X / FMV.D.X
+              B.WriteVec(Rd, Emitter._VInsGPR(OpSize::i128Bit, FpSz, 0, Emitter._VectorZero(OpSize::i128Bit).Node, ReadRV(B, Rs1, FpSz)).Node);
+            }
+          }
           break;
         }
         case 0x0Fu: // FENCE
