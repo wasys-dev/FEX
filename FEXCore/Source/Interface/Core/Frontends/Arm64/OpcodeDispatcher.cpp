@@ -465,12 +465,18 @@ static bool EmitArm64NonTermInsn(IREmitter& Emitter, IRBlockBuilder& B, uint32_t
           int64_t ByteOff = Imm7 * static_cast<int64_t>(Scale);
           Ref Base = B.ReadGPR(Rn, OpSize::i64Bit, false);
           Ref Addr = Base;
-          if (Type == 0u || Type == 2u || Type == 3u) {
-            Addr = (ByteOff == 0) ? Base : Emitter._Add(OpSize::i64Bit, Base, B.Const64(static_cast<uint64_t>(ByteOff))).Node;
+          Ref Off1 = Emitter.Invalid();
+          Ref Off2 = B.Const64(Scale);
+          if (Type == 0u || Type == 2u) {
+            Off1 = (ByteOff == 0) ? Emitter.Invalid() : B.Const64(static_cast<uint64_t>(ByteOff));
+            int64_t ByteOff2 = ByteOff + static_cast<int64_t>(Scale);
+            Off2 = (ByteOff2 == 0) ? Emitter.Invalid() : B.Const64(static_cast<uint64_t>(ByteOff2));
+          } else if (Type == 3u && ByteOff != 0) {
+            Addr = Emitter._Add(OpSize::i64Bit, Base, B.Const64(static_cast<uint64_t>(ByteOff))).Node;
           }
           if (IsLoad) {
-            Ref V1 = Emitter._LoadMem(RegClass::GPR, MemSz, Addr, Emitter.Invalid(), MemSz, MemOffsetType::SXTX, 1).Node;
-            Ref V2 = Emitter._LoadMem(RegClass::GPR, MemSz, Addr, B.Const64(Scale), MemSz, MemOffsetType::SXTX, 1).Node;
+            Ref V1 = Emitter._LoadMem(RegClass::GPR, MemSz, Addr, Off1, MemSz, MemOffsetType::SXTX, 1).Node;
+            Ref V2 = Emitter._LoadMem(RegClass::GPR, MemSz, Addr, Off2, MemSz, MemOffsetType::SXTX, 1).Node;
             if (SizeBits == 1u) { // LDPSW
               V1 = Emitter._Sbfe(OpSize::i64Bit, 32, 0, V1).Node;
               V2 = Emitter._Sbfe(OpSize::i64Bit, 32, 0, V2).Node;
@@ -480,12 +486,12 @@ static bool EmitArm64NonTermInsn(IREmitter& Emitter, IRBlockBuilder& B, uint32_t
           } else {
             Ref V1 = B.ReadGPR(Rt, MemSz, true);
             Ref V2 = B.ReadGPR(Rt2, MemSz, true);
-            Emitter._StoreMem(RegClass::GPR, MemSz, V1, Addr, Emitter.Invalid(), MemSz, MemOffsetType::SXTX, 1);
-            Emitter._StoreMem(RegClass::GPR, MemSz, V2, Addr, B.Const64(Scale), MemSz, MemOffsetType::SXTX, 1);
+            Emitter._StoreMem(RegClass::GPR, MemSz, V1, Addr, Off1, MemSz, MemOffsetType::SXTX, 1);
+            Emitter._StoreMem(RegClass::GPR, MemSz, V2, Addr, Off2, MemSz, MemOffsetType::SXTX, 1);
           }
-          if (Type == 1u) {
+          if (Type == 1u && ByteOff != 0) {
             B.WriteGPR(Rn, Emitter._Add(OpSize::i64Bit, Base, B.Const64(static_cast<uint64_t>(ByteOff))).Node, OpSize::i64Bit, false);
-          } else if (Type == 3u) {
+          } else if (Type == 3u && ByteOff != 0) {
             B.WriteGPR(Rn, Addr, OpSize::i64Bit, false);
           }
         }
@@ -502,21 +508,27 @@ static bool EmitArm64NonTermInsn(IREmitter& Emitter, IRBlockBuilder& B, uint32_t
           int64_t ByteOff = Imm7 * static_cast<int64_t>(Scale);
           Ref Base = B.ReadGPR(Rn, OpSize::i64Bit, false);
           Ref Addr = Base;
-          if (Type == 0u || Type == 2u || Type == 3u) {
-            Addr = (ByteOff == 0) ? Base : Emitter._Add(OpSize::i64Bit, Base, B.Const64(static_cast<uint64_t>(ByteOff))).Node;
+          Ref Off1 = Emitter.Invalid();
+          Ref Off2 = B.Const64(Scale);
+          if (Type == 0u || Type == 2u) {
+            Off1 = (ByteOff == 0) ? Emitter.Invalid() : B.Const64(static_cast<uint64_t>(ByteOff));
+            int64_t ByteOff2 = ByteOff + static_cast<int64_t>(Scale);
+            Off2 = (ByteOff2 == 0) ? Emitter.Invalid() : B.Const64(static_cast<uint64_t>(ByteOff2));
+          } else if (Type == 3u && ByteOff != 0) {
+            Addr = Emitter._Add(OpSize::i64Bit, Base, B.Const64(static_cast<uint64_t>(ByteOff))).Node;
           }
           if (IsLoad) {
-            Ref V1 = Emitter._LoadMem(RegClass::FPR, MemSz, Addr, Emitter.Invalid(), MemSz, MemOffsetType::SXTX, 1).Node;
-            Ref V2 = Emitter._LoadMem(RegClass::FPR, MemSz, Addr, B.Const64(Scale), MemSz, MemOffsetType::SXTX, 1).Node;
+            Ref V1 = Emitter._LoadMem(RegClass::FPR, MemSz, Addr, Off1, MemSz, MemOffsetType::SXTX, 1).Node;
+            Ref V2 = Emitter._LoadMem(RegClass::FPR, MemSz, Addr, Off2, MemSz, MemOffsetType::SXTX, 1).Node;
             B.WriteVec(Rt, V1);
             B.WriteVec(Rt2, V2);
           } else {
-            Emitter._StoreMem(RegClass::FPR, MemSz, B.ReadVec(Rt), Addr, Emitter.Invalid(), MemSz, MemOffsetType::SXTX, 1);
-            Emitter._StoreMem(RegClass::FPR, MemSz, B.ReadVec(Rt2), Addr, B.Const64(Scale), MemSz, MemOffsetType::SXTX, 1);
+            Emitter._StoreMem(RegClass::FPR, MemSz, B.ReadVec(Rt), Addr, Off1, MemSz, MemOffsetType::SXTX, 1);
+            Emitter._StoreMem(RegClass::FPR, MemSz, B.ReadVec(Rt2), Addr, Off2, MemSz, MemOffsetType::SXTX, 1);
           }
-          if (Type == 1u) {
+          if (Type == 1u && ByteOff != 0) {
             B.WriteGPR(Rn, Emitter._Add(OpSize::i64Bit, Base, B.Const64(static_cast<uint64_t>(ByteOff))).Node, OpSize::i64Bit, false);
-          } else if (Type == 3u) {
+          } else if (Type == 3u && ByteOff != 0) {
             B.WriteGPR(Rn, Addr, OpSize::i64Bit, false);
           }
         }
@@ -546,31 +558,46 @@ static bool EmitArm64NonTermInsn(IREmitter& Emitter, IRBlockBuilder& B, uint32_t
             bool SignExt32 = (Opc == 3u);
             Ref Base = B.ReadGPR(Rn, OpSize::i64Bit, false);
             Ref Addr = Base;
+            Ref MemOffset = Emitter.Invalid();
+            MemOffsetType MemOffType = MemOffsetType::SXTX;
+            uint8_t MemOffScale = 1u;
             bool Writeback = false;
             Ref NewBase = nullptr;
 
             if (IsUnsignedImm) {
               uint64_t Off = ((Insn >> 10) & 0xFFFu) * Scale;
-              if (Off != 0) Addr = Emitter._Add(OpSize::i64Bit, Base, B.Const64(Off)).Node;
+              if (Off != 0) MemOffset = B.Const64(Off);
             } else if (((Insn >> 21) & 1u) == 1u && ((Insn >> 10) & 3u) == 2u) { // reg offset
               uint32_t Rm = (Insn >> 16) & 31u;
               uint32_t Option = (Insn >> 13) & 7u;
               bool S = (Insn >> 12) & 1u;
-              Ref Off = B.ReadGPR(Rm, OpSize::i64Bit, true);
-              if (Option == 2u) Off = Emitter._Bfe(OpSize::i64Bit, 32, 0, Off).Node;
-              else if (Option == 6u) Off = Emitter._Sbfe(OpSize::i64Bit, 32, 0, Off).Node;
-              if (S && SizeBits > 0) Off = Emitter._Lshl(OpSize::i64Bit, Off, B.Const64(SizeBits)).Node;
-              Addr = Emitter._Add(OpSize::i64Bit, Base, Off).Node;
+              if (Rm != 31u) {
+                MemOffset = B.ReadGPR(Rm, OpSize::i64Bit, true);
+                if (Option == 2u) MemOffType = MemOffsetType::UXTW;
+                else if (Option == 6u) MemOffType = MemOffsetType::SXTW;
+                if (S && Scale > 1u) MemOffScale = static_cast<uint8_t>(Scale);
+              }
             } else {
               uint32_t Mode = (Insn >> 10) & 3u;
               int64_t Imm9 = SignExtend((Insn >> 12) & 0x1FFu, 9);
-              NewBase = Emitter._Add(OpSize::i64Bit, Base, B.Const64(static_cast<uint64_t>(Imm9))).Node;
-              if (Mode == 0u || Mode == 3u) Addr = NewBase;
-              Writeback = (Mode == 1u || Mode == 3u);
+              if (Mode == 0u || Mode == 2u) {
+                if (Imm9 != 0) MemOffset = B.Const64(static_cast<uint64_t>(Imm9));
+              } else if (Mode == 1u) {
+                if (Imm9 != 0) {
+                  NewBase = Emitter._Add(OpSize::i64Bit, Base, B.Const64(static_cast<uint64_t>(Imm9))).Node;
+                  Writeback = true;
+                }
+              } else { // Mode == 3u
+                if (Imm9 != 0) {
+                  NewBase = Emitter._Add(OpSize::i64Bit, Base, B.Const64(static_cast<uint64_t>(Imm9))).Node;
+                  Addr = NewBase;
+                  Writeback = true;
+                }
+              }
             }
 
             if (IsLoad) {
-              Ref Val = Emitter._LoadMem(RegClass::GPR, MemSz, Addr, Emitter.Invalid(), MemSz, MemOffsetType::SXTX, 1).Node;
+              Ref Val = Emitter._LoadMem(RegClass::GPR, MemSz, Addr, MemOffset, MemSz, MemOffType, MemOffScale).Node;
               OpSize DstSz = (SizeBits == 3u || SignExt64) ? OpSize::i64Bit : OpSize::i32Bit;
               if (SignExt64 || SignExt32) {
                 uint8_t W = static_cast<uint8_t>(Scale * 8u);
@@ -578,7 +605,7 @@ static bool EmitArm64NonTermInsn(IREmitter& Emitter, IRBlockBuilder& B, uint32_t
               }
               B.WriteGPR(Rt, Val, DstSz, true);
             } else {
-              Emitter._StoreMem(RegClass::GPR, MemSz, B.ReadGPR(Rt, MemSz, true), Addr, Emitter.Invalid(), MemSz, MemOffsetType::SXTX, 1);
+              Emitter._StoreMem(RegClass::GPR, MemSz, B.ReadGPR(Rt, MemSz, true), Addr, MemOffset, MemSz, MemOffType, MemOffScale);
             }
             if (Writeback && NewBase) {
               B.WriteGPR(Rn, NewBase, OpSize::i64Bit, false);
@@ -597,32 +624,47 @@ static bool EmitArm64NonTermInsn(IREmitter& Emitter, IRBlockBuilder& B, uint32_t
           bool IsLoad = (Opc & 1u) != 0u;
           Ref Base = B.ReadGPR(Rn, OpSize::i64Bit, false);
           Ref Addr = Base;
+          Ref MemOffset = Emitter.Invalid();
+          MemOffsetType MemOffType = MemOffsetType::SXTX;
+          uint8_t MemOffScale = 1u;
           bool Writeback = false;
           Ref NewBase = nullptr;
           if ((Insn >> 24) & 1u) {
             uint64_t Off = ((Insn >> 10) & 0xFFFu) * Scale;
-            if (Off != 0) Addr = Emitter._Add(OpSize::i64Bit, Base, B.Const64(Off)).Node;
+            if (Off != 0) MemOffset = B.Const64(Off);
           } else if (((Insn >> 21) & 1u) == 1u && ((Insn >> 10) & 3u) == 2u) { // reg offset
             uint32_t Rm = (Insn >> 16) & 31u;
             uint32_t Option = (Insn >> 13) & 7u;
             bool S = (Insn >> 12) & 1u;
-            Ref Off = B.ReadGPR(Rm, OpSize::i64Bit, true);
-            if (Option == 2u) Off = Emitter._Bfe(OpSize::i64Bit, 32, 0, Off).Node;
-            else if (Option == 6u) Off = Emitter._Sbfe(OpSize::i64Bit, 32, 0, Off).Node;
-            if (S && Scale > 1) Off = Emitter._Lshl(OpSize::i64Bit, Off, B.Const64(IsQ ? 4u : SizeBits)).Node;
-            Addr = Emitter._Add(OpSize::i64Bit, Base, Off).Node;
+            if (Rm != 31u) {
+              MemOffset = B.ReadGPR(Rm, OpSize::i64Bit, true);
+              if (Option == 2u) MemOffType = MemOffsetType::UXTW;
+              else if (Option == 6u) MemOffType = MemOffsetType::SXTW;
+              if (S && Scale > 1u) MemOffScale = static_cast<uint8_t>(Scale);
+            }
           } else {
             uint32_t Mode = (Insn >> 10) & 3u;
             int64_t Imm9 = SignExtend((Insn >> 12) & 0x1FFu, 9);
-            NewBase = Emitter._Add(OpSize::i64Bit, Base, B.Const64(static_cast<uint64_t>(Imm9))).Node;
-            if (Mode == 0u || Mode == 3u) Addr = NewBase;
-            Writeback = (Mode == 1u || Mode == 3u);
+            if (Mode == 0u || Mode == 2u) {
+              if (Imm9 != 0) MemOffset = B.Const64(static_cast<uint64_t>(Imm9));
+            } else if (Mode == 1u) {
+              if (Imm9 != 0) {
+                NewBase = Emitter._Add(OpSize::i64Bit, Base, B.Const64(static_cast<uint64_t>(Imm9))).Node;
+                Writeback = true;
+              }
+            } else { // Mode == 3u
+              if (Imm9 != 0) {
+                NewBase = Emitter._Add(OpSize::i64Bit, Base, B.Const64(static_cast<uint64_t>(Imm9))).Node;
+                Addr = NewBase;
+                Writeback = true;
+              }
+            }
           }
           if (IsLoad) {
-            Ref VVal = Emitter._LoadMem(RegClass::FPR, MemSz, Addr, Emitter.Invalid(), MemSz, MemOffsetType::SXTX, 1).Node;
+            Ref VVal = Emitter._LoadMem(RegClass::FPR, MemSz, Addr, MemOffset, MemSz, MemOffType, MemOffScale).Node;
             B.WriteVec(Rt, VVal);
           } else {
-            Emitter._StoreMem(RegClass::FPR, MemSz, B.ReadVec(Rt), Addr, Emitter.Invalid(), MemSz, MemOffsetType::SXTX, 1);
+            Emitter._StoreMem(RegClass::FPR, MemSz, B.ReadVec(Rt), Addr, MemOffset, MemSz, MemOffType, MemOffScale);
           }
           if (Writeback && NewBase) {
             B.WriteGPR(Rn, NewBase, OpSize::i64Bit, false);
