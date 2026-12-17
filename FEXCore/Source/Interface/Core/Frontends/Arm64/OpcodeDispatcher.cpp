@@ -550,7 +550,11 @@ bool EmitArm64RegionToIR(IREmitter& Emitter,
           if (!Opc && Op2Low == 0u) { // CSEL
             B.WriteGPR(Rd, Emitter._NZCVSelect(Sz, MapA64Cond(Cond), TVal, FVal).Node, Sz, true);
           } else if (!Opc && Op2Low == 1u) { // CSINC
-            B.WriteGPR(Rd, Emitter._NZCVSelectIncrement(Sz, MapA64Cond(Cond), TVal, FVal).Node, Sz, true);
+            if (Rn == 31u && Rm == 31u && Cond < 14u) { // CSET Rd, inv(Cond)
+              B.WriteGPR(Rd, Emitter._NZCVSelect(Sz, MapA64Cond(Cond ^ 1u), B.Const(Sz, 1), B.Const(Sz, 0)).Node, Sz, true);
+            } else {
+              B.WriteGPR(Rd, Emitter._NZCVSelectIncrement(Sz, MapA64Cond(Cond), TVal, FVal).Node, Sz, true);
+            }
           } else {
             Ref AltF = Opc ? Emitter._Neg(Sz, FVal).Node : Emitter._Not(Sz, FVal).Node;
             if (Opc && Op2Low == 0u) AltF = Emitter._Not(Sz, FVal).Node;

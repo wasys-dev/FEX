@@ -55,11 +55,11 @@ std::vector<uint64_t> DiscoverA64Blocks(const uint8_t* Code,
 
   if (BlockStarts.empty()) return {};
 
-  std::vector<uint64_t> SortedStarts(BlockStarts.begin(), BlockStarts.end());
-  auto EntryIt = std::find(SortedStarts.begin(), SortedStarts.end(), EntryPC);
-  if (EntryIt != SortedStarts.end() && EntryIt != SortedStarts.begin()) {
-    std::iter_swap(SortedStarts.begin(), EntryIt);
-  }
+  std::vector<uint64_t> SortedStarts;
+  SortedStarts.reserve(BlockStarts.size());
+  auto SplitIt = BlockStarts.lower_bound(EntryPC);
+  SortedStarts.insert(SortedStarts.end(), SplitIt, BlockStarts.end());
+  SortedStarts.insert(SortedStarts.end(), BlockStarts.begin(), SplitIt);
   return SortedStarts;
 }
 
