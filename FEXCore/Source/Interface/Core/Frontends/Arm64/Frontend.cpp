@@ -38,6 +38,10 @@ std::vector<uint64_t> DiscoverA64Blocks(const uint8_t* Code,
       if (Term.IsTerm) {
         if (Term.HasTarget) AddStart(Term.TargetPC);
         if (Term.HasFallthrough) AddStart(PC + 4);
+        if ((Insn & 0xFC000000u) == 0x94000000u &&
+            (Term.TargetPC == EntryPC || BlockStarts.count(Term.TargetPC) != 0)) {
+          AddStart(PC + 4);
+        }
         break;
       }
       PC += 4;

@@ -158,13 +158,14 @@ public:
     E_._ExitFunction(FEXCore::IR::OpSize::i64Bit, TargetNode.Node, FEXCore::IR::BranchHint::None, E_.Invalid(), E_.Invalid());
   }
 
-  void EmitDynamicExit(FEXCore::IR::Ref TargetNode) {
+  void EmitDynamicExit(FEXCore::IR::Ref TargetNode,
+                       FEXCore::IR::BranchHint Hint = FEXCore::IR::BranchHint::None) {
     FlushAll();
     auto* H = E_.ViewIR().GetOp<FEXCore::IR::IROp_Header>(TargetNode);
     if (H->Size != FEXCore::IR::OpSize::i64Bit) {
       TargetNode = E_._Bfe(FEXCore::IR::OpSize::i64Bit, 32, 0, TargetNode).Node;
     }
-    E_._ExitFunction(FEXCore::IR::OpSize::i64Bit, TargetNode, FEXCore::IR::BranchHint::None, E_.Invalid(), E_.Invalid());
+    E_._ExitFunction(FEXCore::IR::OpSize::i64Bit, TargetNode, Hint, E_.Invalid(), E_.Invalid());
   }
 
   FEXCore::IR::IREmitter& E() { return E_; }

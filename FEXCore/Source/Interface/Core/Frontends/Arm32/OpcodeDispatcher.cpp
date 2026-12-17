@@ -116,7 +116,8 @@ bool EmitArm32RegionToIR(IREmitter& Emitter,
   std::map<uint64_t, Ref> BlockMap;
   Ref LastBlock = nullptr;
   for (uint64_t BPC : SortedStarts) {
-    auto Block = Emitter.CreateCodeNode(true, static_cast<uint32_t>(BPC - EntryPC));
+    auto Block = Emitter.CreateCodeNode(BPC == EntryPC, static_cast<uint32_t>(BPC - EntryPC));
+    Block.first->GuestBlockBoundary = true;
     BlockMap[BPC] = Block.Node;
     if (LastBlock) Emitter.LinkCodeBlocks(LastBlock, Block.Node);
     LastBlock = Block.Node;

@@ -34,7 +34,8 @@ bool EmitArm64RegionToIR(IREmitter& Emitter,
   std::map<uint64_t, Ref> BlockMap;
   Ref LastBlock = nullptr;
   for (uint64_t BPC : SortedStarts) {
-    auto Block = Emitter.CreateCodeNode(true, static_cast<uint32_t>(BPC - EntryPC));
+    auto Block = Emitter.CreateCodeNode(BPC == EntryPC, static_cast<uint32_t>(BPC - EntryPC));
+    Block.first->GuestBlockBoundary = true;
     BlockMap[BPC] = Block.Node;
     if (LastBlock) Emitter.LinkCodeBlocks(LastBlock, Block.Node);
     LastBlock = Block.Node;
@@ -103,7 +104,10 @@ bool EmitArm64RegionToIR(IREmitter& Emitter,
         B.WriteGPR(30, B.Const64(PC + 4), OpSize::i64Bit);
         B.FlushAll();
         auto It = BlockMap.find(Target);
-        if (It != BlockMap.end()) {
+        auto RetIt = BlockMap.find(PC + 4);
+        if (Target == EntryPC && RetIt != BlockMap.end()) {
+          Emitter._ExitFunction(OpSize::i64Bit, B.Const64(Target), BranchHint::Call, B.Const64(PC + 4), RetIt->second);
+        } else if (It != BlockMap.end()) {
           Emitter._Jump(It->second);
         } else {
           B.EmitExit(Target);
@@ -153,7 +157,14 @@ bool EmitArm64RegionToIR(IREmitter& Emitter,
         Terminated = true;
         break;
       }
-      if ((Insn & 0xFFFFFC1Fu) == 0xD65F0000u || (Insn & 0xFFFFFC1Fu) == 0xD61F0000u) { // RET / BR
+      if ((Insn & 0xFFFFFC1Fu) == 0xD65F0000u) { // RET
+        uint32_t Rn = (Insn >> 5) & 31u;
+        Ref Target = B.ReadGPR(Rn, OpSize::i64Bit, true);
+        B.EmitDynamicExit(Target, BranchHint::Return);
+        Terminated = true;
+        break;
+      }
+      if ((Insn & 0xFFFFFC1Fu) == 0xD61F0000u) { // BR
         uint32_t Rn = (Insn >> 5) & 31u;
         Ref Target = B.ReadGPR(Rn, OpSize::i64Bit, true);
         B.EmitDynamicExit(Target);
