@@ -1415,6 +1415,7 @@ bool EmitArm64RegionToIR(IREmitter& Emitter,
   };
 
   // Phase 3: Emit FEXCore::IR for each discovered block
+  uint64_t LastRecordedPage = EntryPC & ~4095ULL;
   for (size_t Bi = 0; Bi < SortedStarts.size(); ++Bi) {
     uint64_t StartPC = SortedStarts[Bi];
     Ref BlockNode = BlockMap[StartPC];
@@ -1432,6 +1433,13 @@ bool EmitArm64RegionToIR(IREmitter& Emitter,
         B.EmitExit(PC);
         Terminated = true;
         break;
+      }
+      if (SpecHook && SpecHook->RecordCodePage) {
+        const uint64_t Page = PC & ~4095ULL;
+        if (Page != LastRecordedPage) {
+          SpecHook->RecordCodePage(SpecHook->UserData, Page);
+          LastRecordedPage = Page;
+        }
       }
 
       Emitter._GuestOpcode(static_cast<uint32_t>(PC - EntryPC));
