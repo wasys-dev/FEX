@@ -3,7 +3,7 @@
 
 #include <cstdint>
 
-namespace FEX::HLE::riscv64 {
+namespace FEX::HLE::Guest::RiscV64 {
 
 // Linux RISC-V 64-bit (asm-generic) guest syscall numbers.
 enum SyscallNumber : uint32_t {
@@ -80,4 +80,4 @@ enum SyscallNumber : uint32_t {
   NR_statx = 291,
 };
 
-} // namespace FEX::HLE::riscv64
+} // namespace FEX::HLE::Guest::RiscV64

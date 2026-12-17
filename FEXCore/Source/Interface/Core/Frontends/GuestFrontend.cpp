@@ -14,7 +14,7 @@ bool DecodeGuestRegion(FEXCore::GuestArch Arch,
                        uint32_t& OutDecodedInsns) {
   switch (Arch) {
   case FEXCore::GuestArch::Arm64:
-    return EmitAArch64RegionToIR(Emitter, Code, CodeSize, BasePC, EntryPC, MaxInstructions, OutDecodedInsns);
+    return EmitArm64RegionToIR(Emitter, Code, CodeSize, BasePC, EntryPC, MaxInstructions, OutDecodedInsns);
   case FEXCore::GuestArch::Arm32:
     return EmitArm32RegionToIR(Emitter, Code, CodeSize, BasePC, EntryPC, MaxInstructions, IsThumb, OutDecodedInsns);
   case FEXCore::GuestArch::RiscV64:

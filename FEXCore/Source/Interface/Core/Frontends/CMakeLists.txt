@@ -1,5 +1,6 @@
 list(APPEND SRCS
   Interface/Core/Frontends/GuestFrontend.cpp
+  Interface/Core/Frontends/X86/Frontend.cpp
   Interface/Core/Frontends/Arm64/Decoder.cpp
   Interface/Core/Frontends/Arm64/Frontend.cpp
   Interface/Core/Frontends/Arm64/OpcodeDispatcher.cpp

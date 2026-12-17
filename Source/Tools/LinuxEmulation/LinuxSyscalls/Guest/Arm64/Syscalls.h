@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#include "LinuxSyscalls/aarch64/SyscallNumbers.h"
+#include "LinuxSyscalls/Guest/Arm64/SyscallNumbers.h"
 
-namespace FEX::HLE::aarch64 {
+namespace FEX::HLE::Guest::Arm64 {
 
 inline constexpr const char* LookupSyscallName(uint64_t Nr) noexcept {
   switch (Nr) {
@@ -80,4 +80,4 @@ inline constexpr const char* LookupSyscallName(uint64_t Nr) noexcept {
   }
 }
 
-} // namespace FEX::HLE::aarch64
+} // namespace FEX::HLE::Guest::Arm64

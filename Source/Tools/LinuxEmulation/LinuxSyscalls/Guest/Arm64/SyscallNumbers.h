@@ -3,18 +3,18 @@
 
 #include <cstdint>
 
-namespace FEX::HLE::riscv32 {
+namespace FEX::HLE::Guest::Arm64 {
 
-// Linux RISC-V 32-bit (asm-generic time64) guest syscall numbers.
+// Linux AArch64 (asm-generic) 64-bit guest syscall numbers.
 enum SyscallNumber : uint32_t {
   NR_getcwd = 17,
   NR_dup = 23,
   NR_dup3 = 24,
-  NR_fcntl64 = 25,
+  NR_fcntl = 25,
   NR_ioctl = 29,
   NR_mkdirat = 34,
   NR_unlinkat = 35,
-  NR_ftruncate64 = 46,
+  NR_ftruncate = 46,
   NR_faccessat = 48,
   NR_chdir = 49,
   NR_fchdir = 50,
@@ -22,18 +22,25 @@ enum SyscallNumber : uint32_t {
   NR_close = 57,
   NR_pipe2 = 59,
   NR_getdents64 = 61,
-  NR_llseek = 62,
+  NR_lseek = 62,
   NR_read = 63,
   NR_write = 64,
   NR_readv = 65,
   NR_writev = 66,
   NR_pread64 = 67,
   NR_pwrite64 = 68,
+  NR_ppoll = 73,
   NR_readlinkat = 78,
+  NR_newfstatat = 79,
+  NR_fstat = 80,
   NR_exit = 93,
   NR_exit_group = 94,
   NR_set_tid_address = 96,
+  NR_futex = 98,
   NR_set_robust_list = 99,
+  NR_nanosleep = 101,
+  NR_clock_gettime = 113,
+  NR_clock_getres = 114,
   NR_sched_yield = 124,
   NR_kill = 129,
   NR_tgkill = 131,
@@ -41,6 +48,7 @@ enum SyscallNumber : uint32_t {
   NR_rt_sigprocmask = 135,
   NR_rt_sigreturn = 139,
   NR_uname = 160,
+  NR_getrlimit = 163,
   NR_getpid = 172,
   NR_getppid = 173,
   NR_getuid = 174,
@@ -61,20 +69,13 @@ enum SyscallNumber : uint32_t {
   NR_mremap = 216,
   NR_clone = 220,
   NR_execve = 221,
-  NR_mmap2 = 222,
+  NR_mmap = 222,
   NR_mprotect = 226,
   NR_madvise = 233,
-  NR_riscv_hwprobe = 258,
-  NR_riscv_flush_icache = 259,
+  NR_wait4 = 260,
   NR_prlimit64 = 261,
   NR_getrandom = 278,
   NR_statx = 291,
-  NR_clock_gettime64 = 403,
-  NR_clock_getres_time64 = 406,
-  NR_clock_nanosleep_time64 = 407,
-  NR_ppoll_time64 = 414,
-  NR_futex_time64 = 422,
-  NR_wait4 = 260,
 };
 
-} // namespace FEX::HLE::riscv32
+} // namespace FEX::HLE::Guest::Arm64

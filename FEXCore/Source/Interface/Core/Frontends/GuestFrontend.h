@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include "Interface/Core/Frontends/X86/Frontend.h"
+
 #include <FEXCore/Core/GuestArch.h>
 
 #include <cstddef>
@@ -12,7 +14,11 @@ class IREmitter;
 
 namespace FEXCore::Frontend {
 
-bool EmitAArch64RegionToIR(FEXCore::IR::IREmitter& Emitter,
+inline constexpr bool GuestArchUsesNativeX86Frontend(FEXCore::GuestArch Arch) noexcept {
+  return X86::UsesNativeX86Pipeline(Arch);
+}
+
+bool EmitArm64RegionToIR(FEXCore::IR::IREmitter& Emitter,
                            const uint8_t* Code,
                            size_t CodeSize,
                            uint64_t BasePC,

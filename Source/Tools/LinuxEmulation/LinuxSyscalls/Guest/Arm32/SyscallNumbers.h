@@ -3,7 +3,7 @@
 
 #include <cstdint>
 
-namespace FEX::HLE::arm32 {
+namespace FEX::HLE::Guest::Arm32 {
 
 // Linux ARM EABI (32-bit) guest syscall numbers.
 enum SyscallNumber : uint32_t {
@@ -77,4 +77,4 @@ enum SyscallNumber : uint32_t {
   NR_futex_time64 = 422,
 };
 
-} // namespace FEX::HLE::arm32
+} // namespace FEX::HLE::Guest::Arm32

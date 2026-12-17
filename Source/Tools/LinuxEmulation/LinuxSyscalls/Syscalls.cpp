@@ -13,7 +13,7 @@ $end_info$
 #include "Linux/Utils/ELFContainer.h"
 #include "Linux/Utils/ELFParser.h"
 
-#include "LinuxSyscalls/GuestSyscallTable.h"
+#include "LinuxSyscalls/Guest/GuestSyscallTable.h"
 #include "LinuxSyscalls/LinuxAllocator.h"
 #include "LinuxSyscalls/SignalDelegator.h"
 #include "LinuxSyscalls/Syscalls.h"

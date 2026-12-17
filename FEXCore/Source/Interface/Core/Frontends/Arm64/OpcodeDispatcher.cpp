@@ -20,7 +20,7 @@ namespace FEXCore::Frontend {
 using namespace FEXCore::IR;
 using namespace FEXCore::Frontend::Arm64;
 
-bool EmitAArch64RegionToIR(IREmitter& Emitter,
+bool EmitArm64RegionToIR(IREmitter& Emitter,
                            const uint8_t* Code,
                            size_t CodeSize,
                            uint64_t BasePC,
