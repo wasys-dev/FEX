@@ -48,7 +48,7 @@ static ELFContainer::ELFType CheckELFType(uint8_t* Data) {
       return ELFContainer::ELFType::TYPE_X86_64;
     }
     if (Header->e_machine == EM_AARCH64) {
-      return ELFContainer::ELFType::TYPE_AARCH64;
+      return ELFContainer::ELFType::TYPE_ARM64;
     }
     if (Header->e_machine == EM_RISCV) {
       return ELFContainer::ELFType::TYPE_RISCV64;

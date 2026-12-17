@@ -130,18 +130,18 @@ public:
     TYPE_NONE,
     TYPE_X86_64,
     TYPE_X86_32,
-    TYPE_AARCH64,
+    TYPE_ARM64,
     TYPE_ARM32,
     TYPE_RISCV64,
     TYPE_RISCV32,
     TYPE_OTHER_ELF,
   };
   static constexpr bool IsSupportedELFType(ELFType Type) {
-    return Type == TYPE_X86_64 || Type == TYPE_X86_32 || Type == TYPE_AARCH64 || Type == TYPE_ARM32 || Type == TYPE_RISCV64 ||
+    return Type == TYPE_X86_64 || Type == TYPE_X86_32 || Type == TYPE_ARM64 || Type == TYPE_ARM32 || Type == TYPE_RISCV64 ||
            Type == TYPE_RISCV32;
   }
   static constexpr bool Is64BitELFType(ELFType Type) {
-    return Type == TYPE_X86_64 || Type == TYPE_AARCH64 || Type == TYPE_RISCV64;
+    return Type == TYPE_X86_64 || Type == TYPE_ARM64 || Type == TYPE_RISCV64;
   }
   static constexpr bool Is32BitELFType(ELFType Type) {
     return Type == TYPE_X86_32 || Type == TYPE_ARM32 || Type == TYPE_RISCV32;

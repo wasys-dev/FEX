@@ -42,7 +42,7 @@ struct ELFParser {
     switch (type) {
     case ::ELFLoader::ELFContainer::TYPE_X86_64: return FEXCore::GuestArch::X86_64;
     case ::ELFLoader::ELFContainer::TYPE_X86_32: return FEXCore::GuestArch::X86_32;
-    case ::ELFLoader::ELFContainer::TYPE_AARCH64: return FEXCore::GuestArch::Arm64;
+    case ::ELFLoader::ELFContainer::TYPE_ARM64: return FEXCore::GuestArch::Arm64;
     case ::ELFLoader::ELFContainer::TYPE_ARM32: return FEXCore::GuestArch::Arm32;
     case ::ELFLoader::ELFContainer::TYPE_RISCV64: return FEXCore::GuestArch::RiscV64;
     case ::ELFLoader::ELFContainer::TYPE_RISCV32: return FEXCore::GuestArch::RiscV32;
@@ -164,7 +164,7 @@ struct ELFParser {
       if (ehdr.e_machine == EM_X86_64) {
         type = ::ELFLoader::ELFContainer::TYPE_X86_64;
       } else if (ehdr.e_machine == EM_AARCH64) {
-        type = ::ELFLoader::ELFContainer::TYPE_AARCH64;
+        type = ::ELFLoader::ELFContainer::TYPE_ARM64;
       } else if (ehdr.e_machine == EM_RISCV) {
         type = ::ELFLoader::ELFContainer::TYPE_RISCV64;
       } else {
