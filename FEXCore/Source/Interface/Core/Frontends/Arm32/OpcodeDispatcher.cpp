@@ -195,13 +195,54 @@ bool EmitArm32RegionToIR(IREmitter& Emitter,
           bool Link = ((Insn >> 4) & 0xFu) == 3u;
           uint32_t Rm = Insn & 0xFu;
           Ref Target = Emitter._And(Sz, B.ReadGPR(Rm, Sz), B.Const32(~1u)).Node;
-          if (Link) B.WriteGPR(14, B.Const32(static_cast<uint32_t>(PC + 4)), Sz);
-          B.EmitDynamicExit(Target);
+          if (Cond == 0xEu) {
+            if (Link) B.WriteGPR(14, B.Const32(static_cast<uint32_t>(PC + 4)), Sz);
+            B.EmitDynamicExit(Target);
+          } else {
+            B.FlushAll();
+            Ref OrigBlock = Emitter.GetCurrentBlock();
+            Ref OrigCursor = Emitter.GetWriteCursor();
+            Ref FBlk = GetOrCreateExitBlock(PC + 4);
+            Ref TBlk = Emitter.CreateCodeNode(false, 0).Node;
+            Emitter.LinkCodeBlocks(LastBlock, TBlk);
+            LastBlock = TBlk;
+            Emitter.SetCurrentCodeBlock(OrigBlock);
+            Emitter.SetWriteCursor(OrigCursor);
+            Emitter._CondJump(Emitter.Invalid(), Emitter.Invalid(), TBlk, FBlk, MapArmCond(Cond), Sz, true);
+            Emitter.SetCurrentCodeBlock(TBlk);
+            IRBlockBuilder TB(Emitter, Sz);
+            TB.ResetBlockCache();
+            Ref DynTarget = Emitter._And(Sz, TB.ReadGPR(Rm, Sz), TB.Const32(~1u)).Node;
+            if (Link) TB.WriteGPR(14, TB.Const32(static_cast<uint32_t>(PC + 4)), Sz);
+            TB.EmitDynamicExit(DynTarget);
+          }
           Terminated = true;
           break;
         }
-        // CLZ
-        if ((Insn & 0x0FFF0FF0u) == 0x016F0F10u) {
+        // UXTB / UXTH / SXTB / SXTH (Rn == 15) and UXTAB / UXTAH / SXTAB / SXTAH (Rn != 15)
+        if ((Insn & 0x0FA000F0u) == 0x06A00070u) {
+          bool IsUnsigned = (Insn >> 22) & 1u;
+          bool IsHalf = (Insn >> 20) & 1u;
+          uint32_t Rn = (Insn >> 16) & 0xFu;
+          uint32_t Rd = (Insn >> 12) & 0xFu;
+          uint32_t Rot = ((Insn >> 10) & 3u) * 8u;
+          uint32_t Rm = Insn & 0xFu;
+          Ref S1 = B.ReadGPR(Rm, Sz);
+          if (Rot != 0u) S1 = Emitter._Ror(Sz, S1, B.Const32(Rot)).Node;
+          uint8_t W = IsHalf ? 16u : 8u;
+          Ref Res = IsUnsigned ? Emitter._Bfe(Sz, W, 0, S1).Node
+                               : Emitter._Sbfe(Sz, W, 0, S1).Node;
+          if (Rn != 15u) {
+            Res = Emitter._Add(Sz, B.ReadGPR(Rn, Sz), Res).Node;
+          }
+          if (Cond == 0xEu) {
+            B.WriteGPR(Rd, Res, Sz);
+          } else {
+            B.WriteGPR(Rd, Emitter._NZCVSelect(Sz, MapArmCond(Cond), Res, B.ReadGPR(Rd, Sz)).Node, Sz);
+          }
+        } else
+          // CLZ
+          if ((Insn & 0x0FFF0FF0u) == 0x016F0F10u) {
           uint32_t Rd = (Insn >> 12) & 0xFu;
           uint32_t Rm = Insn & 0xFu;
           Ref S1 = B.ReadGPR(Rm, Sz);
@@ -350,23 +391,27 @@ bool EmitArm32RegionToIR(IREmitter& Emitter,
           uint32_t Count = static_cast<uint32_t>(__builtin_popcount(RegList));
           Ref Base = B.ReadGPR(Rn, Sz);
           int32_t StartOff = U ? (P ? 4 : 0) : (-static_cast<int32_t>(Count) * 4 + (P ? 0 : 4));
+          Ref PcVal = nullptr;
           for (uint32_t R = 0, Idx = 0; R < 16u; ++R) {
             if ((RegList & (1u << R)) == 0) continue;
             Ref Addr = Emitter._Add(Sz, Base, B.Const32(static_cast<uint32_t>(StartOff + static_cast<int32_t>(Idx) * 4))).Node;
             if (L) {
               Ref Val = Emitter._LoadMem(RegClass::GPR, Sz, Addr, Emitter.Invalid(), Sz, MemOffsetType::SXTX, 1).Node;
-              if (R == 15u) { B.EmitDynamicExit(Val); Terminated = true; }
+              if (R == 15u) { PcVal = Val; }
               else B.WriteGPR(R, Val, Sz);
             } else {
               Emitter._StoreMem(RegClass::GPR, Sz, B.ReadGPR(R, Sz), Addr, Emitter.Invalid(), Sz, MemOffsetType::SXTX, 1);
             }
             ++Idx;
           }
-          if (W && !Terminated) {
+          if (W) {
             int32_t Delta = U ? static_cast<int32_t>(Count) * 4 : -static_cast<int32_t>(Count) * 4;
             B.WriteGPR(Rn, Emitter._Add(Sz, Base, B.Const32(static_cast<uint32_t>(Delta))).Node, Sz);
           }
-          if (Terminated) break;
+          if (PcVal) {
+            B.EmitDynamicExit(Emitter._And(Sz, PcVal, B.Const32(~1u)).Node);
+            break;
+          }
         }
         PC += 4;
       } else {
