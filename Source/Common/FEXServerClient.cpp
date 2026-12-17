@@ -86,6 +86,9 @@ fextl::string GetServerRootFSLockFile() {
 }
 
 fextl::string GetTempFolder() {
+  // Steam version explicitly avoids anything other than `/tmp`.
+  // This is because pressure-vessel will override these and cause problems.
+#ifndef FEX_STEAM_SUPPORT
   const std::array<const char*, 5> Vars = {
     "XDG_RUNTIME_DIR", "TMPDIR", "TMP", "TEMP", "TEMPDIR",
   };
@@ -97,6 +100,7 @@ fextl::string GetTempFolder() {
       return Path;
     }
   }
+#endif
 
   // Fallback to `/tmp/` if no env vars are set.
   // Might not be ideal but we don't have much of a choice.
@@ -236,6 +240,11 @@ int ConnectToServer(ConnectionOption ConnectionOption) {
 
   close(SocketFD);
   return -1;
+}
+
+void UnlinkServerSocketPath() {
+  ::unlink(GetServerSocketPath(false).c_str());
+  ::unlink(GetServerSocketPath(true).c_str());
 }
 
 bool SetupClient(std::string_view InterpreterPath) {

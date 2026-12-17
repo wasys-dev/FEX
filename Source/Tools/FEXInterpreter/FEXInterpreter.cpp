@@ -65,7 +65,6 @@ $end_info$
 #include <sys/auxv.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
-#include <sys/select.h>
 #include <system_error>
 #include <thread>
 #include <unistd.h>
@@ -193,18 +192,25 @@ fextl::unique_ptr<FEX::HLE::MemAllocator> InitAllocator(bool Is64Bit) {
   FEXCore::Allocator::SetupHooks(PageSize > 0 ? PageSize : FEXCore::Utils::FEX_PAGE_SIZE);
   auto Allocator = FEX::HLE::CreatePassthroughAllocator();
 
+  // Consume the lower 4GB of memory space to ensure jemalloc can't allocate an arena from it.
+  // Otherwise an 8MB region from the lower 32-bit VA space would be taken.
+  // Usually nothing lives in the lower 32-bit space when FEX launches, so this ends up being a single range.
+  auto Ranges = FEXCore::Allocator::StealMemoryRegion(0, 0x1'0000'0000ULL);
+
   // Now that the upper 32-bit address space is blocked for future allocations,
   // exhaust all of jemalloc's remaining internal allocations that it reserved before.
   // TODO: It's unclear how reliably this exhausts those reserves
-  // TODO: This will likely consume one arena inside the 32-bit VA space.
-  //   - (HdkR): I've noticed jemalloc consuming an 8MB arena commonly.
   FEXCore::Allocator::YesIKnowImNotSupposedToUseTheGlibcAllocator glibc;
   void* data;
   do {
     data = malloc(0x1);
   } while (reinterpret_cast<uintptr_t>(data) >> 32 != 0);
-  free(data);
 
+  // Leaving the allocator, it shouldn't have been able to allocate.
+  LogMan::Throw::AFmt(data == nullptr, "32-bit allocator shouldn't have been able to allocate memory.");
+
+  // Give the memory back so the 32-bit application can allocate out of it.
+  FEXCore::Allocator::ReclaimMemoryRegion(Ranges);
   return Allocator;
 }
 
@@ -414,6 +420,8 @@ int main(int argc, char** argv, char** const envp) {
 
   int FEXFD {StealFEXFDFromEnv("FEX_EXECVEFD")};
   int FEXSeccompFD {StealFEXFDFromEnv("FEX_SECCOMPFD")};
+  const bool FEXFDPathBacked = getenv("FEX_EXECVEFD_PATH") != nullptr;
+  unsetenv("FEX_EXECVEFD_PATH");
 
 #if defined(ARCHITECTURE_wasm64)
   std::string GuestExecFilenameStorage;
@@ -464,7 +472,7 @@ int main(int argc, char** argv, char** const envp) {
   if (StallProcess) {
     while (1) {
       // Stall this process out forever
-      select(0, nullptr, nullptr, nullptr, nullptr);
+      ppoll(nullptr, 0, nullptr, nullptr);
     }
   }
 
@@ -558,9 +566,14 @@ int main(int argc, char** argv, char** const envp) {
     FEXCore::Config::Set(FEXCore::Config::CONFIG_APP_FILENAME, Program.ProgramPath);
     FEXCore::Config::Set(FEXCore::Config::CONFIG_APP_CONFIG_NAME, Program.ProgramName);
   } else if (FEXFD != -1) {
-    // Anonymous program.
-    FEXCore::Config::Set(FEXCore::Config::CONFIG_APP_FILENAME, "<Anonymous>");
-    FEXCore::Config::Set(FEXCore::Config::CONFIG_APP_CONFIG_NAME, "<Anonymous>");
+    if (FEXFDPathBacked) {
+      FEXCore::Config::Set(FEXCore::Config::CONFIG_APP_FILENAME, Program.ProgramPath);
+      FEXCore::Config::Set(FEXCore::Config::CONFIG_APP_CONFIG_NAME, Program.ProgramName);
+    } else {
+      // Anonymous program.
+      FEXCore::Config::Set(FEXCore::Config::CONFIG_APP_FILENAME, "<Anonymous>");
+      FEXCore::Config::Set(FEXCore::Config::CONFIG_APP_CONFIG_NAME, "<Anonymous>");
+    }
   } else {
     {
       char ExistsTempPath[PATH_MAX];
@@ -590,10 +603,11 @@ int main(int argc, char** argv, char** const envp) {
   bool SupportsSVE256 {};
   fextl::unique_ptr<FEXCore::Context::Context> CTX;
   {
-    auto HostFeatures = FEX::FetchHostFeatures();
+    auto HostFeatures = FEX::FetchHostFeatures(Loader.Is64BitMode());
     CTX = FEXCore::Context::Context::CreateNewContext(HostFeatures);
-    SupportsAVX = HostFeatures.SupportsAVX;
-    SupportsSVE256 = HostFeatures.SupportsSVE256;
+    CTX->SetCPUIDHostFeatures(FEX::FetchCPUFeatures().GetCPUIDFeatureRegisters());
+    SupportsAVX = HostFeatures.SupportsAVX();
+    SupportsSVE256 = HostFeatures.SupportsSVE256();
   }
 
   FEX::Kernel::Init(Loader.Is64BitMode(), CTX.get());

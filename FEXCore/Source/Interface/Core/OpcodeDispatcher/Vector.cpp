@@ -885,12 +885,15 @@ void OpDispatchBuilder::MOVMSKOpOne(OpcodeArgs) {
 }
 
 void OpDispatchBuilder::PUNPCKLOp(OpcodeArgs, IR::OpSize ElementSize) {
-  const auto Size = OpSizeFromSrc(Op);
+  const auto DstSize = OpSizeFromDst(Op);
+
+  // MMX only ever uses an m32 for the memory operand variant.
+  const auto SrcSize = (!Op->Src[0].IsGPR() && DstSize == OpSize::i64Bit) ? OpSize::i32Bit : DstSize;
 
   Ref Dest = LoadSourceFPR(Op, Op->Dest, Op->Flags);
-  Ref Src = LoadSourceFPR(Op, Op->Src[0], Op->Flags);
+  Ref Src = LoadSourceFPR_WithOpSize(Op, Op->Src[0], SrcSize, Op->Flags);
 
-  auto ALUOp = _VZip(Size, ElementSize, Dest, Src);
+  auto ALUOp = _VZip(DstSize, ElementSize, Dest, Src);
   StoreResult_WithAVXInsert(VectorOpType::SSE, RegClass::FPR, Op, ALUOp);
 }
 
@@ -1872,8 +1875,13 @@ Ref OpDispatchBuilder::SHUFOpImpl(IR::OpSize DstSize, IR::OpSize ElementSize, Re
   const uint8_t ShiftAmount = std::popcount(SelectionMask);
 
   const auto SingleLane = [&](Ref LHS, Ref RHS, uint32_t LaneShuffle) -> Ref {
+    if (LHS == RHS && ElementSize == OpSize::i32Bit) {
+      // With matching sources SHUFPS is PSHUFD: every immediate has a single-source implementation, e.g. a broadcast
+      // is one DUP instead of DUP+DUP+ZIP1, and the TBL fallback needs one table register instead of two.
+      // Compilers emit this a lot for float data, where PSHUFD would cross into the integer domain on x86.
+      return Single128Bit4ByteVectorShuffle(LHS, LaneShuffle);
+    }
     if (LHS == RHS && LaneShuffle == 0) {
-      // TODO: We can optimize significantly more shuffles when we know the sources match.
       // Special case broadcast element 0.
       return _VDupElement(DstSize, ElementSize, LHS, LaneShuffle & SelectionMask);
     }
@@ -3173,7 +3181,7 @@ void OpDispatchBuilder::XSaveOpImpl(OpcodeArgs) {
     StoreIfFlagSet(1, [this, Op] { SaveSSEState(XSaveBase(Op)); });
   }
   // AVX
-  if (CTX->HostFeatures.SupportsAVX) {
+  if (CTX->HostFeatures.SupportsAVX()) {
     StoreIfFlagSet(2, [this, Op] { std::invoke(SaveAVXStateFunc, this, XSaveBase(Op)); });
   }
 
@@ -3219,6 +3227,12 @@ void OpDispatchBuilder::SaveX87State(OpcodeArgs, Ref MemBase) {
   }
 
   { _StoreMemGPR(OpSize::i16Bit, ReconstructFSW_Helper(), MemBase, Constant(2), OpSize::i16Bit, MemOffsetType::SXTX, 1); }
+
+  {
+    auto FIPSize = Op->Flags & X86Tables::DecodeFlags::FLAG_REX_WIDENING ? OpSize::i64Bit : OpSize::i32Bit;
+    auto FIP = _LoadContextGPR(OpSize::i64Bit, offsetof(FEXCore::Core::CPUState, FIP));
+    _StoreMemGPR(FIPSize, FIP, MemBase, Constant(8), FIPSize, MemOffsetType::SXTX, 1);
+  }
 
   {
     // Abridged FTW
@@ -3336,7 +3350,7 @@ void OpDispatchBuilder::FXRStoreOp(OpcodeArgs) {
   _WasmCheckMXCSR(MXCSR);
 #endif
 
-  RestoreX87State(Mem);
+  RestoreX87State(Op, Mem);
   RestoreSSEState(Mem);
 
 #if defined(ARCHITECTURE_wasm64)
@@ -3416,7 +3430,7 @@ void OpDispatchBuilder::XRstorOpImpl(OpcodeArgs) {
 
   // x87
   {
-    RestoreIfFlagSetOrDefault(0, [this, Op] { RestoreX87State(XSaveBase(Op)); }, [this, Op] { DefaultX87State(Op); });
+    RestoreIfFlagSetOrDefault(0, [this, Op] { RestoreX87State(Op, XSaveBase(Op)); }, [this, Op] { DefaultX87State(Op); });
   }
 #if defined(ARCHITECTURE_wasm64)
   {
@@ -3448,7 +3462,7 @@ void OpDispatchBuilder::XRstorOpImpl(OpcodeArgs) {
     RestoreIfFlagSetOrDefault(1, [this, Op] { RestoreSSEState(XSaveBase(Op)); }, [this] { DefaultSSEState(); });
   }
   // AVX
-  if (CTX->HostFeatures.SupportsAVX) {
+  if (CTX->HostFeatures.SupportsAVX()) {
     RestoreIfFlagSetOrDefault(
       2, [this, Op] { std::invoke(RestoreAVXStateFunc, this, XSaveBase(Op)); }, [this] { std::invoke(DefaultAVXStateFunc, this); });
   }
@@ -3497,7 +3511,7 @@ void OpDispatchBuilder::XRstorOpImpl(OpcodeArgs) {
 #endif
 }
 
-void OpDispatchBuilder::RestoreX87State(Ref MemBase) {
+void OpDispatchBuilder::RestoreX87State(OpcodeArgs, Ref MemBase) {
   _StackForceSlow();
 
   auto NewFCW = _LoadMemGPR(OpSize::i16Bit, MemBase, OpSize::i16Bit);
@@ -3507,6 +3521,12 @@ void OpDispatchBuilder::RestoreX87State(Ref MemBase) {
   {
     auto NewFSW = _LoadMemGPR(OpSize::i16Bit, MemBase, Constant(2), OpSize::i16Bit, MemOffsetType::SXTX, 1);
     Top = ReconstructX87StateFromFSW_Helper(NewFSW);
+  }
+
+  {
+    auto FIPSize = Op->Flags & X86Tables::DecodeFlags::FLAG_REX_WIDENING ? OpSize::i64Bit : OpSize::i32Bit;
+    auto FIP = _LoadMemGPR(FIPSize, MemBase, Constant(8), FIPSize, MemOffsetType::SXTX, 1);
+    _StoreContextGPR(OpSize::i64Bit, FIP, offsetof(FEXCore::Core::CPUState, FIP));
   }
 
   {
@@ -3942,8 +3962,13 @@ Ref OpDispatchBuilder::PMADDWDOpImpl(IR::OpSize Size, Ref Src1, Ref Src2) {
     // consumes only the low 64 bits (the two architectural result lanes).
     auto MullResult = _VSMull(OpSize::i128Bit, OpSize::i16Bit, Src1, Src2);
     return _VAddP(OpSize::i128Bit, OpSize::i32Bit, MullResult, MullResult);
+  } else if (CTX->HostFeatures.SupportsSVE2_1) {
+    // SDOT 16->32 maps pretty directly here
+    auto Zeros = LoadZeroVector(Size);
+    return _VSDot2(Size, OpSize::i32Bit, Zeros, Src1, Src2);
   }
 
+  // SVE2 or earlier fallback
   auto Lower = _VSMull(Size, OpSize::i16Bit, Src1, Src2);
   auto Upper = _VSMull2(Size, OpSize::i16Bit, Src1, Src2);
 
@@ -4033,84 +4058,255 @@ void OpDispatchBuilder::VPMADDUBSWOp(OpcodeArgs) {
   StoreResultFPR(Op, Result);
 }
 
-Ref OpDispatchBuilder::VPDPBUSDOpImpl(IR::OpSize Size, Ref Acc, Ref Src1, Ref Src2, bool Saturating) {
-  // Does four 8-bit unsigned * signed byte multiplies per 32-bit element, sums them and accumulates in to the destination
-
-  // The portable Wasm byte-dot capability and native I8MM both implement the
-  // architectural unsigned-by-signed dot operation directly.
-  if (CTX->HostFeatures.SupportsVectorByteDot || CTX->HostFeatures.SupportsI8MM) {
+Ref OpDispatchBuilder::VPDPBxxDOpImpl(IR::OpSize Size, Ref Acc, Ref Src1, Ref Src2, bool LHSSigned, bool RHSSigned, bool Saturating) {
+  // Does four 8-bit byte multiplies per 32-bit element, sums them and accumulates into the destination.
+  // The DotProd and I8MM extensions map onto VPDPB* almost directly.
+  if (!LHSSigned && RHSSigned && (CTX->HostFeatures.SupportsVectorByteDot || CTX->HostFeatures.SupportsI8MM)) {
     if (!Saturating) {
-      return _VUSDot(Size, Acc, Src1, Src2);
+      return _VUSDot4(Size, OpSize::i32Bit, Acc, Src1, Src2);
     }
-
-    // Each four-byte dot product fits in signed i32; apply the instruction's
-    // signed saturating accumulation only after the complete group is summed.
-    auto DotProduct = _VUSDot(Size, LoadZeroVector(Size), Src1, Src2);
+    auto DotProduct = _VUSDot4(Size, OpSize::i32Bit, LoadZeroVector(Size), Src1, Src2);
     return _VSQAdd(Size, OpSize::i32Bit, Acc, DotProduct);
   }
 
   if (CTX->HostFeatures.SupportsDotProd) {
-    // VSDOT assumes signed input, so we need to convert Src1 to signed, and then
-    // perform correction afterwards using 0x40 to account for the unsigned input.
-    auto Src1Signed = _VXor(Size, Src1, _VectorImm(Size, OpSize::i8Bit, 0x80));
-    auto SixtyFour = _VectorImm(Size, OpSize::i8Bit, 0x40);
+    auto Init = Saturating ? LoadZeroVector(Size) : Acc;
 
-    auto DotProduct = _VSDot(Size, Saturating ? LoadZeroVector(Size) : Acc, Src2, SixtyFour);
-    DotProduct = _VSDot(Size, DotProduct, Src2, SixtyFour);
-    DotProduct = _VSDot(Size, DotProduct, Src1Signed, Src2);
-    if (Saturating) {
-      return _VSQAdd(Size, OpSize::i32Bit, Acc, DotProduct);
+    if (LHSSigned) {
+      if (RHSSigned) {
+
+        // signed * signed -> signed
+        auto DotProduct = _VSDot4(Size, OpSize::i32Bit, Init, Src1, Src2);
+        if (Saturating) {
+          auto NegDotProduct = _VNeg(Size, OpSize::i32Bit, DotProduct);
+          return _VSQSub(Size, OpSize::i32Bit, Acc, NegDotProduct);
+        }
+        return DotProduct;
+
+      } else {
+
+        // signed * unsigned -> signed
+        auto DotProduct = Init;
+        if (CTX->HostFeatures.SupportsI8MM) {
+          // intentionally reversed inputs: instruction SUDOT only exists in indexed form.
+          DotProduct = _VUSDot4(Size, OpSize::i32Bit, DotProduct, Src2, Src1);
+        } else {
+          // VSDOT assumes signed input, so we need to convert Src2 to signed, and then
+          // perform correction afterwards using 0x40 to account for the unsigned input.
+          auto Src2Signed = _VXor(Size, Src2, _VectorImm(Size, OpSize::i8Bit, 0x80));
+          auto SixtyFour = _VectorImm(Size, OpSize::i8Bit, 0x40);
+          DotProduct = _VSDot4(Size, OpSize::i32Bit, DotProduct, Src1, SixtyFour);
+          DotProduct = _VSDot4(Size, OpSize::i32Bit, DotProduct, Src1, SixtyFour);
+          DotProduct = _VSDot4(Size, OpSize::i32Bit, DotProduct, Src2Signed, Src1);
+        }
+        if (Saturating) {
+          return _VSQAdd(Size, OpSize::i32Bit, Acc, DotProduct);
+        }
+        return DotProduct;
+      }
+    } else {
+      if (RHSSigned) {
+
+        // unsigned * signed -> signed
+        auto DotProduct = Init;
+        if (CTX->HostFeatures.SupportsI8MM) {
+          DotProduct = _VUSDot4(Size, OpSize::i32Bit, DotProduct, Src1, Src2);
+        } else {
+          // VSDOT assumes signed input, so we need to convert Src1 to signed, and then
+          // perform correction afterwards using 0x40 to account for the unsigned input.
+          auto Src1Signed = _VXor(Size, Src1, _VectorImm(Size, OpSize::i8Bit, 0x80));
+          auto SixtyFour = _VectorImm(Size, OpSize::i8Bit, 0x40);
+          DotProduct = _VSDot4(Size, OpSize::i32Bit, DotProduct, Src2, SixtyFour);
+          DotProduct = _VSDot4(Size, OpSize::i32Bit, DotProduct, Src2, SixtyFour);
+          DotProduct = _VSDot4(Size, OpSize::i32Bit, DotProduct, Src1Signed, Src2);
+        }
+        if (Saturating) {
+          return _VSQAdd(Size, OpSize::i32Bit, Acc, DotProduct);
+        }
+        return DotProduct;
+
+      } else {
+
+        // unsigned * unsigned -> unsigned
+        auto DotProduct = _VUDot4(Size, OpSize::i32Bit, Init, Src1, Src2);
+        if (Saturating) {
+          return _VUQAdd(Size, OpSize::i32Bit, Acc, DotProduct);
+        }
+        return DotProduct;
+      }
     }
-    return DotProduct;
   }
 
   // Naive software implementation.
   auto Even = _VUnZip(Size, OpSize::i16Bit, Src1, Src2);
-  auto Even1_16b = _VUXTL(Size, OpSize::i8Bit, Even);
-  auto Even2_16b = _VSXTL2(Size, OpSize::i8Bit, Even);
+  auto Even1_16b = LHSSigned ? _VSXTL(Size, OpSize::i8Bit, Even) : _VUXTL(Size, OpSize::i8Bit, Even);
+  auto Even2_16b = RHSSigned ? _VSXTL2(Size, OpSize::i8Bit, Even) : _VUXTL2(Size, OpSize::i8Bit, Even);
   auto ResMul_Even = _VMul(Size, OpSize::i16Bit, Even1_16b, Even2_16b);
 
   auto Odd = _VUnZip2(Size, OpSize::i16Bit, Src1, Src2);
-  auto Odd1_16b = _VUXTL(Size, OpSize::i8Bit, Odd);
-  auto Odd2_16b = _VSXTL2(Size, OpSize::i8Bit, Odd);
+  auto Odd1_16b = LHSSigned ? _VSXTL(Size, OpSize::i8Bit, Odd) : _VUXTL(Size, OpSize::i8Bit, Odd);
+  auto Odd2_16b = RHSSigned ? _VSXTL2(Size, OpSize::i8Bit, Odd) : _VUXTL2(Size, OpSize::i8Bit, Odd);
   auto ResMul_Odd = _VMul(Size, OpSize::i16Bit, Odd1_16b, Odd2_16b);
 
   auto DotProduct = _VSAdALP(Size, OpSize::i16Bit, _VSAddLP(Size, OpSize::i16Bit, ResMul_Even), ResMul_Odd);
   if (Saturating) {
+    if (LHSSigned && RHSSigned) {
+      auto NegDotProduct = _VNeg(Size, OpSize::i32Bit, DotProduct);
+      return _VSQSub(Size, OpSize::i32Bit, Acc, NegDotProduct);
+    }
+    if (!LHSSigned && !RHSSigned) {
+      return _VUQAdd(Size, OpSize::i32Bit, Acc, DotProduct);
+    }
     return _VSQAdd(Size, OpSize::i32Bit, Acc, DotProduct);
   }
   return _VAdd(Size, OpSize::i32Bit, Acc, DotProduct);
 }
 
-Ref OpDispatchBuilder::VPDPWSSDOpImpl(IR::OpSize Size, Ref Acc, Ref Src1, Ref Src2, bool Saturating) {
-  auto DotProduct = PMADDWDOpImpl(Size, Src1, Src2);
-  if (!Saturating) {
-    return _VAdd(Size, OpSize::i32Bit, Acc, DotProduct);
+Ref OpDispatchBuilder::VPDPWxxDOpImpl(IR::OpSize Size, Ref Acc, Ref Src1, Ref Src2, bool LHSSigned, bool RHSSigned, bool Saturating) {
+  // Does two 16-bit subelement multiplies per 32-bit element, sums them and accumulates into the destination.
+
+  if (CTX->HostFeatures.SupportsSVE2_1) {
+    auto Zeros = LoadZeroVector(Size);
+    auto Init = Saturating ? Zeros : Acc;
+
+    if (LHSSigned) {
+      if (RHSSigned) {
+
+        // signed * signed -> signed
+        auto DotProduct = _VSDot2(Size, OpSize::i32Bit, Init, Src1, Src2);
+        if (Saturating) {
+          auto NegDotProduct = _VNeg(Size, OpSize::i32Bit, DotProduct);
+          return _VSQSub(Size, OpSize::i32Bit, Acc, NegDotProduct);
+        }
+        return DotProduct;
+
+      } else {
+
+        // unsigned * signed -> signed
+        // VSDOT assumes signed input, so we need to convert Src1 to signed, and then
+        // perform correction afterwards using 0x4000 to account for the unsigned input.
+        auto OneTwentyEight = _VectorImm(Size, OpSize::i8Bit, 0x80);
+        auto OneTwentyEightShl8 = _VZip(Size, OpSize::i8Bit, Zeros, OneTwentyEight);
+        auto Src1Signed = _VXor(Size, Src1, OneTwentyEightShl8);
+        auto SixtyFourShl8 = _VUShrI(Size, OpSize::i16Bit, OneTwentyEightShl8, 1);
+        auto DotProduct = _VSDot2(Size, OpSize::i32Bit, Init, Src2, SixtyFourShl8);
+        DotProduct = _VSDot2(Size, OpSize::i32Bit, DotProduct, Src2, SixtyFourShl8);
+        DotProduct = _VSDot2(Size, OpSize::i32Bit, DotProduct, Src1Signed, Src2);
+        if (Saturating) {
+          return _VSQAdd(Size, OpSize::i32Bit, Acc, DotProduct);
+        }
+        return DotProduct;
+      }
+    } else {
+      if (RHSSigned) {
+        // signed * unsigned -> signed
+        // VSDOT assumes signed input, so we need to convert Src2 to signed, and then
+        // perform correction afterwards using 0x4000 to account for the unsigned input.
+        auto OneTwentyEight = _VectorImm(Size, OpSize::i8Bit, 0x80);
+        auto OneTwentyEightShl8 = _VZip(Size, OpSize::i8Bit, Zeros, OneTwentyEight);
+        auto Src2Signed = _VXor(Size, Src2, OneTwentyEightShl8);
+        auto SixtyFourShl8 = _VUShrI(Size, OpSize::i16Bit, OneTwentyEightShl8, 1);
+        auto DotProduct = _VSDot2(Size, OpSize::i32Bit, Init, Src1, SixtyFourShl8);
+        DotProduct = _VSDot2(Size, OpSize::i32Bit, DotProduct, Src1, SixtyFourShl8);
+        DotProduct = _VSDot2(Size, OpSize::i32Bit, DotProduct, Src2Signed, Src1);
+        if (Saturating) {
+          return _VSQAdd(Size, OpSize::i32Bit, Acc, DotProduct);
+        }
+        return DotProduct;
+
+      } else {
+        // unsigned * unsigned -> unsigned
+        auto DotProduct = _VUDot2(Size, OpSize::i32Bit, Init, Src1, Src2);
+        if (Saturating) {
+          return _VUQAdd(Size, OpSize::i32Bit, Acc, DotProduct);
+        }
+        return DotProduct;
+      }
+    }
   }
 
-  auto NegDotProduct = _VNeg(Size, OpSize::i32Bit, DotProduct);
-  return _VSQSub(Size, OpSize::i32Bit, Acc, NegDotProduct);
+  // SVE2 or earlier fallback:
+  if (LHSSigned) {
+    if (RHSSigned) {
+
+      // signed * signed -> signed
+      auto Lower = _VSMull(Size, OpSize::i16Bit, Src1, Src2);
+      auto Upper = _VSMull2(Size, OpSize::i16Bit, Src1, Src2);
+      auto DotProduct = _VAddP(Size, OpSize::i32Bit, Lower, Upper);
+      if (Saturating) {
+        auto NegDotProduct = _VNeg(Size, OpSize::i32Bit, DotProduct);
+        return _VSQSub(Size, OpSize::i32Bit, Acc, NegDotProduct);
+      }
+      return _VAdd(Size, OpSize::i32Bit, Acc, DotProduct);
+
+    } else {
+
+      // signed * unsigned -> signed
+      auto Src1Lower = _VSXTL(Size, OpSize::i16Bit, Src1);
+      auto Src2Lower = _VUXTL(Size, OpSize::i16Bit, Src2);
+      auto ProdLower = _VMul(Size, OpSize::i32Bit, Src1Lower, Src2Lower);
+      auto Src1Upper = _VSXTL2(Size, OpSize::i16Bit, Src1);
+      auto Src2Upper = _VUXTL2(Size, OpSize::i16Bit, Src2);
+      auto ProdUpper = _VMul(Size, OpSize::i32Bit, Src1Upper, Src2Upper);
+      auto DotProduct = _VAddP(Size, OpSize::i32Bit, ProdLower, ProdUpper);
+      if (Saturating) {
+        return _VSQAdd(Size, OpSize::i32Bit, Acc, DotProduct);
+      }
+      return _VAdd(Size, OpSize::i32Bit, Acc, DotProduct);
+    }
+  } else {
+    if (RHSSigned) {
+
+      // unsigned * signed -> signed
+      auto Src1Lower = _VUXTL(Size, OpSize::i16Bit, Src1);
+      auto Src2Lower = _VSXTL(Size, OpSize::i16Bit, Src2);
+      auto ProdLower = _VMul(Size, OpSize::i32Bit, Src1Lower, Src2Lower);
+      auto Src1Upper = _VUXTL2(Size, OpSize::i16Bit, Src1);
+      auto Src2Upper = _VSXTL2(Size, OpSize::i16Bit, Src2);
+      auto ProdUpper = _VMul(Size, OpSize::i32Bit, Src1Upper, Src2Upper);
+      auto DotProduct = _VAddP(Size, OpSize::i32Bit, ProdLower, ProdUpper);
+      if (Saturating) {
+        return _VSQAdd(Size, OpSize::i32Bit, Acc, DotProduct);
+      }
+      return _VAdd(Size, OpSize::i32Bit, Acc, DotProduct);
+
+    } else {
+
+      // unsigned * unsigned -> unsigned
+      auto Lower = _VUMull(Size, OpSize::i16Bit, Src1, Src2);
+      auto Upper = _VUMull2(Size, OpSize::i16Bit, Src1, Src2);
+      if (Saturating) {
+        auto AccLower = _VUXTL(Size, OpSize::i32Bit, Acc);
+        auto AccUpper = _VUXTL2(Size, OpSize::i32Bit, Acc);
+        auto ResLower = _VUAdALP(Size, OpSize::i32Bit, AccLower, Lower);
+        auto ResUpper = _VUAdALP(Size, OpSize::i32Bit, AccUpper, Upper);
+        return _VUQXTNPair(Size, OpSize::i64Bit, ResLower, ResUpper);
+      }
+      auto DotProduct = _VAddP(Size, OpSize::i32Bit, Lower, Upper);
+      return _VAdd(Size, OpSize::i32Bit, Acc, DotProduct);
+    }
+  }
 }
 
-void OpDispatchBuilder::VPDPBUSDOp(OpcodeArgs, bool Saturating) {
+void OpDispatchBuilder::VPDPBxxDOp(OpcodeArgs, bool LHSSigned, bool RHSSigned, bool Saturating) {
   const auto Size = OpSizeFromSrc(Op);
 
   Ref Acc = LoadSourceFPR(Op, Op->Dest, Op->Flags);
   Ref Src1 = LoadSourceFPR(Op, Op->Src[0], Op->Flags);
   Ref Src2 = LoadSourceFPR(Op, Op->Src[1], Op->Flags);
 
-  Ref Result = VPDPBUSDOpImpl(Size, Acc, Src1, Src2, Saturating);
+  Ref Result = VPDPBxxDOpImpl(Size, Acc, Src1, Src2, LHSSigned, RHSSigned, Saturating);
   StoreResultFPR(Op, Result);
 }
 
-void OpDispatchBuilder::VPDPWSSDOp(OpcodeArgs, bool Saturating) {
+void OpDispatchBuilder::VPDPWxxDOp(OpcodeArgs, bool LHSSigned, bool RHSSigned, bool Saturating) {
   const auto Size = OpSizeFromSrc(Op);
 
   Ref Acc = LoadSourceFPR(Op, Op->Dest, Op->Flags);
   Ref Src1 = LoadSourceFPR(Op, Op->Src[0], Op->Flags);
   Ref Src2 = LoadSourceFPR(Op, Op->Src[1], Op->Flags);
 
-  Ref Result = VPDPWSSDOpImpl(Size, Acc, Src1, Src2, Saturating);
+  Ref Result = VPDPWxxDOpImpl(Size, Acc, Src1, Src2, LHSSigned, RHSSigned, Saturating);
   StoreResultFPR(Op, Result);
 }
 
@@ -4173,6 +4369,33 @@ void OpDispatchBuilder::VPMULHRSWOp(OpcodeArgs) {
   Ref Dest = LoadSourceFPR(Op, Op->Src[0], Op->Flags);
   Ref Src = LoadSourceFPR(Op, Op->Src[1], Op->Flags);
   Ref Result = PMULHRSWOpImpl(OpSizeFromSrc(Op), Dest, Src);
+
+  StoreResultFPR(Op, Result);
+}
+
+Ref OpDispatchBuilder::VPMADD52xUQOpImpl(OpSize Size, bool HighHalf, Ref Acc, Ref Src1, Ref Src2) {
+  auto AllOnes = _VectorImm(Size, OpSize::i8Bit, 0xFF);
+  auto Mask52Vec = _VUShrI(Size, OpSize::i64Bit, AllOnes, 12);
+
+  Ref Prod52;
+  if (!HighHalf) {
+    auto WholeProd = _VMul(Size, OpSize::i64Bit, Src1, Src2);
+    Prod52 = _VAnd(Size, WholeProd, Mask52Vec);
+  } else {
+    auto Src1Shl12 = _VShlI(Size, OpSize::i64Bit, Src1, 12);
+    auto Src2_52 = _VAnd(Size, Src2, Mask52Vec);
+    Prod52 = _VUMulH(Size, OpSize::i64Bit, Src1Shl12, Src2_52);
+  }
+
+  return _VAdd(Size, OpSize::i64Bit, Acc, Prod52);
+}
+
+void OpDispatchBuilder::VPMADD52xUQOp(OpcodeArgs, bool HighHalf) {
+  Ref Acc = LoadSourceFPR(Op, Op->Dest, Op->Flags);
+  Ref Src1 = LoadSourceFPR(Op, Op->Src[0], Op->Flags);
+  Ref Src2 = LoadSourceFPR(Op, Op->Src[1], Op->Flags);
+
+  Ref Result = VPMADD52xUQOpImpl(OpSizeFromSrc(Op), HighHalf, Acc, Src1, Src2);
 
   StoreResultFPR(Op, Result);
 }
@@ -6343,6 +6566,88 @@ void OpDispatchBuilder::Insertq(OpcodeArgs) {
   Ref Result = _VAndn(OpSize::i64Bit, Dest, _VUShl(OpSize::i128Bit, OpSize::i64Bit, SrcMask, ShiftBits, false));
   Result = _VOr(OpSize::i64Bit, Result, SrcData);
   StoreResult_WithAVXInsert(VectorOpType::SSE, RegClass::FPR, Op, Result);
+}
+
+void OpDispatchBuilder::AVXVBCSTNEBF162PS(OpcodeArgs) {
+  const auto DstSize = OpSizeFromDst(Op);
+
+  auto Src = LoadSourceFPR(Op, Op->Src[0], Op->Flags);
+
+  // bfloat16 is converted to fp32 and broadcast through the vector.
+  // bfloat16->float32 is left-shift by 16.
+  Src = _VShlI(DstSize, OpSize::i32Bit, Src, 16);
+  Src = _VDupElement(DstSize, OpSize::i32Bit, Src, 0);
+
+  StoreResultFPR(Op, Src);
+}
+
+void OpDispatchBuilder::AVXVBCSTNESH2PS(OpcodeArgs) {
+  const auto DstSize = OpSizeFromDst(Op);
+
+  auto Src = LoadSourceFPR(Op, Op->Src[0], Op->Flags);
+
+  // float16 is converted to fp32 and broadcast through the vector.
+  Src = _Float_FToF(OpSize::i32Bit, OpSize::i16Bit, Src);
+  Src = _VDupElement(DstSize, OpSize::i32Bit, Src, 0);
+
+  StoreResultFPR(Op, Src);
+}
+
+void OpDispatchBuilder::AVXVCVTNEEPH2PS(OpcodeArgs, bool Even) {
+  const auto DstSize = OpSizeFromDst(Op);
+
+  auto Src = LoadSourceFPR(Op, Op->Src[0], Op->Flags);
+
+  // float16 is converted to fp32 and broadcast through the vector.
+  if (Even) {
+    Src = _VUnZip(DstSize, OpSize::i16Bit, Src, Src);
+  } else {
+    Src = _VUnZip2(DstSize, OpSize::i16Bit, Src, Src);
+  }
+  Src = _Vector_FToF(DstSize, OpSize::i32Bit, Src, OpSize::i16Bit);
+
+  StoreResultFPR(Op, Src);
+}
+
+void OpDispatchBuilder::AVXVCVTNEEBF162PS(OpcodeArgs, bool Even) {
+  const auto DstSize = OpSizeFromDst(Op);
+  auto Src = LoadSourceFPR(Op, Op->Src[0], Op->Flags);
+
+  auto Convert = [&](auto Src, bool Even) -> Ref {
+    // Even or odd elements of each 128-bit register is converted from bfloat16 to float32.
+    // For even, just left shift the elements.
+    if (Even) {
+      return _VShlI(DstSize, OpSize::i32Bit, Src, 16);
+    }
+
+    // For Odds, we just need to mask off the lower 16-bits of each 32-bit element.
+    // Can't do the same movi+vbsl instruction as ASIMD. Just use shifts instead.
+    auto Tmp = _VUShrI(DstSize, OpSize::i32Bit, Src, 16);
+    return _VShlI(DstSize, OpSize::i32Bit, Tmp, 16);
+  };
+  StoreResultFPR(Op, Convert(Src, Even));
+}
+
+void OpDispatchBuilder::AVXVCVTNEPS2BF16(OpcodeArgs) {
+  const auto DstSize = OpSizeFromDst(Op);
+  const auto Is128Bit = DstSize == OpSize::i128Bit;
+
+  auto Src = LoadSourceFPR(Op, Op->Src[0], Op->Flags);
+
+  // Convert 4 or 8 32-bits floats in to bfloat16.
+  // This instruction only operates with rounding mode set to `Rounds to Nearest (even)`.
+  Ref Result {};
+  if (Is128Bit) {
+    // Just do the operation in the lower half of the register.
+    Result = _VBFCVTN(OpSize::i128Bit, Src);
+  } else {
+    // Split the operation in to two and recombine.
+    Ref UpperLane = _VDupElement(OpSize::i256Bit, OpSize::i128Bit, Src, 1);
+    auto ResultLow = _VBFCVTN(OpSize::i128Bit, Src);
+    Result = _VBFCVTN2(OpSize::i128Bit, ResultLow, UpperLane);
+  }
+
+  StoreResultFPR(Op, Result);
 }
 
 } // namespace FEXCore::IR

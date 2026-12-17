@@ -40,9 +40,10 @@ struct ThreadStateObject;
 } // namespace FEX::HLE
 
 namespace FEX::HLE {
-using HostSignalDelegatorFunction = std::function<bool(FEXCore::Core::InternalThreadState* Thread, int Signal, void* info, void* ucontext)>;
-using HostSignalDelegatorFunctionForGuest =
-  std::function<bool(FEXCore::Core::InternalThreadState* Thread, int Signal, void* info, void* ucontext, GuestSigAction* GuestAction, stack_t* GuestStack)>;
+using HostSignalDelegatorFunction = std::function<bool(FEX::HLE::ThreadStateObject* ThreadObject, int* SignalPtr, void* info, void* ucontext)>;
+
+[[noreturn]]
+void SynchronousExceptionHandler(FEXCore::Context::Context* CTX, FEXCore::Core::CpuStateFrame* Frame);
 
 class SignalDelegator final : public FEXCore::SignalDelegator, public FEXCore::Allocator::FEXAllocOperators {
 public:
@@ -87,7 +88,6 @@ public:
    *
    * It's a process level signal handler so one must be careful
    */
-  void RegisterHostSignalHandlerForGuest(int Signal, HostSignalDelegatorFunctionForGuest Func);
   void RegisterFrontendHostSignalHandler(int Signal, HostSignalDelegatorFunction Func, bool Required);
 
   /**
@@ -189,7 +189,6 @@ private:
     std::atomic<bool> Required {};
     kernel_sigaction HostAction {};
     kernel_sigaction OldAction {};
-    FEX::HLE::HostSignalDelegatorFunctionForGuest GuestHandler {};
     GuestSigAction GuestAction {};
 #if defined(ARCHITECTURE_wasm64)
     bool WasmResetToDefault {};
@@ -223,8 +222,9 @@ private:
   bool SupportsSVE256;
 
   // Called from the thunk handler to handle the signal
+  bool CheckForAsyncAndMaskedSignal(FEX::HLE::ThreadStateObject* ThreadObject, int Signal, void* Info, void* UContext);
   void HandleGuestSignal(FEX::HLE::ThreadStateObject* ThreadObject, int Signal, void* Info, void* UContext);
-  bool HandleFrontendSIGSEGV(FEXCore::Core::InternalThreadState* Thread, int Signal, void* Info, void* UContext);
+  bool HandleFrontendSIGSEGV(FEX::HLE::ThreadStateObject* ThreadObject, int* SignalPtr, void* Info, void* UContext);
 
   /**
    * @brief Registers a signal handler for the host to handle a signal
@@ -282,26 +282,26 @@ private:
   };
 
   void RestoreFrame_x64(FEXCore::Core::InternalThreadState* Thread, ArchHelpers::Context::ContextBackup* Context,
-                        FEXCore::Core::CpuStateFrame* Frame, void* ucontext);
+                        FEXCore::Core::CpuStateFrame* Frame, void* ucontext, uint64_t* GuestSigMask);
   void RestoreFrame_ia32(FEXCore::Core::InternalThreadState* Thread, ArchHelpers::Context::ContextBackup* Context,
-                         FEXCore::Core::CpuStateFrame* Frame, void* ucontext);
+                         FEXCore::Core::CpuStateFrame* Frame, void* ucontext, uint64_t* GuestSigMask);
   void RestoreRTFrame_ia32(FEXCore::Core::InternalThreadState* Thread, ArchHelpers::Context::ContextBackup* Context,
-                           FEXCore::Core::CpuStateFrame* Frame, void* ucontext);
+                           FEXCore::Core::CpuStateFrame* Frame, void* ucontext, uint64_t* GuestSigMask);
 
   ///< Setup the signal frame for x64.
   uint64_t SetupFrame_x64(FEXCore::Core::InternalThreadState* Thread, ArchHelpers::Context::ContextBackup* ContextBackup,
-                          FEXCore::Core::CpuStateFrame* Frame, int Signal, siginfo_t* HostSigInfo, void* ucontext,
-                          GuestSigAction* GuestAction, stack_t* GuestStack, uint64_t NewGuestSP, const uint32_t eflags);
+                          FEXCore::Core::CpuStateFrame* Frame, int Signal, siginfo_t* HostSigInfo, void* ucontext, GuestSigAction* GuestAction,
+                          stack_t* GuestStack, uint64_t NewGuestSP, const uint32_t eflags, uint64_t GuestSigMask);
 
   ///< Setup the signal frame for a 32-bit signal without SA_SIGINFO.
   uint64_t SetupFrame_ia32(FEXCore::Core::InternalThreadState* Thread, ArchHelpers::Context::ContextBackup* ContextBackup,
-                           FEXCore::Core::CpuStateFrame* Frame, int Signal, siginfo_t* HostSigInfo, void* ucontext,
-                           GuestSigAction* GuestAction, stack_t* GuestStack, uint64_t NewGuestSP, const uint32_t eflags);
+                           FEXCore::Core::CpuStateFrame* Frame, int Signal, siginfo_t* HostSigInfo, void* ucontext, GuestSigAction* GuestAction,
+                           stack_t* GuestStack, uint64_t NewGuestSP, const uint32_t eflags, uint64_t GuestSigMask);
 
   ///< Setup the signal frame for a 32-bit signal with SA_SIGINFO.
   uint64_t SetupRTFrame_ia32(FEXCore::Core::InternalThreadState* Thread, ArchHelpers::Context::ContextBackup* ContextBackup,
-                             FEXCore::Core::CpuStateFrame* Frame, int Signal, siginfo_t* HostSigInfo, void* ucontext,
-                             GuestSigAction* GuestAction, stack_t* GuestStack, uint64_t NewGuestSP, const uint32_t eflags);
+                             FEXCore::Core::CpuStateFrame* Frame, int Signal, siginfo_t* HostSigInfo, void* ucontext, GuestSigAction* GuestAction,
+                             stack_t* GuestStack, uint64_t NewGuestSP, const uint32_t eflags, uint64_t GuestSigMask);
 
   enum class RestoreType {
     TYPE_REALTIME,    ///< Signal restore type is from a `realtime` signal.
@@ -312,8 +312,8 @@ private:
   void RestoreThreadState(FEXCore::Core::InternalThreadState* Thread, void* ucontext, RestoreType Type);
   bool HandleDispatcherGuestSignal(FEXCore::Core::InternalThreadState* Thread, int Signal, void* info, void* ucontext,
                                    GuestSigAction* GuestAction, stack_t* GuestStack);
-  bool HandleSignalPause(FEXCore::Core::InternalThreadState* Thread, int Signal, void* info, void* ucontext);
-  bool HandleSIGILL(FEXCore::Core::InternalThreadState* Thread, int Signal, void* info, void* ucontext);
+  bool HandleSignalPause(FEXCore::Core::InternalThreadState* Thread, int* SignalPtr, void* info, void* ucontext);
+  bool HandleSIGILL(FEX::HLE::ThreadStateObject* ThreadObject, int* SignalPtr, void* info, void* ucontext);
 
   uint64_t GetNewSigMask(int Signal) const;
 #if defined(ARCHITECTURE_wasm64)

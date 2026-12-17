@@ -147,7 +147,7 @@ public:
     Setup32BitCodeSegment();
   }
 
-  bool HandleSIGSEGV(FEXCore::Core::CPUState* OutState, int Signal, void* info, void* ucontext) {
+  bool HandleSIGSEGV(FEXCore::Core::CPUState* OutState, int* SignalPtr, void* info, void* ucontext) {
     ucontext_t* _context = (ucontext_t*)ucontext;
     mcontext_t* _mcontext = &_context->uc_mcontext;
 
@@ -221,8 +221,10 @@ public:
   }
 
   void Dispatch(uint64_t InitialRip) {
+#if !defined(VIXL_SIMULATOR) && defined(ARCHITECTURE_x86_64)
     FEX::X86::Features Feature {};
     Dispatcher(InitialRip, &ReturningStackLocation, CodeSegmentEntry, Feature.Feat_fsgsbase);
+#endif
   }
 
 private:
@@ -304,8 +306,8 @@ void RunAsHost(FEX::HLE::SignalDelegator* SignalDelegation, uintptr_t InitialRip
   x86HostRunner runner;
   SignalDelegation->RegisterHostSignalHandler(
     SIGSEGV,
-    [&runner, OutputState](FEXCore::Core::InternalThreadState* Thread, int Signal, void* info, void* ucontext) -> bool {
-      return runner.HandleSIGSEGV(OutputState, Signal, info, ucontext);
+    [&runner, OutputState](FEX::HLE::ThreadStateObject* ThreadObject, int* SignalPtr, void* info, void* ucontext) -> bool {
+      return runner.HandleSIGSEGV(OutputState, SignalPtr, info, ucontext);
     },
     true);
 

@@ -10,8 +10,9 @@ endif()
 
 find_package(PkgConfig REQUIRED)
 
-# Use include directories from pkg-config and fall back to global defaults if not available.
-# /usr/include is dropped to avoid mixing foreign-architecture standard library headers.
+# Helper to add include directories from pkg-config, falling back to
+# global defaults if not available. /usr/include is dropped to avoid
+# mixing foreign-architecture standard library headers.
 function(target_include_directories_from_pkgconfig target pkg)
   pkg_check_modules(PKG QUIET ${pkg})
   if (PKG_FOUND)
@@ -38,7 +39,8 @@ if (CCACHE_PROGRAM)
 endif()
 
 if (CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
-  # We've been included using ExternalProject_add, so set up the actual thunk libraries to be cross-compiled
+  # We've been included using ExternalProject_add, so set up the
+  # actual thunk libraries to be cross-compiled
   set(CMAKE_CXX_STANDARD 20)
 
   # This gets passed in from the main cmake project
@@ -54,7 +56,8 @@ if (CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
 
   # uninstall target
   if(NOT TARGET uninstall)
-    configure_file("${FEX_PROJECT_SOURCE_DIR}/Data/CMake/cmake_uninstall.cmake.in"
+    configure_file(
+      "${FEX_PROJECT_SOURCE_DIR}/Data/CMake/cmake_uninstall.cmake.in"
       "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/cmake_uninstall.cmake"
       IMMEDIATE @ONLY)
 
@@ -91,11 +94,14 @@ function(generate NAME SOURCE_FILE)
   # Interface target for the user to add include directories
   add_library(${NAME}-guest-deps INTERFACE)
   target_include_directories(${NAME}-guest-deps INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/../include")
+
   if (BITNESS EQUAL 32)
     target_compile_definitions(${NAME}-guest-deps INTERFACE IS_32BIT_THUNK)
   endif()
+
   # Shorthand for the include directories added after calling this function.
-  # This is not evaluated directly, hence directories added after return are still picked up
+  # This is not evaluated directly, hence directories added after return
+  # are still picked up
   set(prop "$<TARGET_PROPERTY:${NAME}-guest-deps,INTERFACE_INCLUDE_DIRECTORIES>")
   set(compile_prop "$<TARGET_PROPERTY:${NAME}-guest-deps,INTERFACE_COMPILE_DEFINITIONS>")
 
@@ -139,7 +145,8 @@ function(add_guest_lib NAME SONAME)
   get_filename_component(SOURCE_LDS_FILE_ABS "${SOURCE_LDS_FILE}" ABSOLUTE)
 
   set(SOURCE_LDS_32_FILE ../lib${NAME}/lib${NAME}_Guest_32.lds)
-  get_filename_component(SOURCE_LDS_32_FILE_ABS "${SOURCE_LDS_32_FILE}" ABSOLUTE)
+  get_filename_component(SOURCE_LDS_32_FILE_ABS
+    "${SOURCE_LDS_32_FILE}" ABSOLUTE)
 
   if (NOT EXISTS "${SOURCE_FILE_ABS}")
     set(SOURCE_FILE ../lib${NAME}/Guest.cpp)
@@ -185,26 +192,32 @@ function(add_guest_lib NAME SONAME)
 
   # We need to override the soname for the linker.
   # Our guest thunk libraries are named `lib<Thunk>-guest`.
-  # Once we override the loaded name, the guest is free to dlopen again by SONAME rather than filepath.
-  # eg:
-  # dlopen("libGL.so.1", RTLD_GLOBAL | RTLD_NOW); -> We override this `libGL.so.1` to `libGL-guest.so`
+  # Once we override the loaded name, the guest is free to dlopen again by
+  # SONAME rather than filepath. eg:
+  # dlopen("libGL.so.1", RTLD_GLOBAL | RTLD_NOW); ->
+  #   We override this `libGL.so.1` to `libGL-guest.so`
   # Later on in the program, it can do:
   # dlopen("libGL.so.1", RTLD_GLOBAL | RTLD_NOLOAD);
-  # This second dlopen will only check to see if the previous load has made the library resident
+  # This second dlopen will only check to see if the previous
+  # load has made the library resident
   # Searching for SONAME in the process.
   #
   # Additionally, VDSO can only be opened by SONAME.
-  # This means it will only ever open the handle with `dlopen("linux-vdso.so.1", RTLD_GLOBAL | RTLD_NOLOAD);
-  # Note that this doesn't have a lib prefix, and also since it doesn't exist on the filesystem, it can never
+  # This means it will only ever open the handle with
+  # dlopen("linux-vdso.so.1", RTLD_GLOBAL | RTLD_NOLOAD);
+  # Note that this doesn't have a lib prefix, and also since it doesn't
+  # exist on the filesystem, it can never
   # Actually load from a path.
   target_link_options(${NAME}-guest PRIVATE "LINKER:-soname,${SONAME}")
   set_target_properties(${NAME}-guest PROPERTIES NO_SONAME ON)
 
   if (GENERATE_GUEST_INSTALL_TARGETS)
     if (BITNESS EQUAL 64)
-      install(TARGETS ${NAME}-guest DESTINATION ${DATA_DIRECTORY}/GuestThunks/)
+      install(TARGETS ${NAME}-guest DESTINATION
+      ${DATA_DIRECTORY}/GuestThunks/)
     else()
-      install(TARGETS ${NAME}-guest DESTINATION ${DATA_DIRECTORY}/GuestThunks_32/)
+      install(TARGETS ${NAME}-guest DESTINATION
+      ${DATA_DIRECTORY}/GuestThunks_32/)
     endif()
   endif()
 endfunction()
@@ -253,8 +266,8 @@ target_link_options(VDSO-guest PRIVATE "-nostdlib" "LINKER:--no-undefined" "LINK
 if (BITNESS EQUAL 32)
   # 32-bit entrypoint points to __kernel_vsyscall and needs to exist
   target_link_options(VDSO-guest PRIVATE "LINKER:-e,__kernel_vsyscall")
-  # 32-bit VDSO needs to have PIC disabled.
-  # Otherwise GCC/Clang generates GOT prologues on the functions that corrupt vsyscall.
+  # 32-bit VDSO needs to have PIC disabled. Otherwise GCC/Clang generates
+  # GOT prologues on the functions that corrupt vsyscall.
   # Correct:
   # 00000350 <__kernel_vsyscall>:
   #  350:   cd 80                   int    0x80

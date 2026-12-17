@@ -322,6 +322,13 @@ public:
     FEATURE_FSGSBASE = (1 << 22),
     FEATURE_EMMI = (1 << 23),
     FEATURE_AVX_VNNI = (1 << 24),
+    FEATURE_SERIALIZE = (1 << 25),
+    FEATURE_AVX_NE_CONVERT = (1 << 26),
+    FEATURE_AVX_VNNI_INT8 = (1 << 27),
+    FEATURE_AVX_VNNI_INT16 = (1 << 28),
+    FEATURE_AVX_IFMA = (1 << 29),
+    FEATURE_SHA512 = (1 << 30),
+    FEATURE_CMPCCXADD = (1 << 31),
   };
 
   bool Requires3DNow() const {
@@ -398,6 +405,27 @@ public:
   }
   bool RequiresAVXVNNI() const {
     return BaseConfig.OptionHostFeatures & HostFeatures::FEATURE_AVX_VNNI;
+  }
+  bool RequiresSerialize() const {
+    return BaseConfig.OptionHostFeatures & HostFeatures::FEATURE_SERIALIZE;
+  }
+  bool RequiresAVXNEConvert() const {
+    return BaseConfig.OptionHostFeatures & HostFeatures::FEATURE_AVX_NE_CONVERT;
+  }
+  bool RequiresAVXVNNIINT8() const {
+    return BaseConfig.OptionHostFeatures & HostFeatures::FEATURE_AVX_VNNI_INT8;
+  }
+  bool RequiresAVXVNNIINT16() const {
+    return BaseConfig.OptionHostFeatures & HostFeatures::FEATURE_AVX_VNNI_INT16;
+  }
+  bool RequiresAVXIFMA() const {
+    return BaseConfig.OptionHostFeatures & HostFeatures::FEATURE_AVX_IFMA;
+  }
+  bool RequiresSHA512() const {
+    return BaseConfig.OptionHostFeatures & HostFeatures::FEATURE_SHA512;
+  }
+  bool RequiresCMPCCXADD() const {
+    return BaseConfig.OptionHostFeatures & HostFeatures::FEATURE_CMPCCXADD;
   }
 
 private:
@@ -608,6 +636,27 @@ public:
   }
   bool RequiresAVXVNNI() const {
     return Config.RequiresAVXVNNI();
+  }
+  bool RequiresSerialize() const {
+    return Config.RequiresSerialize();
+  }
+  bool RequiresAVXNEConvert() const {
+    return Config.RequiresAVXNEConvert();
+  }
+  bool RequiresAVXVNNIINT8() const {
+    return Config.RequiresAVXVNNIINT8();
+  }
+  bool RequiresAVXVNNIINT16() const {
+    return Config.RequiresAVXVNNIINT16();
+  }
+  bool RequiresAVXIFMA() const {
+    return Config.RequiresAVXIFMA();
+  }
+  bool RequiresSHA512() const {
+    return Config.RequiresSHA512();
+  }
+  bool RequiresCMPCCXADD() const {
+    return Config.RequiresCMPCCXADD();
   }
 
 private:

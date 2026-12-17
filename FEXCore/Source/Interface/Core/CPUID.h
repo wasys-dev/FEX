@@ -32,6 +32,10 @@ private:
 public:
   CPUIDEmu(const FEXCore::Context::ContextImpl* ctx);
 
+  void SetCPUIDHostFeatures(const FEXCore::CPUID::ARMFeatureRegisters& FeatureRegs) {
+    ARMRegisters = FeatureRegs;
+  }
+
   // X86 cacheline size effectively has to be hardcoded to 64
   // if we report anything differently then applications are likely to break
   constexpr static uint64_t CACHELINE_SIZE = 64;
@@ -119,6 +123,7 @@ private:
   bool Hybrid {};
   uint32_t Cores {};
   FEX_CONFIG_OPT(HideHypervisorBit, HIDEHYPERVISORBIT);
+  FEX_CONFIG_OPT(JITFeatures, JITFEATURES);
 
   // XFEATURE_ENABLED_MASK
   // Mask that configures what features are enabled on the CPU.
@@ -596,5 +601,6 @@ private:
 
   using GetCPUIDPtr = uint32_t (*)();
   GetCPUIDPtr GetCPUID;
+  CPUID::ARMFeatureRegisters ARMRegisters {};
 };
 } // namespace FEXCore
