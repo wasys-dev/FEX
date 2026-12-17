@@ -633,9 +633,27 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
       }
       const size_t WindowOffset = static_cast<size_t>(BackBytes - (GuestRIP - WindowStart));
       const size_t WindowLen = static_cast<size_t>(WindowEnd - WindowStart);
+      FEXCore::Frontend::Arm64SpeculativeCalleeHook SpecHook {};
+      if (GuestArch == FEXCore::GuestArch::Arm64) {
+        SpecHook.UserData = Thread;
+        SpecHook.ReadGuestGPR = [](void* Ud, uint32_t Reg) -> uint64_t {
+          auto* T = static_cast<FEXCore::Core::InternalThreadState*>(Ud);
+          if (Reg < 16) return T->CurrentFrame->State.gregs[Reg];
+          if (Reg < 30) return T->CurrentFrame->State.GuestExt.ExtGPR[Reg - 16];
+          return 0;
+        };
+        SpecHook.ReadGuestCode = [](void* Ud, uint64_t Addr, uint8_t* Dst, size_t Len) -> bool {
+          uint64_t DummyFault = 0;
+          return FEXCore::CPU::Wasm64ReadGuestInstructionBytes(
+            static_cast<FEXCore::Core::InternalThreadState*>(Ud), Addr, Dst, Len, &DummyFault);
+        };
+        SpecHook.RecordCodePage = [](void* Ud, uint64_t PageAddr) {
+          static_cast<FEXCore::Core::InternalThreadState*>(Ud)->FrontendDecoder->AddExtraCodePage(PageAddr);
+        };
+      }
       Emitted = FEXCore::Frontend::DecodeGuestRegion(
         GuestArch, *Thread->OpDispatcher, WindowBuf.data() + WindowOffset, WindowLen, WindowStart, GuestRIP, MaxInstructions, IsThumb,
-        DecodedInsns);
+        DecodedInsns, (GuestArch == FEXCore::GuestArch::Arm64) ? &SpecHook : nullptr);
 #else
       const uint64_t WindowStart = GuestRIP - BackBytes;
       const auto* CodePtr = reinterpret_cast<const uint8_t*>(WindowStart);
@@ -652,7 +670,7 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
       TotalInstructionsLength = static_cast<uint64_t>(DecodedInsns) * (IsThumb ? 2ULL : 4ULL);
 
       IR::IREmitter* IREmitter = Thread->OpDispatcher.get();
-      Thread->PassManager->Run(IREmitter);
+      Thread->PassManager->Run(IREmitter, false);
       return {
         .IRView = IREmitter->ViewIR(),
         .TotalInstructions = TotalInstructions,

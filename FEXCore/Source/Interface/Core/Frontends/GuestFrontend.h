@@ -18,13 +18,21 @@ inline constexpr bool GuestArchUsesNativeX86Frontend(FEXCore::GuestArch Arch) no
   return X86::UsesNativeX86Pipeline(Arch);
 }
 
+struct Arm64SpeculativeCalleeHook {
+  uint64_t (*ReadGuestGPR)(void* UserData, uint32_t Reg) = nullptr;
+  bool (*ReadGuestCode)(void* UserData, uint64_t Addr, uint8_t* Dst, size_t Len) = nullptr;
+  void (*RecordCodePage)(void* UserData, uint64_t PageAddr) = nullptr;
+  void* UserData = nullptr;
+};
+
 bool EmitArm64RegionToIR(FEXCore::IR::IREmitter& Emitter,
                            const uint8_t* Code,
                            size_t CodeSize,
                            uint64_t BasePC,
                            uint64_t EntryPC,
                            uint32_t MaxInstructions,
-                           uint32_t& OutDecodedInsns);
+                           uint32_t& OutDecodedInsns,
+                           const Arm64SpeculativeCalleeHook* SpecHook = nullptr);
 
 bool EmitArm32RegionToIR(FEXCore::IR::IREmitter& Emitter,
                          const uint8_t* Code,
@@ -52,6 +60,7 @@ bool DecodeGuestRegion(FEXCore::GuestArch Arch,
                        uint64_t EntryPC,
                        uint32_t MaxInstructions,
                        bool IsThumb,
-                       uint32_t& OutDecodedInsns);
+                       uint32_t& OutDecodedInsns,
+                       const Arm64SpeculativeCalleeHook* SpecHook = nullptr);
 
 } // namespace FEXCore::Frontend

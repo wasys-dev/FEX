@@ -20,179 +20,10 @@ namespace FEXCore::Frontend {
 using namespace FEXCore::IR;
 using namespace FEXCore::Frontend::Arm64;
 
-bool EmitArm64RegionToIR(IREmitter& Emitter,
-                           const uint8_t* Code,
-                           size_t CodeSize,
-                           uint64_t BasePC,
-                           uint64_t EntryPC,
-                           uint32_t MaxInstructions,
-                           uint32_t& OutDecodedInsns) {
-  OutDecodedInsns = 0;
-  std::vector<uint64_t> SortedStarts = DiscoverA64Blocks(Code, CodeSize, BasePC, EntryPC, MaxInstructions);
-  if (SortedStarts.empty()) return false;
-  auto IRHeader = Emitter._IRHeader(Emitter.Invalid(), EntryPC, 0, MaxInstructions, 0, 0);
-  std::map<uint64_t, Ref> BlockMap;
-  Ref LastBlock = nullptr;
-  for (uint64_t BPC : SortedStarts) {
-    auto Block = Emitter.CreateCodeNode(BPC == EntryPC, static_cast<uint32_t>(BPC - EntryPC));
-    Block.first->GuestBlockBoundary = true;
-    BlockMap[BPC] = Block.Node;
-    if (LastBlock) Emitter.LinkCodeBlocks(LastBlock, Block.Node);
-    LastBlock = Block.Node;
-  }
-  IRHeader.first->Blocks = Emitter.WrapNode(BlockMap[EntryPC]);
-
-  std::vector<std::pair<uint64_t, Ref>> DeferredExitBlocks;
-  auto GetOrCreateExitBlock = [&](uint64_t TargetPC) -> Ref {
-    auto It = BlockMap.find(TargetPC);
-    if (It != BlockMap.end()) return It->second;
-    Ref SavedBlock = Emitter.GetCurrentBlock();
-    Ref SavedCursor = Emitter.GetWriteCursor();
-    auto ExitBlk = Emitter.CreateCodeNode(false, 0);
-    Emitter.LinkCodeBlocks(LastBlock, ExitBlk.Node);
-    LastBlock = ExitBlk.Node;
-    BlockMap[TargetPC] = ExitBlk.Node;
-    DeferredExitBlocks.push_back({TargetPC, ExitBlk.Node});
-    if (SavedBlock) Emitter.SetCurrentCodeBlock(SavedBlock);
-    Emitter.SetWriteCursor(SavedCursor);
-    return ExitBlk.Node;
-  };
-
-  // Phase 3: Emit FEXCore::IR for each discovered block
-  for (size_t Bi = 0; Bi < SortedStarts.size(); ++Bi) {
-    uint64_t StartPC = SortedStarts[Bi];
-    Ref BlockNode = BlockMap[StartPC];
-    Emitter.SetCurrentCodeBlock(BlockNode);
-    IRBlockBuilder B(Emitter, OpSize::i64Bit);
-    B.ResetBlockCache();
-
-    uint64_t PC = StartPC;
-    bool Terminated = false;
-
-    while (!Terminated) {
-      bool Ok = false;
-      uint32_t Insn = ReadU32(Code, CodeSize, BasePC, PC, Ok);
-      if (!Ok) {
-        B.EmitExit(PC);
-        Terminated = true;
-        break;
-      }
-
-      Emitter._GuestOpcode(static_cast<uint32_t>(PC - EntryPC));
-      ++OutDecodedInsns;
-
-      const uint32_t Op0 = (Insn >> 25) & 0xFu;
-      bool Handled = true;
-
-      // ---------------------------------------------------------------
-      // 1. Branches & System
-      // ---------------------------------------------------------------
-      if ((Insn & 0xFC000000u) == 0x14000000u) { // B
-        uint64_t Target = PC + static_cast<uint64_t>(SignExtend(Insn & 0x03FFFFFFu, 26) * 4);
-        B.FlushAll();
-        auto It = BlockMap.find(Target);
-        if (It != BlockMap.end()) {
-          Emitter._Jump(It->second);
-        } else {
-          B.EmitExit(Target);
-        }
-        Terminated = true;
-        break;
-      }
-      if ((Insn & 0xFC000000u) == 0x94000000u) { // BL
-        uint64_t Target = PC + static_cast<uint64_t>(SignExtend(Insn & 0x03FFFFFFu, 26) * 4);
-        B.WriteGPR(30, B.Const64(PC + 4), OpSize::i64Bit);
-        B.FlushAll();
-        auto It = BlockMap.find(Target);
-        auto RetIt = BlockMap.find(PC + 4);
-        if (Target == EntryPC && RetIt != BlockMap.end()) {
-          Emitter._ExitFunction(OpSize::i64Bit, B.Const64(Target), BranchHint::Call, B.Const64(PC + 4), RetIt->second);
-        } else if (It != BlockMap.end()) {
-          Emitter._Jump(It->second);
-        } else {
-          B.EmitExit(Target);
-        }
-        Terminated = true;
-        break;
-      }
-      if ((Insn & 0xFF000010u) == 0x54000000u) { // B.cond
-        uint32_t Cond = Insn & 0xFu;
-        uint64_t Target = PC + static_cast<uint64_t>(SignExtend((Insn >> 5) & 0x7FFFFu, 19) * 4);
-        B.FlushAll();
-        Ref TBlk = GetOrCreateExitBlock(Target);
-        Ref FBlk = GetOrCreateExitBlock(PC + 4);
-        Emitter._CondJump(Emitter.Invalid(), Emitter.Invalid(), TBlk, FBlk, MapA64Cond(Cond), OpSize::i64Bit, true);
-        Terminated = true;
-        break;
-      }
-      if ((Insn & 0x7E000000u) == 0x34000000u) { // CBZ / CBNZ
-        bool Sf = (Insn >> 31) & 1u;
-        bool IsNz = (Insn >> 24) & 1u;
-        uint32_t Rt = Insn & 31u;
-        uint64_t Target = PC + static_cast<uint64_t>(SignExtend((Insn >> 5) & 0x7FFFFu, 19) * 4);
-        OpSize Sz = Sf ? OpSize::i64Bit : OpSize::i32Bit;
-        Ref Val = B.ReadGPR(Rt, Sz, true);
-        Ref Zero = B.Zero(Sz);
-        B.FlushAll();
-        Ref TBlk = GetOrCreateExitBlock(Target);
-        Ref FBlk = GetOrCreateExitBlock(PC + 4);
-        Emitter._CondJump(Val, Zero, TBlk, FBlk, IsNz ? CondClass::NEQ : CondClass::EQ, Sz, false);
-        Terminated = true;
-        break;
-      }
-      if ((Insn & 0x7E000000u) == 0x36000000u) { // TBZ / TBNZ
-        bool B5 = (Insn >> 31) & 1u;
-        bool IsNz = (Insn >> 24) & 1u;
-        uint32_t B40 = (Insn >> 19) & 0x1Fu;
-        uint32_t Bit = (B5 ? 32u : 0u) | B40;
-        uint32_t Rt = Insn & 31u;
-        uint64_t Target = PC + static_cast<uint64_t>(SignExtend((Insn >> 5) & 0x3FFFu, 14) * 4);
-        OpSize Sz = Bit >= 32u ? OpSize::i64Bit : OpSize::i32Bit;
-        Ref Val = B.ReadGPR(Rt, Sz, true);
-        auto BitNode = Emitter._InlineConstant(Bit);
-        B.FlushAll();
-        Ref TBlk = GetOrCreateExitBlock(Target);
-        Ref FBlk = GetOrCreateExitBlock(PC + 4);
-        Emitter._CondJump(Val, BitNode.Node, TBlk, FBlk, IsNz ? CondClass::TSTNZ : CondClass::TSTZ, Sz, false);
-        Terminated = true;
-        break;
-      }
-      if ((Insn & 0xFFFFFC1Fu) == 0xD65F0000u) { // RET
-        uint32_t Rn = (Insn >> 5) & 31u;
-        Ref Target = B.ReadGPR(Rn, OpSize::i64Bit, true);
-        B.EmitDynamicExit(Target, BranchHint::Return);
-        Terminated = true;
-        break;
-      }
-      if ((Insn & 0xFFFFFC1Fu) == 0xD61F0000u) { // BR
-        uint32_t Rn = (Insn >> 5) & 31u;
-        Ref Target = B.ReadGPR(Rn, OpSize::i64Bit, true);
-        B.EmitDynamicExit(Target);
-        Terminated = true;
-        break;
-      }
-      if ((Insn & 0xFFFFFC1Fu) == 0xD63F0000u) { // BLR
-        uint32_t Rn = (Insn >> 5) & 31u;
-        Ref Target = B.ReadGPR(Rn, OpSize::i64Bit, true);
-        B.WriteGPR(30, B.Const64(PC + 4), OpSize::i64Bit);
-        B.EmitDynamicExit(Target);
-        Terminated = true;
-        break;
-      }
-      if ((Insn & 0xFFE0001Fu) == 0xD4000001u) { // SVC #imm
-        Ref Nr = B.ReadGPR(8, OpSize::i64Bit, false);
-        Emitter._StoreContextGPR(OpSize::i64Bit, Nr, CPUStateOffsets::SyscallNr);
-        for (uint32_t A = 0; A < 6; ++A) {
-          Ref Arg = B.ReadGPR(A, OpSize::i64Bit, false);
-          Emitter._StoreContextGPR(OpSize::i64Bit, Arg, CPUStateOffsets::SyscallArgOffset(A));
-        }
-        Emitter._StoreContextGPR(OpSize::i64Bit, B.Const64(PC + 4), CPUStateOffsets::RIP);
-        B.FlushAll();
-        Emitter._Syscall();
-        Terminated = true;
-        break;
-      }
-      if ((Insn & 0xFFFFF01Fu) == 0xD503201Fu || // HINT (NOP, YIELD, WFE, WFI, SEV, SEVL, etc.)
+static bool EmitArm64NonTermInsn(IREmitter& Emitter, IRBlockBuilder& B, uint32_t Insn, uint64_t PC) {
+  const uint32_t Op0 = (Insn >> 25) & 0xFu;
+  bool Handled = true;
+  if ((Insn & 0xFFFFF01Fu) == 0xD503201Fu || // HINT (NOP, YIELD, WFE, WFI, SEV, SEVL, etc.)
           (Insn & 0xFFFFF0FFu) == 0xD503309Fu || // DSB
           (Insn & 0xFFFFF0FFu) == 0xD50330BFu || // DMB
           (Insn & 0xFFFFF0FFu) == 0xD50330DFu || // ISB
@@ -1306,6 +1137,283 @@ bool EmitArm64RegionToIR(IREmitter& Emitter,
       } else if ((Op0 & 0xEu) != 0xAu) {
         Handled = false;
       }
+  return Handled;
+}
+
+bool EmitArm64RegionToIR(IREmitter& Emitter,
+                           const uint8_t* Code,
+                           size_t CodeSize,
+                           uint64_t BasePC,
+                           uint64_t EntryPC,
+                           uint32_t MaxInstructions,
+                           uint32_t& OutDecodedInsns,
+                           const Arm64SpeculativeCalleeHook* SpecHook) {
+  OutDecodedInsns = 0;
+  std::vector<uint64_t> SortedStarts = DiscoverA64Blocks(Code, CodeSize, BasePC, EntryPC, MaxInstructions);
+  if (SortedStarts.empty()) return false;
+  auto IRHeader = Emitter._IRHeader(Emitter.Invalid(), EntryPC, 0, MaxInstructions, 0, 0);
+  std::map<uint64_t, Ref> BlockMap;
+  Ref LastBlock = nullptr;
+  for (uint64_t BPC : SortedStarts) {
+    auto Block = Emitter.CreateCodeNode(BPC == EntryPC, static_cast<uint32_t>(BPC - EntryPC));
+    Block.first->GuestBlockBoundary = true;
+    BlockMap[BPC] = Block.Node;
+    if (LastBlock) Emitter.LinkCodeBlocks(LastBlock, Block.Node);
+    LastBlock = Block.Node;
+  }
+  IRHeader.first->Blocks = Emitter.WrapNode(BlockMap[EntryPC]);
+
+  std::vector<std::pair<uint64_t, Ref>> DeferredExitBlocks;
+  auto GetOrCreateExitBlock = [&](uint64_t TargetPC) -> Ref {
+    auto It = BlockMap.find(TargetPC);
+    if (It != BlockMap.end()) return It->second;
+    Ref SavedBlock = Emitter.GetCurrentBlock();
+    Ref SavedCursor = Emitter.GetWriteCursor();
+    auto ExitBlk = Emitter.CreateCodeNode(false, 0);
+    Emitter.LinkCodeBlocks(LastBlock, ExitBlk.Node);
+    LastBlock = ExitBlk.Node;
+    BlockMap[TargetPC] = ExitBlk.Node;
+    DeferredExitBlocks.push_back({TargetPC, ExitBlk.Node});
+    if (SavedBlock) Emitter.SetCurrentCodeBlock(SavedBlock);
+    Emitter.SetWriteCursor(SavedCursor);
+    return ExitBlk.Node;
+  };
+
+  struct DeferredInlinedBLR {
+    Ref InlineBlk {};
+    Ref FallbackBlk {};
+    uint32_t Rn {0};
+    uint64_t SpecTarget {0};
+    uint64_t ReturnPC {0};
+    std::vector<uint32_t> LeafInsns;
+  };
+  std::vector<DeferredInlinedBLR> DeferredInlinedBLRs;
+  uint32_t InlinedBLRCount = 0;
+
+  auto TryInlinePureLeafBLR = [&](IRBlockBuilder& B, uint32_t Rn, uint64_t CallPC) -> bool {
+    if (!SpecHook || !SpecHook->ReadGuestGPR || !SpecHook->ReadGuestCode || Rn >= 30 || InlinedBLRCount >= 2) {
+      return false;
+    }
+    if (BlockMap.find(CallPC + 4) == BlockMap.end()) {
+      return false;
+    }
+    const uint64_t SpecTarget = SpecHook->ReadGuestGPR(SpecHook->UserData, Rn);
+    if (SpecTarget == 0 || (SpecTarget & 3ULL) != 0 || SpecTarget == EntryPC) {
+      return false;
+    }
+    const int64_t Diff = static_cast<int64_t>(SpecTarget - EntryPC);
+    if (Diff < -(1LL << 30) || Diff > (1LL << 30)) {
+      return false;
+    }
+
+    std::vector<uint32_t> LeafInsns;
+    LeafInsns.reserve(16);
+    bool FoundRet = false;
+    for (uint32_t I = 0; I < 16; ++I) {
+      uint32_t LeafInsn = 0;
+      if (!SpecHook->ReadGuestCode(SpecHook->UserData, SpecTarget + static_cast<uint64_t>(I) * 4ULL,
+                                   reinterpret_cast<uint8_t*>(&LeafInsn), sizeof(LeafInsn))) {
+        return false;
+      }
+      if (LeafInsn == 0xD65F03C0u) { // RET x30
+        FoundRet = !LeafInsns.empty();
+        break;
+      }
+      if (ClassifyA64Insn(LeafInsn, SpecTarget + static_cast<uint64_t>(I) * 4ULL).IsTerm) {
+        return false;
+      }
+      // Conservatively reject instructions that may clobber x30 (Rd/Rt == 30, or LDP Rt2 == 30).
+      if ((LeafInsn & 31u) == 30u) {
+        return false;
+      }
+      if (((LeafInsn >> 27) & 7u) == 5u && ((LeafInsn >> 22) & 1u) == 1u && ((LeafInsn >> 10) & 31u) == 30u) {
+        return false;
+      }
+      LeafInsns.push_back(LeafInsn);
+    }
+    if (!FoundRet) {
+      return false;
+    }
+
+    if (SpecHook->RecordCodePage) {
+      constexpr uint64_t PageMask = ~4095ULL;
+      const uint64_t StartPage = SpecTarget & PageMask;
+      const uint64_t EndAddr = SpecTarget + static_cast<uint64_t>(LeafInsns.size() + 1) * 4ULL - 1ULL;
+      const uint64_t EndPage = EndAddr & PageMask;
+      for (uint64_t Page = StartPage; Page <= EndPage; Page += 4096ULL) {
+        SpecHook->RecordCodePage(SpecHook->UserData, Page);
+      }
+    }
+
+    Ref Target = B.ReadGPR(Rn, OpSize::i64Bit, true);
+    B.WriteGPR(30, B.Const64(CallPC + 4), OpSize::i64Bit);
+    B.FlushAll();
+
+    Ref SavedBlock = Emitter.GetCurrentBlock();
+    Ref SavedCursor = Emitter.GetWriteCursor();
+    auto InlineBlk = Emitter.CreateCodeNode(false, 0);
+    Emitter.LinkCodeBlocks(LastBlock, InlineBlk.Node);
+    LastBlock = InlineBlk.Node;
+    auto FallbackBlk = Emitter.CreateCodeNode(false, 0);
+    Emitter.LinkCodeBlocks(LastBlock, FallbackBlk.Node);
+    LastBlock = FallbackBlk.Node;
+    if (SavedBlock) Emitter.SetCurrentCodeBlock(SavedBlock);
+    Emitter.SetWriteCursor(SavedCursor);
+
+    Emitter._CondJump(Target, B.Const64(SpecTarget), InlineBlk.Node, FallbackBlk.Node, CondClass::EQ, OpSize::i64Bit, false);
+    DeferredInlinedBLRs.push_back({InlineBlk.Node, FallbackBlk.Node, Rn, SpecTarget, CallPC + 4, std::move(LeafInsns)});
+    ++InlinedBLRCount;
+    return true;
+  };
+
+  // Phase 3: Emit FEXCore::IR for each discovered block
+  for (size_t Bi = 0; Bi < SortedStarts.size(); ++Bi) {
+    uint64_t StartPC = SortedStarts[Bi];
+    Ref BlockNode = BlockMap[StartPC];
+    Emitter.SetCurrentCodeBlock(BlockNode);
+    IRBlockBuilder B(Emitter, OpSize::i64Bit);
+    B.ResetBlockCache();
+
+    uint64_t PC = StartPC;
+    bool Terminated = false;
+
+    while (!Terminated) {
+      bool Ok = false;
+      uint32_t Insn = ReadU32(Code, CodeSize, BasePC, PC, Ok);
+      if (!Ok) {
+        B.EmitExit(PC);
+        Terminated = true;
+        break;
+      }
+
+      Emitter._GuestOpcode(static_cast<uint32_t>(PC - EntryPC));
+      ++OutDecodedInsns;
+
+      bool Handled = true;
+
+      // ---------------------------------------------------------------
+      // 1. Branches & System
+      // ---------------------------------------------------------------
+      if ((Insn & 0xFC000000u) == 0x14000000u) { // B
+        uint64_t Target = PC + static_cast<uint64_t>(SignExtend(Insn & 0x03FFFFFFu, 26) * 4);
+        B.FlushAll();
+        auto It = BlockMap.find(Target);
+        if (It != BlockMap.end()) {
+          Emitter._Jump(It->second);
+        } else {
+          B.EmitExit(Target);
+        }
+        Terminated = true;
+        break;
+      }
+      if ((Insn & 0xFC000000u) == 0x94000000u) { // BL
+        uint64_t Target = PC + static_cast<uint64_t>(SignExtend(Insn & 0x03FFFFFFu, 26) * 4);
+        B.WriteGPR(30, B.Const64(PC + 4), OpSize::i64Bit);
+        B.FlushAll();
+        auto It = BlockMap.find(Target);
+        auto RetIt = BlockMap.find(PC + 4);
+        if (Target == EntryPC && RetIt != BlockMap.end()) {
+          Emitter._ExitFunction(OpSize::i64Bit, B.Const64(Target), BranchHint::Call, B.Const64(PC + 4), RetIt->second);
+        } else if (It != BlockMap.end()) {
+          Emitter._Jump(It->second);
+        } else {
+          B.EmitExit(Target);
+        }
+        Terminated = true;
+        break;
+      }
+      if ((Insn & 0xFF000010u) == 0x54000000u) { // B.cond
+        uint32_t Cond = Insn & 0xFu;
+        uint64_t Target = PC + static_cast<uint64_t>(SignExtend((Insn >> 5) & 0x7FFFFu, 19) * 4);
+        B.FlushAll();
+        Ref TBlk = GetOrCreateExitBlock(Target);
+        Ref FBlk = GetOrCreateExitBlock(PC + 4);
+        Emitter._CondJump(Emitter.Invalid(), Emitter.Invalid(), TBlk, FBlk, MapA64Cond(Cond), OpSize::i64Bit, true);
+        Terminated = true;
+        break;
+      }
+      if ((Insn & 0x7E000000u) == 0x34000000u) { // CBZ / CBNZ
+        bool Sf = (Insn >> 31) & 1u;
+        bool IsNz = (Insn >> 24) & 1u;
+        uint32_t Rt = Insn & 31u;
+        uint64_t Target = PC + static_cast<uint64_t>(SignExtend((Insn >> 5) & 0x7FFFFu, 19) * 4);
+        OpSize Sz = Sf ? OpSize::i64Bit : OpSize::i32Bit;
+        Ref Val = B.ReadGPR(Rt, Sz, true);
+        Ref Zero = B.Zero(Sz);
+        B.FlushAll();
+        Ref TBlk = GetOrCreateExitBlock(Target);
+        Ref FBlk = GetOrCreateExitBlock(PC + 4);
+        Emitter._CondJump(Val, Zero, TBlk, FBlk, IsNz ? CondClass::NEQ : CondClass::EQ, Sz, false);
+        Terminated = true;
+        break;
+      }
+      if ((Insn & 0x7E000000u) == 0x36000000u) { // TBZ / TBNZ
+        bool B5 = (Insn >> 31) & 1u;
+        bool IsNz = (Insn >> 24) & 1u;
+        uint32_t B40 = (Insn >> 19) & 0x1Fu;
+        uint32_t Bit = (B5 ? 32u : 0u) | B40;
+        uint32_t Rt = Insn & 31u;
+        uint64_t Target = PC + static_cast<uint64_t>(SignExtend((Insn >> 5) & 0x3FFFu, 14) * 4);
+        OpSize Sz = Bit >= 32u ? OpSize::i64Bit : OpSize::i32Bit;
+        Ref Val = B.ReadGPR(Rt, Sz, true);
+        auto BitNode = Emitter._InlineConstant(Bit);
+        B.FlushAll();
+        Ref TBlk = GetOrCreateExitBlock(Target);
+        Ref FBlk = GetOrCreateExitBlock(PC + 4);
+        Emitter._CondJump(Val, BitNode.Node, TBlk, FBlk, IsNz ? CondClass::TSTNZ : CondClass::TSTZ, Sz, false);
+        Terminated = true;
+        break;
+      }
+      if ((Insn & 0xFFFFFC1Fu) == 0xD65F0000u) { // RET
+        uint32_t Rn = (Insn >> 5) & 31u;
+        Ref Target = B.ReadGPR(Rn, OpSize::i64Bit, true);
+        B.EmitDynamicExit(Target, BranchHint::Return);
+        Terminated = true;
+        break;
+      }
+      if ((Insn & 0xFFFFFC1Fu) == 0xD61F0000u) { // BR
+        uint32_t Rn = (Insn >> 5) & 31u;
+        Ref Target = B.ReadGPR(Rn, OpSize::i64Bit, true);
+        B.EmitDynamicExit(Target);
+        Terminated = true;
+        break;
+      }
+      if ((Insn & 0xFFFFFC1Fu) == 0xD63F0000u) { // BLR
+        uint32_t Rn = (Insn >> 5) & 31u;
+        if (TryInlinePureLeafBLR(B, Rn, PC)) {
+          Terminated = true;
+          break;
+        }
+        Ref Target = B.ReadGPR(Rn, OpSize::i64Bit, true);
+        B.WriteGPR(30, B.Const64(PC + 4), OpSize::i64Bit);
+        B.EmitDynamicExit(Target);
+        Terminated = true;
+        break;
+      }
+      if ((Insn & 0xFFE0001Fu) == 0xD4000001u) { // SVC #imm
+        Ref Nr = B.ReadGPR(8, OpSize::i64Bit, false);
+        Emitter._StoreContextGPR(OpSize::i64Bit, Nr, CPUStateOffsets::SyscallNr);
+        bool IsZeroArgLeaf = false;
+        if (Nr != nullptr) {
+          const auto* NrHeader = Emitter.ViewIR().GetOp<IROp_Header>(Nr);
+          if (NrHeader->Op == IROps::OP_CONSTANT) {
+            const uint64_t ConstNr = Emitter.ViewIR().GetOp<IROp_Constant>(Nr)->Constant;
+            IsZeroArgLeaf = (ConstNr == 124 || ConstNr == 172 || ConstNr == 173 || ConstNr == 178);
+          }
+        }
+        if (!IsZeroArgLeaf) {
+          for (uint32_t A = 0; A < 6; ++A) {
+            Ref Arg = B.ReadGPR(A, OpSize::i64Bit, false);
+            Emitter._StoreContextGPR(OpSize::i64Bit, Arg, CPUStateOffsets::SyscallArgOffset(A));
+          }
+        }
+        Emitter._StoreContextGPR(OpSize::i64Bit, B.Const64(PC + 4), CPUStateOffsets::RIP);
+        B.FlushAll();
+        Emitter._Syscall();
+        Terminated = true;
+        break;
+      }
+      Handled = EmitArm64NonTermInsn(Emitter, B, Insn, PC);
 
       if (!Handled) {
         if (PC == EntryPC && OutDecodedInsns == 1) {
@@ -1323,6 +1431,36 @@ bool EmitArm64RegionToIR(IREmitter& Emitter,
         B.FlushAll();
         Emitter._Jump(BlockMap[PC]);
         Terminated = true;
+      }
+    }
+  }
+
+  for (const auto& Entry : DeferredInlinedBLRs) {
+    Emitter.SetCurrentCodeBlock(Entry.FallbackBlk);
+    {
+      IRBlockBuilder B(Emitter, OpSize::i64Bit);
+      B.ResetBlockCache();
+      B.EmitDynamicExit(B.ReadGPR(Entry.Rn, OpSize::i64Bit, true));
+    }
+
+    Emitter.SetCurrentCodeBlock(Entry.InlineBlk);
+    {
+      IRBlockBuilder B(Emitter, OpSize::i64Bit);
+      B.ResetBlockCache();
+      bool LeafOk = true;
+      for (size_t I = 0; I < Entry.LeafInsns.size(); ++I) {
+        const uint64_t InsnPC = Entry.SpecTarget + static_cast<uint64_t>(I) * 4ULL;
+        Emitter._GuestOpcode(static_cast<uint32_t>(InsnPC - EntryPC));
+        ++OutDecodedInsns;
+        if (!EmitArm64NonTermInsn(Emitter, B, Entry.LeafInsns[I], InsnPC)) {
+          B.EmitExit(InsnPC);
+          LeafOk = false;
+          break;
+        }
+      }
+      if (LeafOk) {
+        B.FlushAll();
+        Emitter._Jump(BlockMap[Entry.ReturnPC]);
       }
     }
   }

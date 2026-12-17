@@ -53,7 +53,11 @@ public:
 
   // Executes all of the passes added to the manager.
   // If assertions are enabled, this will also run all validation passes.
-  void Run(IREmitter* IREmit);
+  void Run(IREmitter* IREmit, bool IsX86Guest = true);
+
+  bool IsX86GuestMode() const noexcept {
+    return CurrentRunIsX86Guest;
+  }
 
   // Inserts a new pass into the manager, optionally also assigning a name to it
   // for use in the lookup functions,
@@ -95,9 +99,16 @@ public:
     NormalizeIR = Normalizer;
   }
 
+  void SetNonX86IRNormalizer(IRNormalizer Normalizer) {
+    NormalizeNonX86IR = Normalizer;
+  }
+
 private:
   DeadFlagBranchFolder BranchFolder {};
   IRNormalizer NormalizeIR {};
+  IRNormalizer NormalizeNonX86IR {};
+  Pass* X87StackOptPass {};
+  bool CurrentRunIsX86Guest {true};
   void AddDefaultPasses(Context::ContextImpl* ctx);
 
   using PassArrayType = fextl::vector<fextl::unique_ptr<Pass>>;

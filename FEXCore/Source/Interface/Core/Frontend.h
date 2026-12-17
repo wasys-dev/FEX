@@ -74,6 +74,10 @@ public:
     return &BlockInfo;
   }
 
+  void AddExtraCodePage(uint64_t Page) {
+    BlockInfo.CodePages.insert(Page);
+  }
+
   uint64_t DecodedMinAddress {};
   uint64_t DecodedMaxAddress {~0ULL};
 

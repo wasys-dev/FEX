@@ -73,7 +73,7 @@ void PassManager::AddDefaultPasses(Context::ContextImpl* ctx) {
   // We only specifically disable optimization passes if desired, as IR output should
   // still be well-formed regardless of the modifications made to it.
   if (!DisablePasses()) {
-    InsertPass(CreateX87StackOptimizationPass(ctx->HostFeatures, ctx->Config.Is64BitMode ? IR::OpSize::i64Bit : IR::OpSize::i32Bit));
+    X87StackOptPass = InsertPass(CreateX87StackOptimizationPass(ctx->HostFeatures, ctx->Config.Is64BitMode ? IR::OpSize::i64Bit : IR::OpSize::i32Bit), "X87StackOpt");
     InsertPass(CreateDeadFlagCalculationEliminination());
   }
 
@@ -116,16 +116,26 @@ void PassManager::InsertValidationPass(fextl::unique_ptr<Pass> Pass, const fextl
 }
 #endif
 
-void PassManager::Run(IREmitter* IREmit) {
+void PassManager::Run(IREmitter* IREmit, bool IsX86Guest) {
   FEXCORE_PROFILE_SCOPED("PassManager::Run");
+  CurrentRunIsX86Guest = IsX86Guest;
 
   // Architecture normalization needs SSA identities before optimization and
   // register allocation can discard them.
-  if (NormalizeIR) {
+  if (IsX86Guest) {
+    if (NormalizeIR) {
+      NormalizeIR(IREmit);
+    }
+  } else if (NormalizeNonX86IR) {
+    NormalizeNonX86IR(IREmit);
+  } else if (NormalizeIR) {
     NormalizeIR(IREmit);
   }
 
   for (const auto& Pass : Passes) {
+    if (!IsX86Guest && Pass.get() == X87StackOptPass) {
+      continue;
+    }
     Pass->Run(IREmit);
   }
 
