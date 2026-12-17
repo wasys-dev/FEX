@@ -832,6 +832,11 @@ static bool EmitArm64NonTermInsn(IREmitter& Emitter, IRBlockBuilder& B, uint32_t
             OpSize FElem = (SizeBits & 1u) ? OpSize::i64Bit : OpSize::i32Bit;
             bool IsMin = (SizeBits >> 1) & 1u;
             Res = IsMin ? Emitter._VFMin(VecSz, FElem, V1, V2).Node : Emitter._VFMax(VecSz, FElem, V1, V2).Node;
+          } else if ((Opc5 == 0x0Cu || Opc5 == 0x0Du) && SizeBits < 3u) { // SMAX/UMAX (0x0C), SMIN/UMIN (0x0D)
+            bool IsMin = (Opc5 == 0x0Du);
+            Res = IsMin
+              ? (U ? Emitter._VUMin(VecSz, ElemSz, V1, V2).Node : Emitter._VSMin(VecSz, ElemSz, V1, V2).Node)
+              : (U ? Emitter._VUMax(VecSz, ElemSz, V1, V2).Node : Emitter._VSMax(VecSz, ElemSz, V1, V2).Node);
           } else if (Opc5 == 0x14u || Opc5 == 0x15u || (Opc5 == 0x17u && !U)) { // SMAXP/UMAXP (0x14), SMINP/UMINP (0x15), ADDP (0x17, U=0)
             bool IsAddp = (Opc5 == 0x17u);
             bool IsMin = (Opc5 == 0x15u);
@@ -899,6 +904,20 @@ static bool EmitArm64NonTermInsn(IREmitter& Emitter, IRBlockBuilder& B, uint32_t
         } else if ((Insn & 0xBF3FFC00u) == 0x0E209800u) { // CMEQ Vd, Vn, #0
           Ref ZeroVec = Emitter._VectorImm(OpSize::i128Bit, OpSize::i8Bit, 0).Node;
           Ref V = Emitter._VCMPEQ(OpSize::i128Bit, ElemSz, B.ReadVec(Rn), ZeroVec).Node;
+          if (!Q) V = Emitter._VInsGPR(OpSize::i128Bit, OpSize::i64Bit, 1, V, B.Zero(OpSize::i64Bit)).Node;
+          B.WriteVec(Rd, V);
+        } else if ((Insn & 0xBFFFFC00u) == 0x0E205800u) { // CNT Vd.{8b,16b}, Vn.{8b,16b}
+          Ref V = Emitter._VPopcount(OpSize::i128Bit, OpSize::i8Bit, B.ReadVec(Rn)).Node;
+          if (!Q) V = Emitter._VInsGPR(OpSize::i128Bit, OpSize::i64Bit, 1, V, B.Zero(OpSize::i64Bit)).Node;
+          B.WriteVec(Rd, V);
+        } else if ((Insn & 0xBFFFFC00u) == 0x2E205800u) { // NOT / MVN Vd.{8b,16b}, Vn.{8b,16b}
+          Ref V = Emitter._VNot(OpSize::i128Bit, B.ReadVec(Rn)).Node;
+          if (!Q) V = Emitter._VInsGPR(OpSize::i128Bit, OpSize::i64Bit, 1, V, B.Zero(OpSize::i64Bit)).Node;
+          B.WriteVec(Rd, V);
+        } else if ((Insn & 0xBF3FFC00u) == 0x0E20B800u || (Insn & 0xBF3FFC00u) == 0x2E20B800u) { // ABS / NEG (vector)
+          bool IsNeg = ((Insn >> 29) & 1u) != 0u;
+          Ref V = IsNeg ? Emitter._VNeg(OpSize::i128Bit, ElemSz, B.ReadVec(Rn)).Node
+                        : Emitter._VAbs(OpSize::i128Bit, ElemSz, B.ReadVec(Rn)).Node;
           if (!Q) V = Emitter._VInsGPR(OpSize::i128Bit, OpSize::i64Bit, 1, V, B.Zero(OpSize::i64Bit)).Node;
           B.WriteVec(Rd, V);
         } else if ((Insn & 0xBF3FFC00u) == 0x0E212800u) { // XTN (narrow low half of each element)
