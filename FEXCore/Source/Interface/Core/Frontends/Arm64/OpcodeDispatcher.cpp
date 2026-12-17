@@ -754,7 +754,7 @@ bool EmitAArch64RegionToIR(IREmitter& Emitter,
         }
       }
       // Scalar FP (Data processing - scalar floating-point & conversion)
-      else if ((Op0 & 0x7u) == 0x7u && ((Insn >> 28) & 1u) == 0u && ((Insn >> 24) & 1u) == 1u) {
+      else if ((Op0 & 0x7u) == 0x7u && ((Insn >> 28) & 1u) == 1u && ((Insn >> 24) & 1u) == 0u) {
         uint32_t FType = (Insn >> 22) & 3u;
         OpSize FpSz = (FType == 1u) ? OpSize::i64Bit : OpSize::i32Bit;
         uint32_t Rm = (Insn >> 16) & 31u;
