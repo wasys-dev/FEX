@@ -739,7 +739,7 @@ bool EmitArm32RegionToIR(IREmitter& Emitter,
             if ((Hw2 & 0xF0u) == 0x10u) B.WriteGPR(Rd, Emitter._Sub(Sz, B.ReadGPR(Ra, Sz), Prod).Node, Sz);
             else if (Ra != 0xFu) B.WriteGPR(Rd, Emitter._Add(Sz, B.ReadGPR(Ra, Sz), Prod).Node, Sz);
             else B.WriteGPR(Rd, Prod, Sz);
-          } else if ((Hw1 & 0xFFE0u) == 0xFB90u || (Hw1 & 0xFFE0u) == 0xFBB0u) { // SDIV/UDIV
+          } else if ((Hw1 & 0xFFF0u) == 0xFB90u || (Hw1 & 0xFFF0u) == 0xFBB0u) { // SDIV/UDIV
             bool IsU = (Hw1 >> 5) & 1u;
             uint32_t Rn = Hw1 & 0xFu, Rd = (Hw2 >> 8) & 0xFu, Rm = Hw2 & 0xFu;
             Ref S1 = B.ReadGPR(Rn, Sz), S2 = B.ReadGPR(Rm, Sz);

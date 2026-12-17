@@ -84,10 +84,6 @@ CondClass MapA64Cond(uint32_t Cond) {
   }
 }
 
-CondClass InvertA64Cond(uint32_t Cond) {
-  return MapA64Cond(Cond ^ 1u);
-}
-
 struct DecodedTerm {
   bool IsTerm {false};
   bool HasTarget {false};
@@ -345,8 +341,8 @@ bool EmitAArch64RegionToIR(IREmitter& Emitter,
         Terminated = true;
         break;
       }
-      if (Insn == 0xD503201Fu || (Insn & 0xFFFFF01Fu) == 0xD503309Fu || // NOP / DSB / DMB / ISB
-          (Insn & 0xFFFFF01Fu) == 0xD50330BFu || (Insn & 0xFFFFF01Fu) == 0xD50330DFu) {
+      if (Insn == 0xD503201Fu || (Insn & 0xFFFFF0FFu) == 0xD503309Fu || // NOP / DSB / DMB / ISB
+          (Insn & 0xFFFFF0FFu) == 0xD50330BFu || (Insn & 0xFFFFF0FFu) == 0xD50330DFu) {
         if (Insn != 0xD503201Fu) {
           Emitter._Fence(FenceType::LoadStore);
         }
@@ -739,7 +735,7 @@ bool EmitAArch64RegionToIR(IREmitter& Emitter,
           }
         }
         // LDR (literal)
-        else if (((Insn >> 24) & 0x3Fu) == 0x18u || ((Insn >> 24) & 0x3Fu) == 0x58u) {
+        else if (((Insn >> 24) & 0x3Fu) == 0x18u && SizeBits < 3u) {
           int64_t Imm19 = SignExtend((Insn >> 5) & 0x7FFFFu, 19) * 4;
           uint64_t Target = PC + static_cast<uint64_t>(Imm19);
           OpSize MemSz = (SizeBits == 1u) ? OpSize::i64Bit : OpSize::i32Bit;
