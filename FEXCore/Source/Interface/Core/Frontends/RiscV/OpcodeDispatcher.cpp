@@ -453,6 +453,15 @@ bool EmitRiscVRegionToIR(IREmitter& Emitter,
           } else if (Funct5 == 0x04u) Old = Emitter._AtomicFetchXor(MemSz, Val, Addr).Node;
           else if (Funct5 == 0x08u) Old = Emitter._AtomicFetchOr(MemSz, Val, Addr).Node;
           else if (Funct5 == 0x0Cu) Old = Emitter._AtomicFetchAnd(MemSz, Val, Addr).Node;
+          else if (Funct5 == 0x10u || Funct5 == 0x14u || Funct5 == 0x18u || Funct5 == 0x1Cu) {
+            CondClass CC = (Funct5 == 0x10u) ? CondClass::SLT
+                         : (Funct5 == 0x14u) ? CondClass::SGT
+                         : (Funct5 == 0x18u) ? CondClass::ULT
+                                             : CondClass::UGT;
+            Ref Cur = Emitter._LoadMemTSO(RegClass::GPR, MemSz, Addr, Emitter.Invalid(), MemSz, MemOffsetType::SXTX, 1).Node;
+            Ref Des = Emitter._Select(MemSz, MemSz, CC, Cur, Val, Cur, Val).Node;
+            Old = Emitter._CAS(MemSz, Cur, Des, Addr).Node;
+          }
           if (Old) WriteRV(B, Rd, Old, MemSz);
           break;
         }

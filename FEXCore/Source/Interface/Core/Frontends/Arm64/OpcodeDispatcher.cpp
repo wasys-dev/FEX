@@ -528,7 +528,8 @@ static bool EmitArm64NonTermInsn(IREmitter& Emitter, IRBlockBuilder& B, uint32_t
           B.WriteGPR(Rt, Val, (SizeBits == 0u) ? OpSize::i32Bit : OpSize::i64Bit, true);
         }
         // Load/Store Register (unsigned imm, pre/post/unscaled, reg-offset)
-        else if (((Insn >> 27) & 7u) == 7u && !V) {
+        else if (((Insn >> 27) & 7u) == 7u && !V &&
+                 (((Insn >> 24) & 1u) != 0u || ((Insn >> 21) & 1u) == 0u || ((Insn >> 10) & 3u) == 2u)) {
           if (SizeBits == 3u && Opc == 2u) {
             // PRFM (prefetch): architectural hint, no-op.
           } else {
@@ -625,7 +626,7 @@ static bool EmitArm64NonTermInsn(IREmitter& Emitter, IRBlockBuilder& B, uint32_t
             B.WriteGPR(Rn, NewBase, OpSize::i64Bit, false);
           }
         }
-        // Atomics: LDADD/LDCLR/LDEOR/LDSET/SWP
+        // Atomics: LDADD/LDCLR/LDEOR/LDSET/LDSMAX/LDSMIN/LDUMAX/LDUMIN/SWP
         else if (((Insn >> 24) & 0x3Fu) == 0x38u && ((Insn >> 21) & 1u) == 1u) {
           OpSize MemSz = (SizeBits == 3u) ? OpSize::i64Bit
                        : (SizeBits == 2u) ? OpSize::i32Bit
@@ -641,6 +642,28 @@ static bool EmitArm64NonTermInsn(IREmitter& Emitter, IRBlockBuilder& B, uint32_t
             else if (OpcA == 1u) Old = Emitter._AtomicFetchAnd(MemSz, Emitter._Not(MemSz, Val).Node, Addr).Node;
             else if (OpcA == 2u) Old = Emitter._AtomicFetchXor(MemSz, Val, Addr).Node;
             else if (OpcA == 3u) Old = Emitter._AtomicFetchOr(MemSz, Val, Addr).Node;
+            else if (OpcA >= 4u && OpcA <= 7u) {
+              CondClass CC = (OpcA == 4u) ? CondClass::SGT
+                           : (OpcA == 5u) ? CondClass::SLT
+                           : (OpcA == 6u) ? CondClass::UGT
+                                          : CondClass::ULT;
+              Ref Cur = Emitter._LoadMemTSO(RegClass::GPR, MemSz, Addr, Emitter.Invalid(), MemSz, MemOffsetType::SXTX, 1).Node;
+              OpSize CmpSz = (MemSz == OpSize::i64Bit) ? OpSize::i64Bit : OpSize::i32Bit;
+              Ref CmpCur = Cur;
+              Ref CmpVal = Val;
+              if (MemSz == OpSize::i8Bit || MemSz == OpSize::i16Bit) {
+                const uint8_t Bits = (MemSz == OpSize::i8Bit) ? 8u : 16u;
+                if (OpcA == 4u || OpcA == 5u) {
+                  CmpCur = Emitter._Sbfe(OpSize::i32Bit, Bits, 0, Cur).Node;
+                  CmpVal = Emitter._Sbfe(OpSize::i32Bit, Bits, 0, Val).Node;
+                } else {
+                  CmpCur = Emitter._Bfe(OpSize::i32Bit, Bits, 0, Cur).Node;
+                  CmpVal = Emitter._Bfe(OpSize::i32Bit, Bits, 0, Val).Node;
+                }
+              }
+              Ref Des = Emitter._Select(CmpSz, CmpSz, CC, CmpCur, CmpVal, CmpCur, CmpVal).Node;
+              Old = Emitter._CAS(MemSz, Cur, Des, Addr).Node;
+            }
             else if (OpcA == 8u) Old = Emitter._AtomicSwap(MemSz, Val, Addr).Node;
             else Handled = false;
           } else {
