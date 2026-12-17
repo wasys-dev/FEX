@@ -16,7 +16,7 @@ std::vector<uint64_t> DiscoverA64Blocks(const uint8_t* Code,
   std::set<uint64_t> BlockStarts;
   std::queue<uint64_t> Work;
   auto AddStart = [&](uint64_t PC) {
-    if (PC >= EntryPC && PC >= BasePC && PC + 4 <= BasePC + CodeSize && (PC & 3u) == 0) {
+    if (PC >= EntryPC && PC <= EntryPC + 8192ULL && PC >= BasePC && PC + 4 <= BasePC + CodeSize && (PC & 3u) == 0) {
       if (BlockStarts.insert(PC).second) {
         Work.push(PC);
       }
@@ -36,11 +36,13 @@ std::vector<uint64_t> DiscoverA64Blocks(const uint8_t* Code,
       --Budget;
       DecodedTerm Term = ClassifyA64Insn(Insn, PC);
       if (Term.IsTerm) {
-        if (Term.HasTarget) AddStart(Term.TargetPC);
-        if (Term.HasFallthrough) AddStart(PC + 4);
-        if ((Insn & 0xFC000000u) == 0x94000000u &&
-            (Term.TargetPC == EntryPC || BlockStarts.count(Term.TargetPC) != 0)) {
-          AddStart(PC + 4);
+        if ((Insn & 0xFC000000u) == 0x94000000u) { // BL
+          if (Term.TargetPC == EntryPC) {
+            AddStart(PC + 4);
+          }
+        } else {
+          if (Term.HasTarget) AddStart(Term.TargetPC);
+          if (Term.HasFallthrough) AddStart(PC + 4);
         }
         break;
       }
