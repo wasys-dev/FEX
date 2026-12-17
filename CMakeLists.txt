@@ -778,6 +778,14 @@ if (ARCHITECTURE_wasm64)
   endforeach()
 endif()
 
+if (NOT FEX_EXTRA_IR_JSON)
+  if (DEFINED WASM64_BACKEND_SOURCE_DIR AND EXISTS "${WASM64_BACKEND_SOURCE_DIR}/Source/Interface/IR/WasmIR.json")
+    set(FEX_EXTRA_IR_JSON "${WASM64_BACKEND_SOURCE_DIR}/Source/Interface/IR/WasmIR.json" CACHE STRING "Extra IR JSON files" FORCE)
+  elseif (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../Source/Interface/IR/WasmIR.json")
+    set(FEX_EXTRA_IR_JSON "${CMAKE_CURRENT_SOURCE_DIR}/../../Source/Interface/IR/WasmIR.json" CACHE STRING "Extra IR JSON files" FORCE)
+  endif()
+endif()
+
 add_subdirectory(FEXCore/)
 
 if (ARCHITECTURE_arm64 AND NOT MINGW AND NOT BUILD_STEAM_SUPPORT)

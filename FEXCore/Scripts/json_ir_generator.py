@@ -869,8 +869,27 @@ ops = json_object["OPS"]
 irtypes = json_object["IRTYPES"]
 defines = json_object["DEFINES"]
 
+for extra_json_path in sys.argv[4:]:
+    if not extra_json_path:
+        continue
+    with open(extra_json_path, "r") as extra_file:
+        extra_obj = {k.upper(): v for k, v in json.loads(extra_file.read()).items()}
+    for enum_key, enum_val in extra_obj.get("ENUMS", {}).items():
+        enums[enum_key] = enum_val
+    for type_key, type_val in extra_obj.get("IRTYPES", {}).items():
+        irtypes[type_key] = type_val
+    for define in extra_obj.get("DEFINES", []):
+        if define not in defines:
+            defines.append(define)
+    for op_class, opslist in extra_obj.get("OPS", {}).items():
+        target_class = ops.setdefault(op_class, {})
+        for op_sig, op_def in opslist.items():
+            target_class[op_sig] = op_def
+
 parse_irtypes(irtypes)
 parse_ops(ops)
+# Ensure OP_LAST stays at the very end even when extra op classes are merged.
+IROps = [op for op in IROps if op.Name != "Last"] + [op for op in IROps if op.Name == "Last"]
 
 output_file = open(output_filename, "w")
 

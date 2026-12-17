@@ -70,6 +70,19 @@ json_object = {k.upper(): v for k, v in json_object.items()}
 ops = json_object["OPS"]
 defines = json_object["DEFINES"]
 
+for extra_json_path in sys.argv[3:]:
+    if not extra_json_path:
+        continue
+    with open(extra_json_path, "r") as extra_file:
+        extra_obj = {k.upper(): v for k, v in json.loads(extra_file.read()).items()}
+    for op_class, opslist in extra_obj.get("OPS", {}).items():
+        target_class = ops.setdefault(op_class, {})
+        for op_sig, op_def in opslist.items():
+            target_class[op_sig] = op_def
+    for define in extra_obj.get("DEFINES", []):
+        if define not in defines:
+            defines.append(define)
+
 get_ir_classes(ops, defines)
 
 output_file = open(output_filename, "w")

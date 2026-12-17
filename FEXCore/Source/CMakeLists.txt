@@ -61,6 +61,8 @@ set(SRCS
   Utils/WorkQueueThread.cpp
   Utils/Profiler.cpp)
 
+include(Interface/Core/Frontends/CMakeLists.txt)
+
 if (ARCHITECTURE_wasm64)
   # Wasm backend sources are provided by the private prototype's
   # Wasm64BackendSources interface target in AddObject below.
@@ -161,6 +163,7 @@ configure_file(${CMAKE_CURRENT_SOURCE_DIR}/Interface/Config/Config.json.in
   ${CMAKE_BINARY_DIR}/generated/Config/Config.json)
 
 # Generate IR include file
+set(FEX_EXTRA_IR_JSON "" CACHE STRING "Semicolon-separated extra IR JSON files merged into IR.json")
 set(OUTPUT_IR_FOLDER "${CMAKE_BINARY_DIR}/include/FEXCore/IR")
 set(OUTPUT_NAME "${OUTPUT_IR_FOLDER}/IRDefines.inc")
 set(OUTPUT_DISPATCHER_NAME "${OUTPUT_IR_FOLDER}/IRDefines_Dispatch.inc")
@@ -170,10 +173,10 @@ file(MAKE_DIRECTORY "${OUTPUT_IR_FOLDER}")
 
 add_custom_command(
   OUTPUT "${OUTPUT_NAME}" "${OUTPUT_DISPATCHER_NAME}"
-  DEPENDS "${INPUT_NAME}"
+  DEPENDS "${INPUT_NAME}" ${FEX_EXTRA_IR_JSON}
   DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../Scripts/json_ir_generator.py"
   COMMAND "python3" "${CMAKE_CURRENT_SOURCE_DIR}/../Scripts/json_ir_generator.py"
-    "${INPUT_NAME}" "${OUTPUT_NAME}" "${OUTPUT_DISPATCHER_NAME}")
+    "${INPUT_NAME}" "${OUTPUT_NAME}" "${OUTPUT_DISPATCHER_NAME}" ${FEX_EXTRA_IR_JSON})
 
 set_source_files_properties(${OUTPUT_NAME} PROPERTIES GENERATED TRUE)
 
@@ -182,10 +185,10 @@ set(OUTPUT_IR_DOC "${CMAKE_BINARY_DIR}/IR.md")
 
 add_custom_command(
   OUTPUT "${OUTPUT_IR_DOC}"
-  DEPENDS "${INPUT_NAME}"
+  DEPENDS "${INPUT_NAME}" ${FEX_EXTRA_IR_JSON}
   DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../Scripts/json_ir_doc_generator.py"
   COMMAND "python3" "${CMAKE_CURRENT_SOURCE_DIR}/../Scripts/json_ir_doc_generator.py"
-    "${INPUT_NAME}" "${OUTPUT_IR_DOC}")
+    "${INPUT_NAME}" "${OUTPUT_IR_DOC}" ${FEX_EXTRA_IR_JSON})
 
 set_source_files_properties(${OUTPUT_IR_NAME} PROPERTIES GENERATED TRUE)
 

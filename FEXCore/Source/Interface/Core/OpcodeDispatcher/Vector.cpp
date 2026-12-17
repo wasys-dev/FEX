@@ -3375,7 +3375,7 @@ void OpDispatchBuilder::XRstorOpImpl(OpcodeArgs) {
     Ref ReservedWord = _LoadMemGPR(OpSize::i64Bit, XSaveArea, Constant(Offset), OpSize::i64Bit, MemOffsetType::SXTX, 1);
     ReservedBits = _Or(OpSize::i64Bit, ReservedBits, ReservedWord);
   }
-  _WasmCheckXState(HeaderBits, CompBits, ReservedBits, CTX->HostFeatures.SupportsAVX ? 7 : 3);
+  _WasmCheckXState(HeaderBits, CompBits, ReservedBits, CTX->HostFeatures.SupportsAVX() ? 7 : 3);
 #endif
   const auto OpSize = GetGPROpSize();
 
@@ -3436,7 +3436,7 @@ void OpDispatchBuilder::XRstorOpImpl(OpcodeArgs) {
   {
     // XRSTOR handles x87 before checking a requested MXCSR restore. Validate
     // MXCSR after that component, but before any SSE/AVX state is committed.
-    const uint32_t RequestFieldSize = CTX->HostFeatures.SupportsAVX ? 2 : 1;
+    const uint32_t RequestFieldSize = CTX->HostFeatures.SupportsAVX() ? 2 : 1;
     Ref RequestMask = LoadGPRRegister(X86State::REG_RAX);
     Ref RequestedComponents = _Bfe(OpSize, RequestFieldSize, 1, RequestMask);
     auto RequestedJump = CondJump(RequestedComponents, CondClass::NEQ);
@@ -3471,7 +3471,7 @@ void OpDispatchBuilder::XRstorOpImpl(OpcodeArgs) {
   {
     // MXCSR is requested with either the SSE or (when available) AVX bit. Its
     // legacy-area value is independent of the XSTATE_BV component bits.
-    const uint32_t RequestFieldSize = CTX->HostFeatures.SupportsAVX ? 2 : 1;
+    const uint32_t RequestFieldSize = CTX->HostFeatures.SupportsAVX() ? 2 : 1;
     Ref RequestMask = LoadGPRRegister(X86State::REG_RAX);
     Ref RequestedComponents = _Bfe(OpSize, RequestFieldSize, 1, RequestMask);
     auto RequestedJump = CondJump(RequestedComponents, CondClass::NEQ);
@@ -3503,7 +3503,7 @@ void OpDispatchBuilder::XRstorOpImpl(OpcodeArgs) {
       },
       [] { /* Intentionally do nothing*/ },
 #if defined(ARCHITECTURE_wasm64)
-      CTX->HostFeatures.SupportsAVX ? 2 : 1);
+      CTX->HostFeatures.SupportsAVX() ? 2 : 1);
 #else
       2);
 #endif

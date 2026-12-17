@@ -211,12 +211,6 @@
         "JITDispatch": false
       },
 
-      "GPR = WasmLoadSegmentDescriptor GPR:$Selector, u32:$SegmentReg": {
-        "Desc": ["Reads one x86 segment descriptor from the frame-owned GDT or LDT on Wasm"],
-        "HasSideEffects": true,
-        "DestSize": "OpSize::i64Bit",
-        "JITDispatch": false
-      },
 
       "ThreadRemoveCodeEntry GPR:$EntryToInvalidate, GPR:$NewRIP": {
         "HasSideEffects": true
@@ -348,11 +342,6 @@
         "HasSideEffects": true,
         "Desc": ["Dispatches a guest syscall through to the SyscallHandler class"
                 ]
-      },
-      "WasmSyscall i1:$IsSyscallInst": {
-        "Desc": ["Return to the Wasm dispatcher with the decoded SYSCALL or INT 80h entry path."],
-        "HasSideEffects": true,
-        "JITDispatch": false
       },
 
       "Thunk GPR:$ArgPtr, SHA256Sum:$ThunkNameHash": {
@@ -556,40 +545,10 @@
         "DestSize": "Size"
       },
 
-      "SSA = WasmLoadMem RegisterClass:$Class, OpSize:#Size, GPR:$Addr, GPR:$Offset, OpSize:$Align, MemOffsetType:$OffsetType, u8:$OffsetScale": {
-        "Desc": ["Wasm-only guest load that preserves read-fault behavior when its result is unused."],
-        "Inline": ["", "Mem"],
-        "HasSideEffects": true,
-        "JITDispatch": false,
-        "DestSize": "Size"
-      },
 
-      "WasmCheckAlignment GPR:$Addr, u8:$Alignment": {
-        "Desc": ["Wasm-only runtime effective-address alignment check that raises #GP(0) when misaligned."],
-        "HasSideEffects": true,
-        "JITDispatch": false,
-        "EmitValidation": [
-          "Alignment != 0 && (Alignment & (Alignment - 1)) == 0"
-        ]
-      },
 
-      "WasmCheckMXCSR GPR:$Value": {
-        "Desc": ["Wasm-only LDMXCSR reserved-bit check that raises #GP(0) before MXCSR state is changed."],
-        "HasSideEffects": true,
-        "JITDispatch": false
-      },
 
-      "WasmCheckXState GPR:$HeaderBits, GPR:$CompBits, GPR:$ReservedBits, u32:$EnabledMask": {
-        "Desc": ["Wasm-only XRSTOR header validation that raises #GP(0) before guest state is restored."],
-        "HasSideEffects": true,
-        "JITDispatch": false
-      },
 
-      "WasmCheckX87PendingInvalid GPR:$Invalid, GPR:$ControlWord": {
-        "Desc": ["Wasm-only FWAIT check for an unmasked pending x87 invalid operation."],
-        "HasSideEffects": true,
-        "JITDispatch": false
-      },
 
       "SSA:$Value1, SSA:$Value2 = LoadMemPair RegisterClass:$Class, OpSize:#Size, GPR:$Addr, u32:$Offset": {
         "Desc": ["Load a pair of values from memory."],
@@ -639,14 +598,6 @@
         "DestSize": "Size"
       },
 
-      "SSA = WasmLoadMemTSO RegisterClass:$Class, OpSize:#Size, GPR:$Addr, GPR:$Offset, OpSize:$Align, MemOffsetType:$OffsetType, u8:$OffsetScale": {
-        "Desc": ["Wasm-only TSO guest load that preserves read-fault behavior when its result is unused.",
-                 "Offset must be Invalid()."],
-        "Inline": ["", "Memtso"],
-        "HasSideEffects": true,
-        "JITDispatch": false,
-        "DestSize": "Size"
-      },
 
       "StoreMemTSO RegisterClass:$Class, OpSize:#Size, SSA:$Value, GPR:$Addr, GPR:$Offset, OpSize:$Align, MemOffsetType:$OffsetType, u8:$OffsetScale": {
         "Desc": ["Does a x86 TSO compatible store to memory. Offset must be Invalid()."
@@ -660,14 +611,6 @@
         "HasSideEffects": true,
         "Desc": ["Does a masked load similar to VPMASKMOV/VMASKMOV where the upper bit of each element",
                  "determines whether or not that element will be loaded from memory"],
-        "ImplicitFlagClobber": true,
-        "DestSize": "RegisterSize",
-        "ElementSize": "ElementSize"
-      },
-      "FPR = WasmLoadVectorMasked OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Mask, GPR:$Addr, GPR:$Offset, MemOffsetType:$OffsetType, u8:$OffsetScale": {
-        "Desc": ["Wasm-only masked vector load that preserves active-lane guest memory faults when its result is unused."],
-        "HasSideEffects": true,
-        "JITDispatch": false,
         "ImplicitFlagClobber": true,
         "DestSize": "RegisterSize",
         "ElementSize": "ElementSize"
@@ -714,73 +657,12 @@
           "RegisterSize != FEXCore::IR::OpSize::i256Bit && \"What does 256-bit mean in this context?\""
         ]
       },
-      "WasmGatherBegin OpSize:$RegisterSize, OpSize:$ElementSize, OpSize:$VectorIndexElementSize, u8:$DestRegister, u8:$MaskRegister": {
-        "Desc": ["Wasm-only restart state setup for one x86 gather instruction.",
-                 "Materializes guest registers and publishes RIP once before any gather lane can fault.",
-                 "Clears destination and mask YMM high halves for 128-bit operations and QPS operations with a 256-bit index vector."],
-        "HasSideEffects": true,
-        "JITDispatch": false,
-        "EmitValidation": [
-          "RegisterSize == FEXCore::IR::OpSize::i128Bit || RegisterSize == FEXCore::IR::OpSize::i256Bit",
-          "ElementSize == FEXCore::IR::OpSize::i32Bit || ElementSize == FEXCore::IR::OpSize::i64Bit",
-          "VectorIndexElementSize == FEXCore::IR::OpSize::i32Bit || VectorIndexElementSize == FEXCore::IR::OpSize::i64Bit",
-          "DestRegister < 16 && MaskRegister < 16"
-        ]
-      },
-      "WasmGatherEnd": {
-        "Desc": ["Wasm-only marker closing the restartable part sequence for one x86 gather instruction."],
-        "HasSideEffects": true,
-        "JITDispatch": false
-      },
-      "FPR = WasmVLoadVectorGatherMasked OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Incoming, FPR:$Mask, GPR:$AddrBase, FPR:$VectorIndexLow, FPR:$VectorIndexHigh, OpSize:$VectorIndexElementSize, u8:$OffsetScale, u8:$DataElementOffsetStart, u8:$IndexElementOffsetStart, OpSize:$AddrSize, u32:$DestFrameOffset, u32:$MaskFrameOffset, u8:$GlobalDataLaneBase": {
-        "Desc": ["Wasm-only 128-bit gather part that commits each completed lane and cleared mask lane to the guest frame."],
-        "HasSideEffects": true,
-        "TiedSource": 0,
-        "JITDispatch": false,
-        "ImplicitFlagClobber": true,
-        "DestSize": "RegisterSize",
-        "ElementSize": "ElementSize",
-        "EmitValidation": [
-          "RegisterSize == FEXCore::IR::OpSize::i64Bit || RegisterSize == FEXCore::IR::OpSize::i128Bit",
-          "ElementSize == FEXCore::IR::OpSize::i32Bit || ElementSize == FEXCore::IR::OpSize::i64Bit",
-          "$VectorIndexElementSize == OpSize::i32Bit || $VectorIndexElementSize == OpSize::i64Bit"
-        ]
-      },
-      "FPR = WasmVLoadVectorGatherMaskedQPS OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Incoming, FPR:$MaskReg, GPR:$AddrBase, FPR:$VectorIndexLow, FPR:$VectorIndexHigh, u8:$OffsetScale, OpSize:$AddrSize, u32:$DestFrameOffset, u32:$MaskFrameOffset, u8:$GlobalDataLaneBase": {
-        "Desc": ["Wasm-only QPS gather part that commits each completed lane and cleared mask lane to the guest frame."],
-        "HasSideEffects": true,
-        "TiedSource": 0,
-        "JITDispatch": false,
-        "ImplicitFlagClobber": true,
-        "DestSize": "RegisterSize",
-        "ElementSize": "ElementSize",
-        "EmitValidation": [
-          "RegisterSize == FEXCore::IR::OpSize::i128Bit",
-          "ElementSize == FEXCore::IR::OpSize::i32Bit"
-        ]
-      },
       "FPR = VLoadVectorElement OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$DstSrc, u8:$Index, GPR:$Addr": {
         "HasSideEffects": true,
         "Desc": ["Does a memory load to a single element of a vector.",
                  "Leaves the rest of the vector's data intact.",
                  "Matches arm64 ld1 semantics"],
         "TiedSource": 0,
-        "DestSize": "RegisterSize",
-        "ElementSize": "ElementSize"
-      },
-      "FPR = WasmVLoadVectorElement OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$DstSrc, u8:$Index, GPR:$Addr": {
-        "Desc": ["Wasm-only vector-element guest load that preserves its read-fault behavior when the result is unused."],
-        "HasSideEffects": true,
-        "TiedSource": 0,
-        "JITDispatch": false,
-        "DestSize": "RegisterSize",
-        "ElementSize": "ElementSize"
-      },
-      "FPR = WasmVLoadContextElement OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$DstSrc, u8:$Lane, GPR:$ContextIndex, u32:$Stride": {
-        "Desc": ["Wasm-only checked host CpuState indexed vector-element load; this is not a guest-memory access."],
-        "HasSideEffects": true,
-        "TiedSource": 0,
-        "JITDispatch": false,
         "DestSize": "RegisterSize",
         "ElementSize": "ElementSize"
       },
@@ -793,13 +675,6 @@
       },
       "FPR = VBroadcastFromMem OpSize:#RegisterSize, OpSize:#ElementSize, GPR:$Address": {
         "Desc": ["Broadcasts an ElementSize value from memory into each element of a vector."],
-        "DestSize": "RegisterSize",
-        "ElementSize": "ElementSize"
-      },
-      "FPR = WasmVBroadcastFromMem OpSize:#RegisterSize, OpSize:#ElementSize, GPR:$Address": {
-        "Desc": ["Wasm-only guest-memory broadcast that preserves its read-fault behavior when the result is unused."],
-        "HasSideEffects": true,
-        "JITDispatch": false,
         "DestSize": "RegisterSize",
         "ElementSize": "ElementSize"
       },
@@ -856,24 +731,6 @@
                 ],
         "Inline": ["", "", "", "Any"],
         "HasSideEffects": true,
-        "DestSize": "OpSize::i64Bit"
-      },
-      "GPR = WasmRepMemSet32 OpSize:$Size, GPR:$Prefix, GPR:$Addr, GPR:$Value, GPR:$Length, GPR:$Direction": {
-        "Desc": ["Wasm REP STOS with 32-bit count and offsets, with per-element progress on faults and cooperative exits.",
-                 "Returns the final zero-extended offset without the prefix appended."
-                ],
-        "Inline": ["", "", "Zero", "", "Any"],
-        "HasSideEffects": true,
-        "JITDispatch": false,
-        "DestSize": "OpSize::i64Bit"
-      },
-      "GPR:$DstAddress, GPR:$SrcAddress = WasmRepMemCpy32 OpSize:$Size, GPR:$DstPrefix, GPR:$SrcPrefix, GPR:$Dest, GPR:$Src, GPR:$Length, GPR:$Direction": {
-        "Desc": ["Wasm REP MOVS with 32-bit count and offsets, with per-element progress on faults and cooperative exits.",
-                 "Returns the final zero-extended offsets without either prefix appended."
-                ],
-        "Inline": ["", "", "", "", "", "Any"],
-        "HasSideEffects": true,
-        "JITDispatch": false,
         "DestSize": "OpSize::i64Bit"
       },
       "CacheLineClear GPR:$Addr, i1:$Serialize": {
@@ -951,17 +808,6 @@
         "EmitValidation": [
           "RegisterSize == FEXCore::IR::OpSize::i128Bit || RegisterSize == FEXCore::IR::OpSize::i256Bit",
           "Offset % IR::OpSizeToSize(RegisterSize) == 0"
-        ]
-      },
-      "FPR = WasmVLoadNonTemporal OpSize:#RegisterSize, GPR:$Addr, i8:$Offset, u8:$RequiredAlignment": {
-        "Desc": ["Wasm-only non-temporal vector load with an explicit runtime effective-address alignment requirement."],
-        "HasSideEffects": true,
-        "JITDispatch": false,
-        "DestSize": "RegisterSize",
-        "EmitValidation": [
-          "RegisterSize == FEXCore::IR::OpSize::i128Bit",
-          "Offset % IR::OpSizeToSize(RegisterSize) == 0",
-          "RequiredAlignment == 16 || RequiredAlignment == 32"
         ]
       },
       "ContextClear u32:$Offset, u32:$Size": {
@@ -1808,17 +1654,6 @@
         "DestSize": "ElementSize"
       },
 
-      "GPR = WasmVExtractToGPR OpSize:$VectorSize, OpSize:#ElementSize, FPR:$Vector, u8:$Index": {
-        "Desc": ["Wasm-only vector extraction retaining the source vector size across register allocation."],
-        "DestSize": "ElementSize",
-        "ElementSize": "ElementSize",
-        "JITDispatch": false,
-        "EmitValidation": [
-          "VectorSize == FEXCore::IR::OpSize::i32Bit || VectorSize == FEXCore::IR::OpSize::i64Bit || VectorSize == FEXCore::IR::OpSize::i128Bit || VectorSize == FEXCore::IR::OpSize::i256Bit",
-          "ElementSize == FEXCore::IR::OpSize::i8Bit || ElementSize == FEXCore::IR::OpSize::i16Bit || ElementSize == FEXCore::IR::OpSize::i32Bit || ElementSize == FEXCore::IR::OpSize::i64Bit",
-          "Index < (IR::OpSizeAsBits(VectorSize) / IR::OpSizeAsBits(ElementSize))"
-        ]
-      },
 
       "GPR = Float_ToGPR_S OpSize:#DestElementSize, OpSize:$SrcElementSize, FPR:$Scalar, i1:$SSEInstruction{false}": {
         "HasSideEffects": true,
@@ -2508,13 +2343,6 @@
         "ElementSize": "ElementSize"
       },
 
-      "FPR = WasmVHorizontalSatWord OpSize:#RegisterSize, FPR:$Vector1, FPR:$Vector2, i1:$Subtract": {
-        "Desc": ["Wasm-only signed saturating arithmetic on adjacent word pairs from each x86 source vector."],
-        "DestSize": "RegisterSize",
-        "ElementSize": "OpSize::i16Bit",
-        "EmitValidation": ["RegisterSize == FEXCore::IR::OpSize::i64Bit || RegisterSize == FEXCore::IR::OpSize::i128Bit"],
-        "JITDispatch": false
-      },
 
       "FPR = VAddP OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$VectorLower, FPR:$VectorUpper": {
         "Desc": ["Does a horizontal pairwise add of elements across the two source vectors"],
@@ -2617,13 +2445,6 @@
       "FPR = VMul OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Vector1, FPR:$Vector2": {
         "DestSize": "RegisterSize",
         "ElementSize": "ElementSize"
-      },
-      "FPR = WasmVPMulHRSW OpSize:#RegisterSize, FPR:$Vector1, FPR:$Vector2": {
-        "Desc": ["Wasm-only packed signed word Q15 multiplication with x86 rounding and wraparound."],
-        "DestSize": "RegisterSize",
-        "ElementSize": "OpSize::i16Bit",
-        "EmitValidation": ["RegisterSize == FEXCore::IR::OpSize::i64Bit || RegisterSize == FEXCore::IR::OpSize::i128Bit"],
-        "JITDispatch": false
       },
       "FPR = VUMull OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Vector1, FPR:$Vector2": {
         "DestSize": "RegisterSize",
@@ -2882,13 +2703,6 @@
         "ElementSize": "ElementSize",
         "HasSideEffects": true
       },
-      "FPR = WasmVPShufB OpSize:#RegisterSize, FPR:$VectorTable, FPR:$VectorIndices": {
-        "Desc": ["Wasm-only x86 byte shuffle preserving bit 7's zeroing behavior and ignoring unused index bits."],
-        "DestSize": "RegisterSize",
-        "ElementSize": "OpSize::i8Bit",
-        "EmitValidation": ["RegisterSize == FEXCore::IR::OpSize::i64Bit || RegisterSize == FEXCore::IR::OpSize::i128Bit"],
-        "JITDispatch": false
-      },
       "FPR = VTBL1 OpSize:#RegisterSize, FPR:$VectorTable, FPR:$VectorIndices": {
         "Desc": ["Does a vector table lookup from one register in to the destination",
                  "Lookup is byte sized per byte element.",
@@ -3073,19 +2887,6 @@
         "ElementSize": "DestElementSize"
       },
 
-      "FPR = WasmFToHalf FPR:$VectorLow, FPR:$VectorHigh, u8:$Lanes, u8:$RoundMode": {
-        "HasSideEffects": true,
-        "Desc": ["Wasm-only packed F32-to-F16 conversion preserving one x86 instruction's MXCSR status semantics",
-                 "RoundMode 0..3 selects the explicit x86 RC; 4 selects MXCSR.RC",
-                 "Lanes is 4 or 8 and the result occupies one 128-bit vector"],
-        "DestSize": "OpSize::i128Bit",
-        "ElementSize": "OpSize::i16Bit",
-        "JITDispatch": false,
-        "EmitValidation": [
-          "(Lanes == 4 || Lanes == 8) && \"WasmFToHalf supports four or eight lanes\"",
-          "RoundMode <= 4 && \"WasmFToHalf rounding mode must be explicit x86 RC or MXCSR\""
-        ]
-      },
 
       "FPR = VFCVTL2 OpSize:#RegisterSize, OpSize:#ElementSize, FPR:$Vector": {
         "Desc": [
@@ -3216,11 +3017,6 @@
       "FPR = VSha256U1 FPR:$Src1, FPR:$Src2": {
         "Desc": ["Does vector scalar VSha256U1 instruction"],
         "DestSize": "FEXCore::IR::OpSize::i128Bit"
-      },
-      "FPR = WasmSHA256RNDS2 FPR:$CDGH, FPR:$ABEF, FPR:$WK": {
-        "Desc": ["Wasm-only x86 SHA256RNDS2. Consume WK dwords 0 and 1 and return the updated ABEF."],
-        "DestSize": "FEXCore::IR::OpSize::i128Bit",
-        "JITDispatch": false
       },
       "FPR = VSha256H FPR:$Src1, FPR:$Src2, FPR:$Src3": {
         "Desc": ["Does vector scalar VSha256H instruction"],
@@ -3583,11 +3379,6 @@
         "DestSize": "OpSize::i128Bit",
         "JITDispatch": false
       },
-      "FPR = WasmX87LoadNarrow FPR:$X80Src, OpSize:$SrcSize": {
-        "DestSize": "OpSize::i128Bit",
-        "HasSideEffects": true,
-        "JITDispatch": false
-      },
       "FPR = F80CVTToInt GPR:$Src, OpSize:$SrcSize": {
         "DestSize": "OpSize::i128Bit",
         "JITDispatch": false
@@ -3655,38 +3446,6 @@
       },
       "FPR = F80XTRACT_SIG FPR:$X80Src": {
         "DestSize": "OpSize::i128Bit",
-        "JITDispatch": false
-      },
-      "WasmX87Extract": {
-        "HasSideEffects": true,
-        "JITDispatch": false
-      },
-      "WasmX87Remainder u8:$Nearest": {
-        "HasSideEffects": true,
-        "JITDispatch": false
-      },
-      "WasmX87Wait": {
-        "HasSideEffects": true,
-        "JITDispatch": false
-      },
-      "WasmX87IntegerStore GPR:$Address, u8:$Width, u8:$Truncate, u8:$Pop": {
-        "HasSideEffects": true,
-        "JITDispatch": false
-      },
-      "WasmX87Examine u8:$Reduced": {
-        "HasSideEffects": true,
-        "JITDispatch": false
-      },
-      "WasmX87Sqrt": {
-        "HasSideEffects": true,
-        "JITDispatch": false
-      },
-      "WasmX87Trig u8:$Kind": {
-        "HasSideEffects": true,
-        "JITDispatch": false
-      },
-      "WasmX87BinaryStack u8:$Op, u8:$DstStack, u8:$SrcStack1, u8:$SrcStack2, u8:$Pop": {
-        "HasSideEffects": true,
         "JITDispatch": false
       },
       "GPR = F80StackTest u8:$SrcStack": {
