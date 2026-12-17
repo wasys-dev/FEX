@@ -1157,7 +1157,7 @@ bool EmitArm64RegionToIR(IREmitter& Emitter,
                            uint32_t& OutDecodedInsns,
                            const Arm64SpeculativeCalleeHook* SpecHook) {
   OutDecodedInsns = 0;
-  std::vector<uint64_t> SortedStarts = DiscoverA64Blocks(Code, CodeSize, BasePC, EntryPC, MaxInstructions);
+  std::vector<uint64_t> SortedStarts = DiscoverA64Blocks(Code, CodeSize, BasePC, EntryPC, MaxInstructions, SpecHook);
   if (SortedStarts.empty()) return false;
   auto IRHeader = Emitter._IRHeader(Emitter.Invalid(), EntryPC, 0, MaxInstructions, 0, 0);
   std::map<uint64_t, Ref> BlockMap;
