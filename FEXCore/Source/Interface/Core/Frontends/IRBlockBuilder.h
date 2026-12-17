@@ -23,6 +23,7 @@ public:
     VecCache_.fill(nullptr);
     DirtyGPRMask_ = 0;
     DirtyVecMask_ = 0;
+    ZeroExt32Mask_ = 0;
   }
 
   FEXCore::IR::Ref Const(FEXCore::IR::OpSize Size, uint64_t Val) {
@@ -62,6 +63,9 @@ public:
     }
     if (Size != PtrSize_) {
       if (Size == FEXCore::IR::OpSize::i32Bit && PtrSize_ == FEXCore::IR::OpSize::i64Bit) {
+        if ((ZeroExt32Mask_ & (1u << Reg)) != 0) {
+          return Val;
+        }
         return E_._Bfe(FEXCore::IR::OpSize::i32Bit, 32, 0, Val).Node;
       }
     }
@@ -73,7 +77,18 @@ public:
       return;
     }
     if (Size == FEXCore::IR::OpSize::i32Bit && PtrSize_ == FEXCore::IR::OpSize::i64Bit) {
-      Val = E_._Bfe(FEXCore::IR::OpSize::i64Bit, 32, 0, Val).Node;
+      const auto* Header = E_.ViewIR().GetOp<FEXCore::IR::IROp_Header>(Val);
+      bool AlreadyBfe32 = false;
+      if (Header->Op == FEXCore::IR::IROps::OP_BFE) {
+        const auto* Bfe = E_.ViewIR().GetOp<FEXCore::IR::IROp_Bfe>(Val);
+        AlreadyBfe32 = (Bfe->Width == 32 && Bfe->lsb == 0);
+      }
+      if (!AlreadyBfe32) {
+        Val = E_._Bfe(FEXCore::IR::OpSize::i64Bit, 32, 0, Val).Node;
+      }
+      ZeroExt32Mask_ |= (1u << Reg);
+    } else {
+      ZeroExt32Mask_ &= ~(1u << Reg);
     }
     GPRCache_[Reg] = Val;
     DirtyGPRMask_ |= (1u << Reg);
@@ -162,6 +177,7 @@ private:
   std::array<FEXCore::IR::Ref, 32> VecCache_ {};
   uint32_t DirtyGPRMask_ {0};
   uint32_t DirtyVecMask_ {0};
+  uint32_t ZeroExt32Mask_ {0};
 };
 
 } // namespace FEXCore::Frontend
