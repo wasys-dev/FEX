@@ -158,21 +158,30 @@ static bool EmitArm64NonTermInsn(IREmitter& Emitter, IRBlockBuilder& B, uint32_t
           OpSize Sz = Sf ? OpSize::i64Bit : OpSize::i32Bit;
           Ref Src = B.ReadGPR(Rn, Sz, true);
           if (Opc == 0u || Opc == 2u) { // SBFM / UBFM
-            if (Imms >= Immr) {
+            if (Imms == WidthBits - 1u) { // LSR #imm / ASR #imm
+              Ref Res = (Immr == 0u) ? Src
+                      : (Opc == 2u)  ? Emitter._Lshr(Sz, Src, B.Const(Sz, Immr)).Node
+                                     : Emitter._Ashr(Sz, Src, B.Const(Sz, Immr)).Node;
+              B.WriteGPR(Rd, Res, Sz, true);
+            } else if (Imms >= Immr) {
               uint8_t Width = static_cast<uint8_t>(Imms - Immr + 1u);
               uint8_t Lsb = static_cast<uint8_t>(Immr);
               Ref Res = (Opc == 0u) ? Emitter._Sbfe(Sz, Width, Lsb, Src).Node
                                     : Emitter._Bfe(Sz, Width, Lsb, Src).Node;
               B.WriteGPR(Rd, Res, Sz, true);
-            } else {
-              // LSL / SXTB / SXTH / UXTB / UXTH alias (Imms < Immr)
+            } else if (Imms + 1u == Immr) { // LSL #(WidthBits - Immr)
               uint32_t Shift = WidthBits - Immr;
-              uint64_t KeepMask = ((Imms + 1u) >= 64u) ? ~0ULL : ((1ULL << (Imms + 1u)) - 1ULL);
-              Ref Masked = Emitter._And(Sz, Src, B.Const(Sz, KeepMask)).Node;
-              if (Opc == 0u) { // sign extend low Imms+1 bits then shift left
-                uint32_t TopShift = WidthBits - (Imms + 1u);
-                Ref Shl = Emitter._Lshl(Sz, Src, B.Const(Sz, TopShift)).Node;
-                Masked = Emitter._Ashr(Sz, Shl, B.Const(Sz, TopShift)).Node;
+              Ref Res = Emitter._Lshl(Sz, Src, B.Const(Sz, Shift)).Node;
+              B.WriteGPR(Rd, Res, Sz, true);
+            } else {
+              // SBFIZ / UBFIZ (Imms + 1 < Immr)
+              uint32_t Shift = WidthBits - Immr;
+              Ref Masked = nullptr;
+              if (Opc == 0u) {
+                Masked = Emitter._Sbfe(Sz, static_cast<uint8_t>(Imms + 1u), 0, Src).Node;
+              } else {
+                uint64_t KeepMask = ((Imms + 1u) >= 64u) ? ~0ULL : ((1ULL << (Imms + 1u)) - 1ULL);
+                Masked = Emitter._And(Sz, Src, B.Const(Sz, KeepMask)).Node;
               }
               Ref Res = Emitter._Lshl(Sz, Masked, B.Const(Sz, Shift)).Node;
               B.WriteGPR(Rd, Res, Sz, true);
@@ -191,17 +200,23 @@ static bool EmitArm64NonTermInsn(IREmitter& Emitter, IRBlockBuilder& B, uint32_t
               B.WriteGPR(Rd, Res, Sz, true);
             }
           }
-        } else if (Op1 == 0x7u) { // EXTR
+        } else if (Op1 == 0x7u) { // EXTR / ROR (imm)
           bool Sf = (Insn >> 31) & 1u;
           uint32_t Rm = (Insn >> 16) & 31u;
           uint32_t Imms = (Insn >> 10) & 0x3Fu;
           uint32_t Rn = (Insn >> 5) & 31u;
           uint32_t Rd = Insn & 31u;
           OpSize Sz = Sf ? OpSize::i64Bit : OpSize::i32Bit;
+          uint32_t WidthBits = Sf ? 64u : 32u;
           Ref Hi = B.ReadGPR(Rn, Sz, true);
-          Ref Lo = B.ReadGPR(Rm, Sz, true);
-          Ref Res = Emitter._Extr(Sz, Hi, Lo, static_cast<uint8_t>(Imms)).Node;
-          B.WriteGPR(Rd, Res, Sz, true);
+          if (Rn == Rm && Imms < WidthBits) { // ROR #Imms
+            Ref Res = (Imms == 0u) ? Hi : Emitter._Ror(Sz, Hi, B.Const(Sz, Imms)).Node;
+            B.WriteGPR(Rd, Res, Sz, true);
+          } else {
+            Ref Lo = B.ReadGPR(Rm, Sz, true);
+            Ref Res = Emitter._Extr(Sz, Hi, Lo, static_cast<uint8_t>(Imms)).Node;
+            B.WriteGPR(Rd, Res, Sz, true);
+          }
         } else {
           Handled = false;
         }
@@ -433,9 +448,10 @@ static bool EmitArm64NonTermInsn(IREmitter& Emitter, IRBlockBuilder& B, uint32_t
             } else {
               B.WriteGPR(Rd, Emitter._NZCVSelectIncrement(Sz, MapA64Cond(Cond), TVal, FVal).Node, Sz, true);
             }
+          } else if (Opc && Op2Low == 0u && Rn == 31u && Rm == 31u && Cond < 14u) { // CSETM Rd, inv(Cond)
+            B.WriteGPR(Rd, Emitter._NZCVSelect(Sz, MapA64Cond(Cond ^ 1u), B.Const(Sz, ~0ULL), B.Zero(Sz)).Node, Sz, true);
           } else {
-            Ref AltF = Opc ? Emitter._Neg(Sz, FVal).Node : Emitter._Not(Sz, FVal).Node;
-            if (Opc && Op2Low == 0u) AltF = Emitter._Not(Sz, FVal).Node;
+            Ref AltF = (!Opc || Op2Low == 0u) ? Emitter._Not(Sz, FVal).Node : Emitter._Neg(Sz, FVal).Node;
             B.WriteGPR(Rd, Emitter._NZCVSelect(Sz, MapA64Cond(Cond), TVal, AltF).Node, Sz, true);
           }
         } else if (Op1 == 1u && Op2 == 0x2u) { // CCMP / CCMN
@@ -451,16 +467,17 @@ static bool EmitArm64NonTermInsn(IREmitter& Emitter, IRBlockBuilder& B, uint32_t
           uint32_t Op31 = (Insn >> 21) & 7u;
           bool O0 = (Insn >> 15) & 1u;
           uint32_t Ra = (Insn >> 10) & 31u;
-          if (Op31 == 0u) { // MADD / MSUB
+          if (Op31 == 0u) { // MADD / MSUB / MUL / MNEG
             Ref Prod = Emitter._Mul(Sz, B.ReadGPR(Rn, Sz, true), B.ReadGPR(Rm, Sz, true)).Node;
-            if (Ra == 31u && !O0) {
-              B.WriteGPR(Rd, Prod, Sz, true);
+            if (Ra == 31u) {
+              Ref Res = O0 ? Emitter._Neg(Sz, Prod).Node : Prod;
+              B.WriteGPR(Rd, Res, Sz, true);
             } else {
               Ref Acc = B.ReadGPR(Ra, Sz, true);
               Ref Res = O0 ? Emitter._Sub(Sz, Acc, Prod).Node : Emitter._Add(Sz, Acc, Prod).Node;
               B.WriteGPR(Rd, Res, Sz, true);
             }
-          } else if (Op31 == 1u || Op31 == 5u) { // SMADDL / UMADDL
+          } else if (Op31 == 1u || Op31 == 5u) { // SMADDL / UMADDL / SMULL / UMULL / SMNEGL / UMNEGL
             Ref S1 = B.ReadGPR(Rn, OpSize::i32Bit, true);
             Ref S2 = B.ReadGPR(Rm, OpSize::i32Bit, true);
             Ref W1 = (Op31 == 1u) ? Emitter._Sbfe(OpSize::i64Bit, 32, 0, S1).Node
@@ -468,8 +485,9 @@ static bool EmitArm64NonTermInsn(IREmitter& Emitter, IRBlockBuilder& B, uint32_t
             Ref W2 = (Op31 == 1u) ? Emitter._Sbfe(OpSize::i64Bit, 32, 0, S2).Node
                                   : Emitter._Bfe(OpSize::i64Bit, 32, 0, S2).Node;
             Ref Prod = Emitter._Mul(OpSize::i64Bit, W1, W2).Node;
-            if (Ra == 31u && !O0) {
-              B.WriteGPR(Rd, Prod, OpSize::i64Bit, true);
+            if (Ra == 31u) {
+              Ref Res = O0 ? Emitter._Neg(OpSize::i64Bit, Prod).Node : Prod;
+              B.WriteGPR(Rd, Res, OpSize::i64Bit, true);
             } else {
               Ref Acc = B.ReadGPR(Ra, OpSize::i64Bit, true);
               Ref Res = O0 ? Emitter._Sub(OpSize::i64Bit, Acc, Prod).Node : Emitter._Add(OpSize::i64Bit, Acc, Prod).Node;
