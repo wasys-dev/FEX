@@ -670,14 +670,18 @@ static bool EmitArm64NonTermInsn(IREmitter& Emitter, IRBlockBuilder& B, uint32_t
             Handled = false;
           }
           if (Old) B.WriteGPR(Rt, Old, MemSz == OpSize::i64Bit ? OpSize::i64Bit : OpSize::i32Bit, true);
-        } else if (((Insn >> 24) & 0x3Fu) == 0x08u && ((Insn >> 21) & 1u) == 1u) { // CAS
-          OpSize MemSz = (SizeBits == 3u) ? OpSize::i64Bit : OpSize::i32Bit;
+        } else if (((Insn >> 24) & 0x3Fu) == 0x08u && ((Insn >> 21) & 1u) == 1u) { // CAS / CASB / CASH
+          OpSize MemSz = (SizeBits == 3u) ? OpSize::i64Bit
+                       : (SizeBits == 2u) ? OpSize::i32Bit
+                       : (SizeBits == 1u) ? OpSize::i16Bit
+                                          : OpSize::i8Bit;
+          OpSize RegSz = (MemSz == OpSize::i64Bit) ? OpSize::i64Bit : OpSize::i32Bit;
           uint32_t Rs = (Insn >> 16) & 31u;
           Ref Addr = B.ReadGPR(Rn, OpSize::i64Bit, false);
           Ref Exp = B.ReadGPR(Rs, MemSz, true);
           Ref Des = B.ReadGPR(Rt, MemSz, true);
           Ref Old = Emitter._CAS(MemSz, Exp, Des, Addr).Node;
-          B.WriteGPR(Rs, Old, MemSz, true);
+          B.WriteGPR(Rs, Old, RegSz, true);
         } else if (((Insn >> 24) & 0x3Fu) == 0x08u && ((Insn >> 21) & 1u) == 0u) { // LDAXR / LDXR / STLXR / STXR
           OpSize MemSz = (SizeBits == 3u) ? OpSize::i64Bit
                        : (SizeBits == 2u) ? OpSize::i32Bit

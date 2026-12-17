@@ -416,18 +416,38 @@ bool EmitArm32RegionToIR(IREmitter& Emitter,
           Ref Clz = Emitter._Sub(Sz, B.Const32(31u), Msb).Node;
           B.WriteGPR(Rd, Emitter._Select(Sz, Sz, CondClass::EQ, S1, B.Zero(Sz), B.Const32(32u), Clz).Node, Sz);
         }
-        // LDREX / STREX
-        else if ((Insn & 0x0FF00FF0u) == 0x01900F90u) { // LDREX
+        // LDREX / LDREXD / LDREXB / LDREXH and STREX / STREXD / STREXB / STREXH
+        else if ((Insn & 0x0F900FF0u) == 0x01900F90u) { // LDREX*
+          uint32_t ExType = (Insn >> 21) & 3u;
           uint32_t Rn = (Insn >> 16) & 0xFu;
           uint32_t Rt = (Insn >> 12) & 0xFu;
+          Ref Addr = B.ReadGPR(Rn, Sz);
           Emitter._Fence(FenceType::LoadStore);
-          B.WriteGPR(Rt, Emitter._LoadMem(RegClass::GPR, Sz, B.ReadGPR(Rn, Sz), Emitter.Invalid(), Sz, MemOffsetType::SXTX, 1).Node, Sz);
-        } else if ((Insn & 0x0FF00FF0u) == 0x01800F90u) { // STREX
+          if (ExType == 1u) { // LDREXD
+            Ref Lo = Emitter._LoadMem(RegClass::GPR, Sz, Addr, Emitter.Invalid(), Sz, MemOffsetType::SXTX, 1).Node;
+            Ref Hi = Emitter._LoadMem(RegClass::GPR, Sz, Emitter._Add(Sz, Addr, B.Const32(4u)).Node, Emitter.Invalid(), Sz, MemOffsetType::SXTX, 1).Node;
+            B.WriteGPR(Rt, Lo, Sz);
+            if (Rt + 1u < 15u) B.WriteGPR(Rt + 1u, Hi, Sz);
+          } else {
+            OpSize MemSz = (ExType == 2u) ? OpSize::i8Bit : (ExType == 3u) ? OpSize::i16Bit : Sz;
+            B.WriteGPR(Rt, Emitter._LoadMem(RegClass::GPR, MemSz, Addr, Emitter.Invalid(), MemSz, MemOffsetType::SXTX, 1).Node, Sz);
+          }
+        } else if ((Insn & 0x0F900FF0u) == 0x01800F90u) { // STREX*
+          uint32_t ExType = (Insn >> 21) & 3u;
           uint32_t Rn = (Insn >> 16) & 0xFu;
           uint32_t Rd = (Insn >> 12) & 0xFu;
           uint32_t Rt = Insn & 0xFu;
+          Ref Addr = B.ReadGPR(Rn, Sz);
           Emitter._Fence(FenceType::LoadStore);
-          Emitter._StoreMem(RegClass::GPR, Sz, B.ReadGPR(Rt, Sz), B.ReadGPR(Rn, Sz), Emitter.Invalid(), Sz, MemOffsetType::SXTX, 1);
+          if (ExType == 1u) { // STREXD
+            Emitter._StoreMem(RegClass::GPR, Sz, B.ReadGPR(Rt, Sz), Addr, Emitter.Invalid(), Sz, MemOffsetType::SXTX, 1);
+            if (Rt + 1u < 15u) {
+              Emitter._StoreMem(RegClass::GPR, Sz, B.ReadGPR(Rt + 1u, Sz), Emitter._Add(Sz, Addr, B.Const32(4u)).Node, Emitter.Invalid(), Sz, MemOffsetType::SXTX, 1);
+            }
+          } else {
+            OpSize MemSz = (ExType == 2u) ? OpSize::i8Bit : (ExType == 3u) ? OpSize::i16Bit : Sz;
+            Emitter._StoreMem(RegClass::GPR, MemSz, B.ReadGPR(Rt, Sz), Addr, Emitter.Invalid(), MemSz, MemOffsetType::SXTX, 1);
+          }
           Emitter._Fence(FenceType::LoadStore);
           B.WriteGPR(Rd, B.Zero(Sz), Sz);
         }
