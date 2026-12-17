@@ -1190,6 +1190,57 @@ bool EmitArm64RegionToIR(IREmitter& Emitter,
   std::vector<DeferredInlinedBLR> DeferredInlinedBLRs;
   uint32_t InlinedBLRCount = 0;
 
+  struct DeferredSyscallRet {
+    Ref RetBlk {};
+    Ref FallbackRetBlk {};
+    uint64_t ExpectedLR {0};
+    uint64_t RetPC {0};
+    uint64_t NextPC {0};
+  };
+  std::vector<DeferredSyscallRet> DeferredSyscallRets;
+  uint32_t InlinedDirectBLCount = 0;
+
+  auto MayClobberX30 = [](uint32_t LeafInsn) -> bool {
+    if ((LeafInsn & 31u) == 30u) {
+      return true;
+    }
+    return ((LeafInsn >> 27) & 7u) == 5u && ((LeafInsn >> 22) & 1u) == 1u && ((LeafInsn >> 10) & 31u) == 30u;
+  };
+
+  auto RecordLeafCodePages = [&](uint64_t Base, size_t InsnCount) {
+    if (!SpecHook || !SpecHook->RecordCodePage || InsnCount == 0) {
+      return;
+    }
+    constexpr uint64_t PageMask = ~4095ULL;
+    const uint64_t StartPage = Base & PageMask;
+    const uint64_t EndPage = (Base + static_cast<uint64_t>(InsnCount) * 4ULL - 1ULL) & PageMask;
+    for (uint64_t Page = StartPage; Page <= EndPage; Page += 4096ULL) {
+      SpecHook->RecordCodePage(SpecHook->UserData, Page);
+    }
+  };
+
+  auto EmitArm64Svc = [&](IRBlockBuilder& B, uint64_t SvcPC) {
+    Ref Nr = B.ReadGPR(8, OpSize::i64Bit, false);
+    Emitter._StoreContextGPR(OpSize::i64Bit, Nr, CPUStateOffsets::SyscallNr);
+    bool IsZeroArgLeaf = false;
+    if (Nr != nullptr) {
+      const auto* NrHeader = Emitter.ViewIR().GetOp<IROp_Header>(Nr);
+      if (NrHeader->Op == IROps::OP_CONSTANT) {
+        const uint64_t ConstNr = Emitter.ViewIR().GetOp<IROp_Constant>(Nr)->Constant;
+        IsZeroArgLeaf = (ConstNr == 124 || ConstNr == 172 || ConstNr == 173 || ConstNr == 178);
+      }
+    }
+    if (!IsZeroArgLeaf) {
+      for (uint32_t A = 0; A < 6; ++A) {
+        Ref Arg = B.ReadGPR(A, OpSize::i64Bit, false);
+        Emitter._StoreContextGPR(OpSize::i64Bit, Arg, CPUStateOffsets::SyscallArgOffset(A));
+      }
+    }
+    Emitter._StoreContextGPR(OpSize::i64Bit, B.Const64(SvcPC + 4), CPUStateOffsets::RIP);
+    B.FlushAll();
+    Emitter._Syscall();
+  };
+
   auto TryInlinePureLeafBLR = [&](IRBlockBuilder& B, uint32_t Rn, uint64_t CallPC) -> bool {
     if (!SpecHook || !SpecHook->ReadGuestGPR || !SpecHook->ReadGuestCode || Rn >= 30 || InlinedBLRCount >= 2) {
       return false;
@@ -1219,14 +1270,7 @@ bool EmitArm64RegionToIR(IREmitter& Emitter,
         FoundRet = !LeafInsns.empty();
         break;
       }
-      if (ClassifyA64Insn(LeafInsn, SpecTarget + static_cast<uint64_t>(I) * 4ULL).IsTerm) {
-        return false;
-      }
-      // Conservatively reject instructions that may clobber x30 (Rd/Rt == 30, or LDP Rt2 == 30).
-      if ((LeafInsn & 31u) == 30u) {
-        return false;
-      }
-      if (((LeafInsn >> 27) & 7u) == 5u && ((LeafInsn >> 22) & 1u) == 1u && ((LeafInsn >> 10) & 31u) == 30u) {
+      if (ClassifyA64Insn(LeafInsn, SpecTarget + static_cast<uint64_t>(I) * 4ULL).IsTerm || MayClobberX30(LeafInsn)) {
         return false;
       }
       LeafInsns.push_back(LeafInsn);
@@ -1235,15 +1279,7 @@ bool EmitArm64RegionToIR(IREmitter& Emitter,
       return false;
     }
 
-    if (SpecHook->RecordCodePage) {
-      constexpr uint64_t PageMask = ~4095ULL;
-      const uint64_t StartPage = SpecTarget & PageMask;
-      const uint64_t EndAddr = SpecTarget + static_cast<uint64_t>(LeafInsns.size() + 1) * 4ULL - 1ULL;
-      const uint64_t EndPage = EndAddr & PageMask;
-      for (uint64_t Page = StartPage; Page <= EndPage; Page += 4096ULL) {
-        SpecHook->RecordCodePage(SpecHook->UserData, Page);
-      }
-    }
+    RecordLeafCodePages(SpecTarget, LeafInsns.size() + 1);
 
     Ref Target = B.ReadGPR(Rn, OpSize::i64Bit, true);
     B.WriteGPR(30, B.Const64(CallPC + 4), OpSize::i64Bit);
@@ -1263,6 +1299,110 @@ bool EmitArm64RegionToIR(IREmitter& Emitter,
     Emitter._CondJump(Target, B.Const64(SpecTarget), InlineBlk.Node, FallbackBlk.Node, CondClass::EQ, OpSize::i64Bit, false);
     DeferredInlinedBLRs.push_back({InlineBlk.Node, FallbackBlk.Node, Rn, SpecTarget, CallPC + 4, std::move(LeafInsns)});
     ++InlinedBLRCount;
+    return true;
+  };
+
+  auto TryInlineDirectLeafBL = [&](IRBlockBuilder& B, uint64_t Target, uint64_t CallPC) -> bool {
+    if (!SpecHook || !SpecHook->ReadGuestCode || Target == EntryPC || InlinedDirectBLCount >= 4 ||
+        (Target & 3ULL) != 0 || BlockMap.find(Target) != BlockMap.end() ||
+        BlockMap.find(CallPC + 4) == BlockMap.end()) {
+      return false;
+    }
+    const int64_t Diff = static_cast<int64_t>(Target - EntryPC);
+    if (Diff < -(1LL << 30) || Diff > (1LL << 30)) {
+      return false;
+    }
+
+    std::vector<uint32_t> LeafInsns;
+    LeafInsns.reserve(16);
+    std::optional<uint32_t> SvcIdx;
+    bool FoundRet = false;
+    for (uint32_t I = 0; I < 16; ++I) {
+      uint32_t LeafInsn = 0;
+      const uint64_t CurPC = Target + static_cast<uint64_t>(I) * 4ULL;
+      if (!SpecHook->ReadGuestCode(SpecHook->UserData, CurPC, reinterpret_cast<uint8_t*>(&LeafInsn), sizeof(LeafInsn))) {
+        return false;
+      }
+      if (LeafInsn == 0xD65F03C0u) { // RET x30
+        FoundRet = (!LeafInsns.empty() || SvcIdx.has_value());
+        break;
+      }
+      if (SvcIdx.has_value()) {
+        // Syscall-wrapper leaf must immediately RET after SVC.
+        return false;
+      }
+      if ((LeafInsn & 0xFFE0001Fu) == 0xD4000001u) { // SVC #imm
+        SvcIdx = I;
+        continue;
+      }
+      if (ClassifyA64Insn(LeafInsn, CurPC).IsTerm || MayClobberX30(LeafInsn)) {
+        return false;
+      }
+      LeafInsns.push_back(LeafInsn);
+    }
+    if (!FoundRet) {
+      return false;
+    }
+
+    const size_t TotalInsns = LeafInsns.size() + (SvcIdx.has_value() ? 2u : 1u);
+    if (SvcIdx.has_value()) {
+      const uint64_t SvcPC = Target + static_cast<uint64_t>(*SvcIdx) * 4ULL;
+      const uint64_t RetPC = SvcPC + 4ULL;
+      if (BlockMap.find(RetPC) != BlockMap.end()) {
+        return false;
+      }
+      const int64_t RetDiff = static_cast<int64_t>(RetPC - EntryPC);
+      if (RetDiff < -(1LL << 30) || RetDiff > (1LL << 30)) {
+        return false;
+      }
+      RecordLeafCodePages(Target, TotalInsns);
+      B.WriteGPR(30, B.Const64(CallPC + 4), OpSize::i64Bit);
+      for (size_t I = 0; I < LeafInsns.size(); ++I) {
+        const uint64_t InsnPC = Target + static_cast<uint64_t>(I) * 4ULL;
+        Emitter._GuestOpcode(static_cast<uint32_t>(InsnPC - EntryPC));
+        ++OutDecodedInsns;
+        if (!EmitArm64NonTermInsn(Emitter, B, LeafInsns[I], InsnPC)) {
+          B.EmitExit(InsnPC);
+          ++InlinedDirectBLCount;
+          return true;
+        }
+      }
+      Ref SavedBlock = Emitter.GetCurrentBlock();
+      Ref SavedCursor = Emitter.GetWriteCursor();
+      auto RetBlk = Emitter.CreateCodeNode(false, static_cast<uint32_t>(RetDiff));
+      RetBlk.first->GuestBlockBoundary = true;
+      Emitter.LinkCodeBlocks(LastBlock, RetBlk.Node);
+      LastBlock = RetBlk.Node;
+      BlockMap[RetPC] = RetBlk.Node;
+      auto FallbackRetBlk = Emitter.CreateCodeNode(false, 0);
+      Emitter.LinkCodeBlocks(LastBlock, FallbackRetBlk.Node);
+      LastBlock = FallbackRetBlk.Node;
+      if (SavedBlock) Emitter.SetCurrentCodeBlock(SavedBlock);
+      Emitter.SetWriteCursor(SavedCursor);
+
+      Emitter._GuestOpcode(static_cast<uint32_t>(SvcPC - EntryPC));
+      ++OutDecodedInsns;
+      EmitArm64Svc(B, SvcPC);
+      DeferredSyscallRets.push_back({RetBlk.Node, FallbackRetBlk.Node, CallPC + 4, RetPC, CallPC + 4});
+      ++InlinedDirectBLCount;
+      return true;
+    }
+
+    RecordLeafCodePages(Target, TotalInsns);
+    B.WriteGPR(30, B.Const64(CallPC + 4), OpSize::i64Bit);
+    for (size_t I = 0; I < LeafInsns.size(); ++I) {
+      const uint64_t InsnPC = Target + static_cast<uint64_t>(I) * 4ULL;
+      Emitter._GuestOpcode(static_cast<uint32_t>(InsnPC - EntryPC));
+      ++OutDecodedInsns;
+      if (!EmitArm64NonTermInsn(Emitter, B, LeafInsns[I], InsnPC)) {
+        B.EmitExit(InsnPC);
+        ++InlinedDirectBLCount;
+        return true;
+      }
+    }
+    B.FlushAll();
+    Emitter._Jump(BlockMap[CallPC + 4]);
+    ++InlinedDirectBLCount;
     return true;
   };
 
@@ -1308,6 +1448,10 @@ bool EmitArm64RegionToIR(IREmitter& Emitter,
       }
       if ((Insn & 0xFC000000u) == 0x94000000u) { // BL
         uint64_t Target = PC + static_cast<uint64_t>(SignExtend(Insn & 0x03FFFFFFu, 26) * 4);
+        if (TryInlineDirectLeafBL(B, Target, PC)) {
+          Terminated = true;
+          break;
+        }
         B.WriteGPR(30, B.Const64(PC + 4), OpSize::i64Bit);
         B.FlushAll();
         auto It = BlockMap.find(Target);
@@ -1391,25 +1535,7 @@ bool EmitArm64RegionToIR(IREmitter& Emitter,
         break;
       }
       if ((Insn & 0xFFE0001Fu) == 0xD4000001u) { // SVC #imm
-        Ref Nr = B.ReadGPR(8, OpSize::i64Bit, false);
-        Emitter._StoreContextGPR(OpSize::i64Bit, Nr, CPUStateOffsets::SyscallNr);
-        bool IsZeroArgLeaf = false;
-        if (Nr != nullptr) {
-          const auto* NrHeader = Emitter.ViewIR().GetOp<IROp_Header>(Nr);
-          if (NrHeader->Op == IROps::OP_CONSTANT) {
-            const uint64_t ConstNr = Emitter.ViewIR().GetOp<IROp_Constant>(Nr)->Constant;
-            IsZeroArgLeaf = (ConstNr == 124 || ConstNr == 172 || ConstNr == 173 || ConstNr == 178);
-          }
-        }
-        if (!IsZeroArgLeaf) {
-          for (uint32_t A = 0; A < 6; ++A) {
-            Ref Arg = B.ReadGPR(A, OpSize::i64Bit, false);
-            Emitter._StoreContextGPR(OpSize::i64Bit, Arg, CPUStateOffsets::SyscallArgOffset(A));
-          }
-        }
-        Emitter._StoreContextGPR(OpSize::i64Bit, B.Const64(PC + 4), CPUStateOffsets::RIP);
-        B.FlushAll();
-        Emitter._Syscall();
+        EmitArm64Svc(B, PC);
         Terminated = true;
         break;
       }
@@ -1462,6 +1588,27 @@ bool EmitArm64RegionToIR(IREmitter& Emitter,
         B.FlushAll();
         Emitter._Jump(BlockMap[Entry.ReturnPC]);
       }
+    }
+  }
+
+  for (const auto& Entry : DeferredSyscallRets) {
+    Emitter.SetCurrentCodeBlock(Entry.FallbackRetBlk);
+    {
+      IRBlockBuilder B(Emitter, OpSize::i64Bit);
+      B.ResetBlockCache();
+      B.EmitDynamicExit(B.ReadGPR(30, OpSize::i64Bit, true), BranchHint::Return);
+    }
+
+    Emitter.SetCurrentCodeBlock(Entry.RetBlk);
+    {
+      IRBlockBuilder B(Emitter, OpSize::i64Bit);
+      B.ResetBlockCache();
+      Emitter._GuestOpcode(static_cast<uint32_t>(Entry.RetPC - EntryPC));
+      ++OutDecodedInsns;
+      Ref LR = B.ReadGPR(30, OpSize::i64Bit, true);
+      B.FlushAll();
+      Emitter._CondJump(LR, B.Const64(Entry.ExpectedLR), BlockMap[Entry.NextPC], Entry.FallbackRetBlk, CondClass::EQ,
+                        OpSize::i64Bit, false);
     }
   }
 
