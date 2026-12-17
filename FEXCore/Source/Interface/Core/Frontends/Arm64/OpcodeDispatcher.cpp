@@ -1090,7 +1090,21 @@ bool EmitArm64RegionToIR(IREmitter& Emitter,
             Ref V = Emitter._VDupFromGPR(OpSize::i128Bit, OpSize::i8Bit, B.Const32(static_cast<uint32_t>(Imm8))).Node;
             if (!Q) V = Emitter._VInsGPR(OpSize::i128Bit, OpSize::i64Bit, 1, V, B.Zero(OpSize::i64Bit)).Node;
             B.WriteVec(Rd, V);
-          } else if ((Cmode & 0x9u) == 0x0u) { // MOVI / MVNI 32-bit shifted
+          } else if ((Cmode & 0xDu) == 0x8u) { // MOVI / MVNI 16-bit shifted (Cmode=8,10)
+            uint16_t Val16 = static_cast<uint16_t>(Imm8 << ((Cmode & 2u) ? 8u : 0u));
+            if (Op) Val16 = static_cast<uint16_t>(~Val16);
+            Ref V = Emitter._VDupFromGPR(OpSize::i128Bit, OpSize::i16Bit, B.Const32(Val16)).Node;
+            if (!Q) V = Emitter._VInsGPR(OpSize::i128Bit, OpSize::i64Bit, 1, V, B.Zero(OpSize::i64Bit)).Node;
+            B.WriteVec(Rd, V);
+          } else if ((Cmode & 0xDu) == 0x9u) { // ORR (Op=0) / BIC (Op=1) 16-bit shifted (Cmode=9,11)
+            uint16_t Val16 = static_cast<uint16_t>(Imm8 << ((Cmode & 2u) ? 8u : 0u));
+            Ref ImmV = Emitter._VDupFromGPR(OpSize::i128Bit, OpSize::i16Bit, B.Const32(Val16)).Node;
+            Ref Cur = B.ReadVec(Rd);
+            Ref V = Op ? Emitter._VAnd(OpSize::i128Bit, Cur, Emitter._VNot(OpSize::i128Bit, ImmV).Node).Node
+                       : Emitter._VOr(OpSize::i128Bit, Cur, ImmV).Node;
+            if (!Q) V = Emitter._VInsGPR(OpSize::i128Bit, OpSize::i64Bit, 1, V, B.Zero(OpSize::i64Bit)).Node;
+            B.WriteVec(Rd, V);
+          } else if ((Cmode & 0x9u) == 0x0u) { // MOVI / MVNI 32-bit shifted (Cmode=0,2,4,6)
             uint32_t Val32 = static_cast<uint32_t>(Imm8) << ((Cmode >> 1) * 8u);
             if (Op) Val32 = ~Val32;
             Ref V = Emitter._VDupFromGPR(OpSize::i128Bit, OpSize::i32Bit, B.Const32(Val32)).Node;

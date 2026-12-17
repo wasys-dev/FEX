@@ -98,6 +98,7 @@ DecodedTerm ClassifyA64Insn(uint32_t Insn, uint64_t PC) {
     }
     if ((Insn & 0xFFE0001Fu) == 0xD4000001u) { // SVC
       T.IsTerm = true;
+      T.HasFallthrough = true;
       return T;
     }
   }

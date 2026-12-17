@@ -667,8 +667,12 @@ int main(int argc, char** argv, char** const envp) {
   ThunkHandler->AppendThunkDefinitions(FEX::VDSO::GetVDSOThunkDefinitions(Loader.Is64BitMode()));
   SignalDelegation->SetVDSOSymbols();
 
+  const auto GuestArch = Loader.GetGuestArch();
+  const bool IsX86Guest =
+    GuestArch == FEXCore::GuestArch::X86_64 || GuestArch == FEXCore::GuestArch::X86_32 || GuestArch == FEXCore::GuestArch::Unknown;
+
   {
-    Loader.SetVDSOBase(VDSOMapping.VDSOBase);
+    Loader.SetVDSOBase(IsX86Guest ? VDSOMapping.VDSOBase : nullptr);
     Loader.CalculateHWCaps(CTX.get());
 
     if (!Loader.MapMemory(SyscallHandler.get(), ParentThread->Thread)) {
@@ -695,7 +699,6 @@ int main(int argc, char** argv, char** const envp) {
   // Pull RIP and stack pointer from loader and set the thread data to it.
   ParentThread->Thread->CurrentFrame->State.rip = Loader.DefaultRIP();
   ParentThread->Thread->CurrentFrame->State.gregs[FEXCore::X86State::REG_RSP] = Loader.GetStackPointer();
-  const auto GuestArch = Loader.GetGuestArch();
   ParentThread->Thread->CurrentFrame->State.GuestExt.GuestArchTag = static_cast<uint32_t>(GuestArch);
   if (GuestArch == FEXCore::GuestArch::Arm64) {
     ParentThread->Thread->CurrentFrame->State.GuestExt.ExtGPR[15] = Loader.GetStackPointer();

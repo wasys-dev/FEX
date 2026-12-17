@@ -62,6 +62,7 @@ inline constexpr uint64_t MapSyscallNameToX64(const char* Name) noexcept {
   if (StrEq(Name, "mremap")) return 25;
   if (StrEq(Name, "madvise")) return 28;
   if (StrEq(Name, "dup")) return 32;
+  if (StrEq(Name, "nanosleep")) return 35;
   if (StrEq(Name, "getpid")) return 39;
   if (StrEq(Name, "socket")) return 41;
   if (StrEq(Name, "connect")) return 42;
@@ -72,8 +73,10 @@ inline constexpr uint64_t MapSyscallNameToX64(const char* Name) noexcept {
   if (StrEq(Name, "kill")) return 62;
   if (StrEq(Name, "uname")) return 63;
   if (StrEq(Name, "fcntl")) return 72;
+  if (StrEq(Name, "ftruncate")) return 77;
   if (StrEq(Name, "getcwd")) return 79;
   if (StrEq(Name, "chdir")) return 80;
+  if (StrEq(Name, "fchdir")) return 81;
   if (StrEq(Name, "gettimeofday")) return 96;
   if (StrEq(Name, "getrlimit")) return 97;
   if (StrEq(Name, "getrusage")) return 98;
@@ -86,6 +89,7 @@ inline constexpr uint64_t MapSyscallNameToX64(const char* Name) noexcept {
   if (StrEq(Name, "getppid")) return 110;
   if (StrEq(Name, "gettid")) return 186;
   if (StrEq(Name, "futex")) return 202;
+  if (StrEq(Name, "getdents64")) return 217;
   if (StrEq(Name, "set_tid_address")) return 218;
   if (StrEq(Name, "clock_gettime")) return 228;
   if (StrEq(Name, "clock_getres")) return 229;
@@ -94,10 +98,15 @@ inline constexpr uint64_t MapSyscallNameToX64(const char* Name) noexcept {
   if (StrEq(Name, "openat")) return 257;
   if (StrEq(Name, "mkdirat")) return 258;
   if (StrEq(Name, "fchownat")) return 260;
+  if (StrEq(Name, "newfstatat")) return 262;
   if (StrEq(Name, "unlinkat")) return 263;
   if (StrEq(Name, "readlinkat")) return 267;
   if (StrEq(Name, "fchmodat")) return 268;
+  if (StrEq(Name, "faccessat")) return 269;
+  if (StrEq(Name, "ppoll")) return 271;
+  if (StrEq(Name, "set_robust_list")) return 273;
   if (StrEq(Name, "dup3")) return 292;
+  if (StrEq(Name, "pipe2")) return 293;
   if (StrEq(Name, "prlimit64")) return 302;
   if (StrEq(Name, "getrandom")) return 318;
   if (StrEq(Name, "statx")) return 332;

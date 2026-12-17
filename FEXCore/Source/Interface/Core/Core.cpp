@@ -585,12 +585,65 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
     const auto GuestArch = static_cast<FEXCore::GuestArch>(Thread->CurrentFrame->State.GuestExt.GuestArchTag);
     if (GuestArch != FEXCore::GuestArch::Unknown && !FEXCore::Frontend::GuestArchUsesNativeX86Frontend(GuestArch)) {
       const bool IsThumb = (GuestArch == FEXCore::GuestArch::Arm32) && ((Thread->CurrentFrame->State.GuestExt.ModeFlags & 1U) != 0U);
-      const uint32_t MaxInstructions = MaxInst ? static_cast<uint32_t>(MaxInst) : 256U;
-      const size_t CodeSize = static_cast<size_t>(MaxInstructions) * 4U;
+      const uint32_t MaxInstructions = (MaxInst && MaxInst < 256U) ? static_cast<uint32_t>(MaxInst) : 256U;
+      constexpr uint64_t MaxForwardBytes = 8192ULL;
+      constexpr uint64_t MaxArm64BackBytes = 512ULL;
+      const uint64_t BackBytes = (GuestArch == FEXCore::GuestArch::Arm64) ? std::min<uint64_t>(GuestRIP, MaxArm64BackBytes) : 0ULL;
       uint32_t DecodedInsns = 0;
-      const bool Emitted = FEXCore::Frontend::DecodeGuestRegion(
-        GuestArch, *Thread->OpDispatcher, reinterpret_cast<const uint8_t*>(GuestRIP), CodeSize, GuestRIP, GuestRIP, MaxInstructions, IsThumb,
+      bool Emitted = false;
+#if defined(ARCHITECTURE_wasm64)
+      constexpr uint64_t PageSize = 4096ULL;
+      std::array<uint8_t, MaxArm64BackBytes + MaxForwardBytes> WindowBuf {};
+      uint64_t WindowStart = GuestRIP;
+      uint64_t WindowEnd = GuestRIP;
+      const uint64_t RipPageBase = GuestRIP & ~(PageSize - 1ULL);
+      const uint64_t RipPageEnd = RipPageBase + PageSize;
+      const uint64_t FirstFwdEnd = std::min<uint64_t>(GuestRIP + MaxForwardBytes, RipPageEnd);
+      const size_t FirstFwdLen = static_cast<size_t>(FirstFwdEnd - GuestRIP);
+      uint64_t FaultAddr = 0;
+      if (!FEXCore::CPU::Wasm64ReadGuestInstructionBytes(Thread, GuestRIP, WindowBuf.data() + BackBytes, FirstFwdLen, &FaultAddr)) {
+        Thread->OpDispatcher->DelayedDisownBuffer();
+        return {std::nullopt, 0, 0, 0, 0};
+      }
+      WindowEnd = FirstFwdEnd;
+      while (WindowEnd < GuestRIP + MaxForwardBytes) {
+        const uint64_t NextEnd = std::min<uint64_t>(GuestRIP + MaxForwardBytes, WindowEnd + PageSize);
+        const size_t ChunkLen = static_cast<size_t>(NextEnd - WindowEnd);
+        if (!FEXCore::CPU::Wasm64ReadGuestInstructionBytes(Thread, WindowEnd, WindowBuf.data() + BackBytes + (WindowEnd - GuestRIP),
+                                                           ChunkLen, &FaultAddr)) {
+          break;
+        }
+        WindowEnd = NextEnd;
+      }
+      if (BackBytes > 0) {
+        const uint64_t WantedStart = GuestRIP - BackBytes;
+        const uint64_t SamePageStart = std::max<uint64_t>(WantedStart, RipPageBase);
+        const size_t SamePageLen = static_cast<size_t>(GuestRIP - SamePageStart);
+        if (SamePageLen == 0 ||
+            FEXCore::CPU::Wasm64ReadGuestInstructionBytes(Thread, SamePageStart, WindowBuf.data() + BackBytes - SamePageLen,
+                                                          SamePageLen, &FaultAddr)) {
+          WindowStart = SamePageStart;
+          if (WantedStart < RipPageBase) {
+            const size_t PrevPageLen = static_cast<size_t>(RipPageBase - WantedStart);
+            if (FEXCore::CPU::Wasm64ReadGuestInstructionBytes(Thread, WantedStart, WindowBuf.data(), PrevPageLen, &FaultAddr)) {
+              WindowStart = WantedStart;
+            }
+          }
+        }
+      }
+      const size_t WindowOffset = static_cast<size_t>(BackBytes - (GuestRIP - WindowStart));
+      const size_t WindowLen = static_cast<size_t>(WindowEnd - WindowStart);
+      Emitted = FEXCore::Frontend::DecodeGuestRegion(
+        GuestArch, *Thread->OpDispatcher, WindowBuf.data() + WindowOffset, WindowLen, WindowStart, GuestRIP, MaxInstructions, IsThumb,
         DecodedInsns);
+#else
+      const uint64_t WindowStart = GuestRIP - BackBytes;
+      const auto* CodePtr = reinterpret_cast<const uint8_t*>(WindowStart);
+      const size_t CodeSize = static_cast<size_t>(BackBytes + MaxForwardBytes);
+      Emitted = FEXCore::Frontend::DecodeGuestRegion(
+        GuestArch, *Thread->OpDispatcher, CodePtr, CodeSize, WindowStart, GuestRIP, MaxInstructions, IsThumb,
+        DecodedInsns);
+#endif
       if (!Emitted) {
         Thread->OpDispatcher->DelayedDisownBuffer();
         return {std::nullopt, 0, 0, 0, 0};
@@ -605,7 +658,7 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
         .TotalInstructions = TotalInstructions,
         .TotalInstructionsLength = TotalInstructionsLength,
         .StartAddr = GuestRIP,
-        .Length = TotalInstructionsLength,
+        .Length = std::max<uint64_t>(TotalInstructionsLength, 4ULL),
         .NeedsAddGuestCodeRanges = !HasCustomIR,
       };
     }

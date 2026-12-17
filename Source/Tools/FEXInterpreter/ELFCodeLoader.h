@@ -167,7 +167,7 @@ class ELFCodeLoader final : public FEX::CodeLoader {
       WasmLoadBias = Image->LoadBias;
       WasmBrkBase = Image->BrkBase;
     }
-#if WASM64_SOFTWARE_MAPPINGS
+#if (defined(WAFEX_SOFTWARE_MAPPINGS) && WAFEX_SOFTWARE_MAPPINGS) || (defined(WASM64_SOFTWARE_MAPPINGS) && WASM64_SOFTWARE_MAPPINGS)
     else {
       if (Thread == nullptr) {
         errno = EINVAL;
@@ -1163,6 +1163,22 @@ public:
   }
 
   void CalculateHWCaps(FEXCore::Context::Context* ctx) {
+    const auto GuestArch = GetGuestArch();
+    if (GuestArch == FEXCore::GuestArch::Arm64) {
+      // Expose baseline AArch64 FP + ASIMD (HWCAP_FP | HWCAP_ASIMD).
+      HWCap = 3ULL;
+      HWCap2 = 0ULL;
+      SupportsAVX = false;
+      return;
+    }
+    if (GuestArch == FEXCore::GuestArch::Arm32 || GuestArch == FEXCore::GuestArch::RiscV64 ||
+        GuestArch == FEXCore::GuestArch::RiscV32) {
+      HWCap = 0ULL;
+      HWCap2 = 0ULL;
+      SupportsAVX = false;
+      return;
+    }
+
     // HWCAP is just CPUID function 0x1, the EDX result
     auto res_1 = ctx->RunCPUIDFunction(1, 0);
     auto res_7 = ctx->RunCPUIDFunction(7, 0);

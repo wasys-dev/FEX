@@ -248,6 +248,10 @@ static uintptr_t MainThreadStackGuardBegin {};
 // violates RLIMIT_STACK, but until we fix the leak, we don't have much choice.
 // TODO: Once the leak is fixed, remove this function entirely.
 bool TryGrowMainThreadStack(uintptr_t FaultAddress) {
+#ifdef ARCHITECTURE_wasm64
+  (void)FaultAddress;
+  return false;
+#else
   // Only grow the stack when the fault is in the guard region.
   if (FaultAddress < MainThreadStackGuardBegin || FaultAddress >= MainThreadStackWindowBegin) {
     return false;
@@ -278,9 +282,15 @@ bool TryGrowMainThreadStack(uintptr_t FaultAddress) {
   MainThreadStackWindowBegin = NewWindowBegin;
   MainThreadStackGuardBegin = std::max(NewWindowBegin - MainThreadStackGuardSize, MainThreadStackReserveBegin);
   return true;
+#endif
 }
 
 fextl::vector<MemoryRegion> StealMemoryRegion(uintptr_t Begin, uintptr_t End) {
+#ifdef ARCHITECTURE_wasm64
+  (void)Begin;
+  (void)End;
+  return {};
+#else
   const uintptr_t StackLocation_u64 = reinterpret_cast<uintptr_t>(alloca(0));
 
   const int MapsFD = open("/proc/self/maps", O_RDONLY);
@@ -382,6 +392,7 @@ fextl::vector<MemoryRegion> StealMemoryRegion(uintptr_t Begin, uintptr_t End) {
   }
 
   return Regions;
+#endif
 }
 
 fextl::vector<MemoryRegion> Setup48BitAllocatorIfExists(size_t PageSize) {

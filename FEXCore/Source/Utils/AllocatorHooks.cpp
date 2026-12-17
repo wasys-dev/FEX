@@ -162,9 +162,14 @@ static void* FEX_rp_mmap(size_t size, size_t alignment, size_t* offset, size_t* 
 }
 
 static void FEX_rp_memory_commit(void* address, size_t size) {
+#ifdef ARCHITECTURE_wasm64
+  (void)address;
+  (void)size;
+#else
   if (mprotect(address, size, PROT_READ | PROT_WRITE)) {
     fprintf(stderr, "Failed to commit VMA region.");
   }
+#endif
 }
 
 static void FEX_rp_memory_decommit(void* address, size_t size) {
@@ -176,10 +181,12 @@ static void FEX_rp_memory_decommit(void* address, size_t size) {
     fprintf(stderr, "Failed to decommit VMA region.");
   }
 
+#ifndef ARCHITECTURE_wasm64
   // Drop the protections back to PROT_NONE so the pages are no longer charged towards VmData.
   if (mprotect(address, size, PROT_NONE)) {
     fprintf(stderr, "Failed to decommit VMA region.");
   }
+#endif
 }
 
 static void FEX_rp_memory_unmap(void* address, size_t offset, size_t mapped_size) {
