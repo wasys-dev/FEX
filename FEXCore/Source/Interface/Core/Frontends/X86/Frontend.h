@@ -17,4 +17,6 @@ inline constexpr bool UsesNativeX86Pipeline(FEXCore::GuestArch Arch) noexcept {
   return IsX86GuestArch(Arch);
 }
 
+bool IsNativeX86FrontendLinked() noexcept;
+
 } // namespace FEXCore::Frontend::X86

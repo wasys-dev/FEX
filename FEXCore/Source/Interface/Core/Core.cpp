@@ -583,8 +583,7 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
 
   if (!HasCustomIR) {
     const auto GuestArch = static_cast<FEXCore::GuestArch>(Thread->CurrentFrame->State.GuestExt.GuestArchTag);
-    if (GuestArch == FEXCore::GuestArch::Arm64 || GuestArch == FEXCore::GuestArch::Arm32 ||
-        GuestArch == FEXCore::GuestArch::RiscV64 || GuestArch == FEXCore::GuestArch::RiscV32) {
+    if (GuestArch != FEXCore::GuestArch::Unknown && !FEXCore::Frontend::GuestArchUsesNativeX86Frontend(GuestArch)) {
       const bool IsThumb = (GuestArch == FEXCore::GuestArch::Arm32) && ((Thread->CurrentFrame->State.GuestExt.ModeFlags & 1U) != 0U);
       const uint32_t MaxInstructions = MaxInst ? static_cast<uint32_t>(MaxInst) : 256U;
       const size_t CodeSize = static_cast<size_t>(MaxInstructions) * 4U;
