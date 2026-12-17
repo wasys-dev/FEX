@@ -21,7 +21,9 @@ static bool IsFragmentExit(FEXCore::IR::IROps Op) {
   switch (Op) {
   case OP_THREADREMOVECODEENTRY:
   case OP_SYSCALL:
+#if defined(FEX_HAS_WASM_IR)
   case OP_WASMSYSCALL:
+#endif
   case OP_CPUID:
   case OP_EXITFUNCTION:
   case OP_BREAK: return true;
@@ -83,7 +85,7 @@ RegClass IREmitter::WalkFindRegClass(Ref Node) const {
     return Op->Class;
     break;
   }
-#if defined(__wasm__)
+#if defined(FEX_HAS_WASM_IR)
   case IROps::OP_WASMLOADMEM:
     return IROp->C<IROp_WasmLoadMem>()->Class;
   case IROps::OP_WASMLOADMEMTSO:

@@ -164,6 +164,9 @@ configure_file(${CMAKE_CURRENT_SOURCE_DIR}/Interface/Config/Config.json.in
 
 # Generate IR include file
 set(FEX_EXTRA_IR_JSON "" CACHE STRING "Semicolon-separated extra IR JSON files merged into IR.json")
+if (FEX_EXTRA_IR_JSON)
+  list(APPEND DEFINES -DFEX_HAS_WASM_IR=1)
+endif()
 set(OUTPUT_IR_FOLDER "${CMAKE_BINARY_DIR}/include/FEXCore/IR")
 set(OUTPUT_NAME "${OUTPUT_IR_FOLDER}/IRDefines.inc")
 set(OUTPUT_DISPATCHER_NAME "${OUTPUT_IR_FOLDER}/IRDefines_Dispatch.inc")
