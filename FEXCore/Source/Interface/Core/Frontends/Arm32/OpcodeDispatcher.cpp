@@ -140,6 +140,171 @@ bool EmitArm32RegionToIR(IREmitter& Emitter,
     return ExitBlk.Node;
   };
 
+  auto EmitArmVfpInsn = [&](IRBlockBuilder& B, uint32_t Insn, uint64_t CurPC, bool IsThumbMode) -> bool {
+    constexpr OpSize Sz = OpSize::i32Bit;
+    auto ReadVfp = [&](uint32_t Idx, bool IsF64) -> Ref {
+      if (IsF64) return B.ReadVec(Idx);
+      Ref BaseVec = B.ReadVec(Idx >> 1);
+      if ((Idx & 1u) == 0u) return BaseVec;
+      Ref Lane1 = Emitter._VExtractToGPR(OpSize::i128Bit, OpSize::i32Bit, BaseVec, 1).Node;
+      Ref ZeroVec = Emitter._VectorImm(OpSize::i128Bit, OpSize::i8Bit, 0).Node;
+      return Emitter._VInsGPR(OpSize::i128Bit, OpSize::i32Bit, 0, ZeroVec, Lane1).Node;
+    };
+    auto WriteVfp = [&](uint32_t Idx, bool IsF64, Ref Vec) {
+      if (IsF64) {
+        B.WriteVec(Idx, Vec);
+        return;
+      }
+      Ref Lane0 = Emitter._VExtractToGPR(OpSize::i128Bit, OpSize::i32Bit, Vec, 0).Node;
+      B.WriteVec(Idx >> 1, Emitter._VInsGPR(OpSize::i128Bit, OpSize::i32Bit, Idx & 1u, B.ReadVec(Idx >> 1), Lane0).Node);
+    };
+
+    // VLDR / VSTR (offset)
+    if ((Insn & 0x0F300E00u) == 0x0D100A00u || (Insn & 0x0F300E00u) == 0x0D000A00u) {
+      bool IsLoad = (Insn >> 20) & 1u;
+      bool IsF64 = (Insn >> 8) & 1u;
+      bool U = (Insn >> 23) & 1u;
+      bool D = (Insn >> 22) & 1u;
+      uint32_t Rn = (Insn >> 16) & 0xFu;
+      uint32_t Vd = IsF64 ? ((D << 4) | ((Insn >> 12) & 0xFu)) : (((Insn >> 12) & 0xFu) << 1) | D;
+      int32_t Off = static_cast<int32_t>((Insn & 0xFFu) << 2);
+      if (!U) Off = -Off;
+      uint32_t PcVal = static_cast<uint32_t>(IsThumbMode ? ((CurPC + 4) & ~3ULL) : (CurPC + 8));
+      Ref Base = (Rn == 15u) ? B.Const32(PcVal) : B.ReadGPR(Rn, Sz);
+      Ref Addr = (Off == 0) ? Base : Emitter._Add(Sz, Base, B.Const32(static_cast<uint32_t>(Off))).Node;
+      OpSize MemSz = IsF64 ? OpSize::i64Bit : OpSize::i32Bit;
+      if (IsLoad) {
+        Ref Loaded = Emitter._LoadMem(RegClass::FPR, MemSz, Addr, Emitter.Invalid(), MemSz, MemOffsetType::SXTX, 1).Node;
+        WriteVfp(Vd, IsF64, Loaded);
+      } else {
+        Ref Val = ReadVfp(Vd, IsF64);
+        Emitter._StoreMem(RegClass::FPR, MemSz, Val, Addr, Emitter.Invalid(), MemSz, MemOffsetType::SXTX, 1);
+      }
+      return true;
+    }
+
+    // VMRS APSR_nzcv, FPSCR
+    if ((Insn & 0x0FFFFFFFu) == 0x0EF1FA10u) {
+      return true;
+    }
+
+    // VMOV Sn <-> Rt
+    if ((Insn & 0x0FE00F7Fu) == 0x0E000A10u) {
+      bool ToGpr = (Insn >> 20) & 1u;
+      uint32_t Rt = (Insn >> 12) & 0xFu;
+      uint32_t Sn = (((Insn >> 16) & 0xFu) << 1) | ((Insn >> 7) & 1u);
+      if (ToGpr) {
+        Ref Bits = Emitter._VExtractToGPR(OpSize::i128Bit, OpSize::i32Bit, B.ReadVec(Sn >> 1), Sn & 1u).Node;
+        B.WriteGPR(Rt, Bits, Sz);
+      } else {
+        B.WriteVec(Sn >> 1, Emitter._VInsGPR(OpSize::i128Bit, OpSize::i32Bit, Sn & 1u, B.ReadVec(Sn >> 1), B.ReadGPR(Rt, Sz)).Node);
+      }
+      return true;
+    }
+
+    // VFP Data Processing
+    if ((Insn & 0x0F000E10u) == 0x0E000A00u) {
+      bool IsF64 = (Insn >> 8) & 1u;
+      OpSize FpSz = IsF64 ? OpSize::i64Bit : OpSize::i32Bit;
+      uint32_t D = (Insn >> 22) & 1u;
+      uint32_t N = (Insn >> 7) & 1u;
+      uint32_t M = (Insn >> 5) & 1u;
+      uint32_t Vd = IsF64 ? ((D << 4) | ((Insn >> 12) & 0xFu)) : (((Insn >> 12) & 0xFu) << 1) | D;
+      uint32_t Vn = IsF64 ? ((N << 4) | ((Insn >> 16) & 0xFu)) : (((Insn >> 16) & 0xFu) << 1) | N;
+      uint32_t Vm = IsF64 ? ((M << 4) | (Insn & 0xFu)) : ((Insn & 0xFu) << 1) | M;
+
+      if ((Insn & 0x0FB00E50u) == 0x0E300A00u) { // VADD
+        WriteVfp(Vd, IsF64, Emitter._VFAddScalarInsert(OpSize::i128Bit, FpSz, ReadVfp(Vn, IsF64), ReadVfp(Vm, IsF64), true).Node);
+        return true;
+      }
+      if ((Insn & 0x0FB00E50u) == 0x0E300A40u) { // VSUB
+        WriteVfp(Vd, IsF64, Emitter._VFSubScalarInsert(OpSize::i128Bit, FpSz, ReadVfp(Vn, IsF64), ReadVfp(Vm, IsF64), true).Node);
+        return true;
+      }
+      if ((Insn & 0x0FB00E50u) == 0x0E200A00u) { // VMUL
+        WriteVfp(Vd, IsF64, Emitter._VFMulScalarInsert(OpSize::i128Bit, FpSz, ReadVfp(Vn, IsF64), ReadVfp(Vm, IsF64), true).Node);
+        return true;
+      }
+      if ((Insn & 0x0FB00E50u) == 0x0E800A00u) { // VDIV
+        WriteVfp(Vd, IsF64, Emitter._VFDivScalarInsert(OpSize::i128Bit, FpSz, ReadVfp(Vn, IsF64), ReadVfp(Vm, IsF64), true).Node);
+        return true;
+      }
+      if ((Insn & 0x0FB00E10u) == 0x0E000A00u) { // VMLA / VMLS
+        bool IsSub = (Insn >> 6) & 1u;
+        Ref Prod = Emitter._VFMulScalarInsert(OpSize::i128Bit, FpSz, ReadVfp(Vn, IsF64), ReadVfp(Vm, IsF64), true).Node;
+        Ref Acc = ReadVfp(Vd, IsF64);
+        WriteVfp(Vd, IsF64, IsSub ? Emitter._VFSubScalarInsert(OpSize::i128Bit, FpSz, Acc, Prod, true).Node
+                                  : Emitter._VFAddScalarInsert(OpSize::i128Bit, FpSz, Acc, Prod, true).Node);
+        return true;
+      }
+      if ((Insn & 0x0FBF0ED0u) == 0x0EB00A40u) { // VMOV (reg)
+        WriteVfp(Vd, IsF64, ReadVfp(Vm, IsF64));
+        return true;
+      }
+      if ((Insn & 0x0FBF0ED0u) == 0x0EB00AC0u) { // VABS
+        WriteVfp(Vd, IsF64, Emitter._VFAbs(OpSize::i128Bit, FpSz, ReadVfp(Vm, IsF64)).Node);
+        return true;
+      }
+      if ((Insn & 0x0FBF0ED0u) == 0x0EB10A40u) { // VNEG
+        WriteVfp(Vd, IsF64, Emitter._VFNeg(OpSize::i128Bit, FpSz, ReadVfp(Vm, IsF64)).Node);
+        return true;
+      }
+      if ((Insn & 0x0FBF0ED0u) == 0x0EB10AC0u) { // VSQRT
+        Ref S1 = ReadVfp(Vm, IsF64);
+        WriteVfp(Vd, IsF64, Emitter._VFSqrtScalarInsert(OpSize::i128Bit, FpSz, S1, S1, true).Node);
+        return true;
+      }
+      if ((Insn & 0x0FBF0ED0u) == 0x0EB70AC0u) { // VCVT.F64.F32 / VCVT.F32.F64
+        bool SrcIsF64 = IsF64;
+        uint32_t SrcIdx = SrcIsF64 ? ((M << 4) | (Insn & 0xFu)) : ((Insn & 0xFu) << 1) | M;
+        uint32_t DstIdx = SrcIsF64 ? (((Insn >> 12) & 0xFu) << 1) | D : ((D << 4) | ((Insn >> 12) & 0xFu));
+        Ref SrcVec = ReadVfp(SrcIdx, SrcIsF64);
+        Ref Res = SrcIsF64 ? Emitter._Float_FToF(OpSize::i32Bit, OpSize::i64Bit, SrcVec, true).Node
+                           : Emitter._Float_FToF(OpSize::i64Bit, OpSize::i32Bit, SrcVec, true).Node;
+        WriteVfp(DstIdx, !SrcIsF64, Res);
+        return true;
+      }
+      if ((Insn & 0x0FB80E50u) == 0x0EB80A40u) { // VCVT int <-> float
+        uint32_t Opc2 = (Insn >> 16) & 7u;
+        if (Opc2 == 1u || Opc2 == 0u) { // VCVT.F.{S32,U32}
+          uint32_t Sm = ((Insn & 0xFu) << 1) | M;
+          Ref SInt = Emitter._VExtractToGPR(OpSize::i128Bit, OpSize::i32Bit, ReadVfp(Sm, false), 0).Node;
+          Ref Res = (Opc2 == 1u)
+                      ? Emitter._Float_FromGPR_S(FpSz, OpSize::i32Bit, SInt).Node
+                      : Emitter._Float_FromGPR_S(FpSz, OpSize::i64Bit, Emitter._Bfe(OpSize::i64Bit, 32, 0, SInt).Node).Node;
+          WriteVfp(Vd, IsF64, Res);
+          return true;
+        }
+        if (Opc2 == 5u || Opc2 == 4u) { // VCVT.{S32,U32}.F
+          uint32_t Sd = (((Insn >> 12) & 0xFu) << 1) | D;
+          Ref SrcVec = ReadVfp(Vm, IsF64);
+          Ref Val = ((Insn >> 7) & 1u)
+                      ? Emitter._Float_ToGPR_ZS(Opc2 == 4u ? OpSize::i64Bit : OpSize::i32Bit, FpSz, SrcVec, true).Node
+                      : Emitter._Float_ToGPR_S(Opc2 == 4u ? OpSize::i64Bit : OpSize::i32Bit, FpSz, SrcVec, true).Node;
+          Ref ZeroVec = Emitter._VectorImm(OpSize::i128Bit, OpSize::i8Bit, 0).Node;
+          WriteVfp(Sd, false, Emitter._VInsGPR(OpSize::i128Bit, OpSize::i32Bit, 0, ZeroVec, Val).Node);
+          return true;
+        }
+      }
+      if ((Insn & 0x0FBE0E50u) == 0x0EB40A40u) { // VCMP / VCMPE
+        bool CmpZero = (Insn >> 16) & 1u;
+        Ref V1 = ReadVfp(Vd, IsF64);
+        Ref V2 = CmpZero ? Emitter._VectorImm(OpSize::i128Bit, OpSize::i8Bit, 0).Node : ReadVfp(Vm, IsF64);
+        Ref EqM = Emitter._VExtractToGPR(OpSize::i128Bit, OpSize::i32Bit, Emitter._VFCMPEQ(OpSize::i128Bit, FpSz, V1, V2).Node, 0).Node;
+        Ref LtM = Emitter._VExtractToGPR(OpSize::i128Bit, OpSize::i32Bit, Emitter._VFCMPLT(OpSize::i128Bit, FpSz, V1, V2).Node, 0).Node;
+        Ref OrdM = Emitter._VExtractToGPR(OpSize::i128Bit, OpSize::i32Bit, Emitter._VFCMPORD(OpSize::i128Bit, FpSz, V1, V2).Node, 0).Node;
+        Ref NBit = Emitter._And(Sz, LtM, B.Const32(0x80000000u)).Node;
+        Ref ZBit = Emitter._And(Sz, EqM, B.Const32(0x40000000u)).Node;
+        Ref CBit = Emitter._And(Sz, Emitter._Not(Sz, LtM).Node, B.Const32(0x20000000u)).Node;
+        Ref VBit = Emitter._And(Sz, Emitter._Not(Sz, OrdM).Node, B.Const32(0x10000000u)).Node;
+        Ref Nzcv = Emitter._Or(Sz, Emitter._Or(Sz, NBit, ZBit).Node, Emitter._Or(Sz, CBit, VBit).Node).Node;
+        Emitter._StoreNZCV(Nzcv);
+        return true;
+      }
+    }
+    return false;
+  };
+
   for (uint64_t StartPC : SortedStarts) {
     Emitter.SetCurrentCodeBlock(BlockMap[StartPC]);
     IRBlockBuilder B(Emitter, OpSize::i32Bit);
@@ -414,6 +579,10 @@ bool EmitArm32RegionToIR(IREmitter& Emitter,
             break;
           }
         }
+        // VFP / AdvSIMD coprocessor 10/11
+        else if ((Insn & 0x0E000E00u) == 0x0C000A00u || (Insn & 0x0E000E00u) == 0x0E000A00u) {
+          EmitArmVfpInsn(B, Insn, PC, false);
+        }
         PC += 4;
       } else {
         // Thumb (T16 + T32)
@@ -656,6 +825,9 @@ bool EmitArm32RegionToIR(IREmitter& Emitter,
             if (IsU) Emitter._UDiv(Sz, S1, Emitter.Invalid(), S2, Q, R);
             else Emitter._Div(Sz, S1, Emitter.Invalid(), S2, Q, R);
             B.WriteGPR(Rd, Q, Sz);
+          } else if ((Hw1 & 0xEC00u) == 0xEC00u && ((Hw2 >> 8) & 0xEu) == 0xAu) { // T32 VFP
+            uint32_t VfpInsn = (static_cast<uint32_t>(Hw1) << 16) | Hw2;
+            EmitArmVfpInsn(B, VfpInsn, PC, true);
           }
         }
 
