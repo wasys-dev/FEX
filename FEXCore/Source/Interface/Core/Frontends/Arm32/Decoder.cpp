@@ -3,6 +3,8 @@
 
 namespace FEXCore::Frontend::Arm32 {
 
+using FEXCore::IR::CondClass;
+
 CondClass MapArmCond(uint32_t Cond) {
   switch (Cond & 0xFu) {
   case 0x0: return CondClass::EQ;

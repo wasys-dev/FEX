@@ -3,6 +3,8 @@
 
 namespace FEXCore::Frontend::Arm64 {
 
+using FEXCore::IR::CondClass;
+
 uint64_t DecodeBitMasks(uint32_t N, uint32_t Imms, uint32_t Immr, uint32_t RegSize) {
   uint32_t Len = 0;
   const uint32_t Combined = (N << 6) | (~Imms & 0x3Fu);
