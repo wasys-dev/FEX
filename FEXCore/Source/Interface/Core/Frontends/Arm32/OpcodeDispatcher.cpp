@@ -127,11 +127,15 @@ bool EmitArm32RegionToIR(IREmitter& Emitter,
   auto GetOrCreateExitBlock = [&](uint64_t TargetPC) -> Ref {
     auto It = BlockMap.find(TargetPC);
     if (It != BlockMap.end()) return It->second;
+    Ref SavedBlock = Emitter.GetCurrentBlock();
+    Ref SavedCursor = Emitter.GetWriteCursor();
     auto ExitBlk = Emitter.CreateCodeNode(false, 0);
     Emitter.LinkCodeBlocks(LastBlock, ExitBlk.Node);
     LastBlock = ExitBlk.Node;
     BlockMap[TargetPC] = ExitBlk.Node;
     DeferredExitBlocks.push_back({TargetPC, ExitBlk.Node});
+    if (SavedBlock) Emitter.SetCurrentCodeBlock(SavedBlock);
+    Emitter.SetWriteCursor(SavedCursor);
     return ExitBlk.Node;
   };
 
@@ -601,11 +605,11 @@ bool EmitArm32RegionToIR(IREmitter& Emitter,
             bool IsU = (Hw1 >> 5) & 1u;
             uint32_t Rn = Hw1 & 0xFu, Rd = (Hw2 >> 8) & 0xFu, Rm = Hw2 & 0xFu;
             Ref S1 = B.ReadGPR(Rn, Sz), S2 = B.ReadGPR(Rm, Sz);
-            if (IsU) B.WriteGPR(Rd, Emitter._UDiv(Sz, S1, B.Zero(Sz), S2, Emitter.Invalid(), Emitter.Invalid()).Node, Sz);
-            else {
-              Ref SignHi = Emitter._Ashr(Sz, S1, B.Const32(31)).Node;
-              B.WriteGPR(Rd, Emitter._Div(Sz, S1, SignHi, S2, Emitter.Invalid(), Emitter.Invalid()).Node, Sz);
-            }
+            Ref Q = Emitter._AllocateGPR(true).Node;
+            Ref R = Emitter._AllocateGPR(true).Node;
+            if (IsU) Emitter._UDiv(Sz, S1, Emitter.Invalid(), S2, Q, R);
+            else Emitter._Div(Sz, S1, Emitter.Invalid(), S2, Q, R);
+            B.WriteGPR(Rd, Q, Sz);
           }
         }
 

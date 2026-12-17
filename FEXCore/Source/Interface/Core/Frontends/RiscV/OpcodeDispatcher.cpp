@@ -46,11 +46,15 @@ bool EmitRiscVRegionToIR(IREmitter& Emitter,
   auto GetOrCreateExitBlock = [&](uint64_t TargetPC) -> Ref {
     auto It = BlockMap.find(TargetPC);
     if (It != BlockMap.end()) return It->second;
+    Ref SavedBlock = Emitter.GetCurrentBlock();
+    Ref SavedCursor = Emitter.GetWriteCursor();
     auto ExitBlk = Emitter.CreateCodeNode(false, 0);
     Emitter.LinkCodeBlocks(LastBlock, ExitBlk.Node);
     LastBlock = ExitBlk.Node;
     BlockMap[TargetPC] = ExitBlk.Node;
     DeferredExitBlocks.push_back({TargetPC, ExitBlk.Node});
+    if (SavedBlock) Emitter.SetCurrentCodeBlock(SavedBlock);
+    Emitter.SetWriteCursor(SavedCursor);
     return ExitBlk.Node;
   };
 
@@ -277,24 +281,31 @@ bool EmitRiscVRegionToIR(IREmitter& Emitter,
             case 1: Res = Emitter._MulH(OpSz, S1, S2).Node; break;
             case 3: Res = Emitter._UMulH(OpSz, S1, S2).Node; break;
             case 4: { // DIV
-              Ref SignHi = Emitter._Ashr(OpSz, S1, B.Const(OpSz, OpSz == OpSize::i64Bit ? 63 : 31)).Node;
-              Res = Emitter._Div(OpSz, S1, SignHi, S2, Emitter.Invalid(), Emitter.Invalid()).Node;
+              Ref Q = Emitter._AllocateGPR(true).Node;
+              Ref R = Emitter._AllocateGPR(true).Node;
+              Emitter._Div(OpSz, S1, Emitter.Invalid(), S2, Q, R);
+              Res = Q;
               break;
             }
-            case 5: // DIVU
-              Res = Emitter._UDiv(OpSz, S1, B.Zero(OpSz), S2, Emitter.Invalid(), Emitter.Invalid()).Node;
+            case 5: { // DIVU
+              Ref Q = Emitter._AllocateGPR(true).Node;
+              Ref R = Emitter._AllocateGPR(true).Node;
+              Emitter._UDiv(OpSz, S1, Emitter.Invalid(), S2, Q, R);
+              Res = Q;
               break;
+            }
             case 6: { // REM
-              Ref SignHi = Emitter._Ashr(OpSz, S1, B.Const(OpSz, OpSz == OpSize::i64Bit ? 63 : 31)).Node;
-              Ref RemOut = Emitter._AllocateGPR(false).Node;
-              Emitter._Div(OpSz, S1, SignHi, S2, Emitter.Invalid(), RemOut);
-              Res = RemOut;
+              Ref Q = Emitter._AllocateGPR(true).Node;
+              Ref R = Emitter._AllocateGPR(true).Node;
+              Emitter._Div(OpSz, S1, Emitter.Invalid(), S2, Q, R);
+              Res = R;
               break;
             }
             case 7: { // REMU
-              Ref RemOut = Emitter._AllocateGPR(false).Node;
-              Emitter._UDiv(OpSz, S1, B.Zero(OpSz), S2, Emitter.Invalid(), RemOut);
-              Res = RemOut;
+              Ref Q = Emitter._AllocateGPR(true).Node;
+              Ref R = Emitter._AllocateGPR(true).Node;
+              Emitter._UDiv(OpSz, S1, Emitter.Invalid(), S2, Q, R);
+              Res = R;
               break;
             }
             default: break;

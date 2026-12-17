@@ -16,7 +16,7 @@ std::vector<uint64_t> DiscoverA64Blocks(const uint8_t* Code,
   std::set<uint64_t> BlockStarts;
   std::queue<uint64_t> Work;
   auto AddStart = [&](uint64_t PC) {
-    if (PC >= BasePC && PC + 4 <= BasePC + CodeSize && (PC & 3u) == 0) {
+    if (PC >= EntryPC && PC >= BasePC && PC + 4 <= BasePC + CodeSize && (PC & 3u) == 0) {
       if (BlockStarts.insert(PC).second) {
         Work.push(PC);
       }
@@ -25,7 +25,8 @@ std::vector<uint64_t> DiscoverA64Blocks(const uint8_t* Code,
   AddStart(EntryPC);
 
   uint32_t Budget = MaxInstructions;
-  while (!Work.empty() && BlockStarts.size() < 64 && Budget > 0) {
+  const size_t MaxBlocks = (MaxInstructions >= 512) ? 128 : 64;
+  while (!Work.empty() && BlockStarts.size() < MaxBlocks && Budget > 0) {
     uint64_t PC = Work.front();
     Work.pop();
     while (Budget > 0) {

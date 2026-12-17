@@ -17,7 +17,7 @@ std::vector<uint64_t> DiscoverArm32Blocks(const uint8_t* Code,
   std::set<uint64_t> BlockStarts;
   std::queue<uint64_t> Work;
   auto AddStart = [&](uint64_t PC) {
-    if (PC >= BasePC && PC + 2 <= BasePC + CodeSize) {
+    if (PC >= EntryPC && PC >= BasePC && PC + 2 <= BasePC + CodeSize) {
       if (BlockStarts.insert(PC).second) Work.push(PC);
     }
   };
