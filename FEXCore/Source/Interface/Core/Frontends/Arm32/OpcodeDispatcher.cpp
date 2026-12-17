@@ -244,8 +244,8 @@ bool EmitArm32RegionToIR(IREmitter& Emitter,
           Ref S2 = IsSigned ? Emitter._Sbfe(OpSize::i64Bit, 32, 0, B.ReadGPR(Rm, Sz)).Node
                             : Emitter._Bfe(OpSize::i64Bit, 32, 0, B.ReadGPR(Rm, Sz)).Node;
           Ref Prod64 = Emitter._Mul(OpSize::i64Bit, S1, S2).Node;
-          B.WriteGPR(RdLo, Emitter._Trunc(OpSize::i32Bit, Prod64).Node, Sz);
-          B.WriteGPR(RdHi, Emitter._Trunc(OpSize::i32Bit, Emitter._Lshr(OpSize::i64Bit, Prod64, B.Const64(32)).Node).Node, Sz);
+          B.WriteGPR(RdLo, Emitter._Bfe(OpSize::i32Bit, 32, 0, Prod64).Node, Sz);
+          B.WriteGPR(RdHi, Emitter._Bfe(OpSize::i32Bit, 32, 0, Emitter._Lshr(OpSize::i64Bit, Prod64, B.Const64(32)).Node).Node, Sz);
         }
         // MOVW / MOVT
         else if ((Insn & 0x0FB00000u) == 0x03000000u) {

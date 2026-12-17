@@ -363,7 +363,7 @@ bool EmitRiscVRegionToIR(IREmitter& Emitter,
             else if (Top5 == 0x1Cu && Funct3 == 0u) { // FMV.X.W / FMV.X.D
               WriteRV(B, Rd, Emitter._VExtractToGPR(OpSize::i128Bit, FpSz, B.ReadVec(Rs1), 0).Node, FpSz);
             } else if (Top5 == 0x1Eu && Funct3 == 0u) { // FMV.W.X / FMV.D.X
-              B.WriteVec(Rd, Emitter._VInsGPR(OpSize::i128Bit, FpSz, 0, Emitter._VectorZero(OpSize::i128Bit).Node, ReadRV(B, Rs1, FpSz)).Node);
+              B.WriteVec(Rd, Emitter._VInsGPR(OpSize::i128Bit, FpSz, 0, Emitter._VectorImm(OpSize::i128Bit, OpSize::i8Bit, 0).Node, ReadRV(B, Rs1, FpSz)).Node);
             }
           }
           break;

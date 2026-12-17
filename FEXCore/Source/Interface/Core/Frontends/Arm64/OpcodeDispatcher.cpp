@@ -792,7 +792,7 @@ bool EmitAArch64RegionToIR(IREmitter& Emitter,
           } else if (Rmode == 0u && Opc == 6u) { // FMOV Xd/Wd, Dn/Sn
             B.WriteGPR(Rd, Emitter._VExtractToGPR(OpSize::i128Bit, FpSz, B.ReadVec(Rn), 0).Node, GprSz, true);
           } else if (Rmode == 0u && Opc == 7u) { // FMOV Dd/Sd, Xn/Wn
-            B.WriteVec(Rd, Emitter._VInsGPR(OpSize::i128Bit, FpSz, 0, Emitter._VectorZero(OpSize::i128Bit).Node, B.ReadGPR(Rn, GprSz, true)).Node);
+            B.WriteVec(Rd, Emitter._VInsGPR(OpSize::i128Bit, FpSz, 0, Emitter._VectorImm(OpSize::i128Bit, OpSize::i8Bit, 0).Node, B.ReadGPR(Rn, GprSz, true)).Node);
           }
         }
       }
