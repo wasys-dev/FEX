@@ -799,6 +799,10 @@ static bool EmitArm64NonTermInsn(IREmitter& Emitter, IRBlockBuilder& B, uint32_t
           } else if (Opc5 == 0x1Fu && U && (SizeBits & 2u) == 0u) { // Vector FDIV
             OpSize FElem = (SizeBits & 1u) ? OpSize::i64Bit : OpSize::i32Bit;
             Res = Emitter._VFDiv(VecSz, FElem, V1, V2).Node;
+          } else if ((Opc5 == 0x1Eu || Opc5 == 0x18u) && !U) { // Vector FMAX/FMIN (0x1E), FMAXNM/FMINNM (0x18)
+            OpSize FElem = (SizeBits & 1u) ? OpSize::i64Bit : OpSize::i32Bit;
+            bool IsMin = (SizeBits >> 1) & 1u;
+            Res = IsMin ? Emitter._VFMin(VecSz, FElem, V1, V2).Node : Emitter._VFMax(VecSz, FElem, V1, V2).Node;
           } else if (Opc5 == 0x14u || Opc5 == 0x15u || (Opc5 == 0x17u && !U)) { // SMAXP/UMAXP (0x14), SMINP/UMINP (0x15), ADDP (0x17, U=0)
             bool IsAddp = (Opc5 == 0x17u);
             bool IsMin = (Opc5 == 0x15u);
@@ -853,6 +857,15 @@ static bool EmitArm64NonTermInsn(IREmitter& Emitter, IRBlockBuilder& B, uint32_t
           B.WriteVec(Rd, V);
         } else if ((Insn & 0xBFFFFC00u) == 0x0E21A800u) { // FCVTNS Vd.{2s,4s}, Vn.{2s,4s}
           Ref V = Emitter._Vector_FToS(Q ? OpSize::i128Bit : OpSize::i64Bit, OpSize::i32Bit, B.ReadVec(Rn)).Node;
+          B.WriteVec(Rd, V);
+        } else if ((Insn & 0xBF3FE800u) == 0x0E218800u) { // FRINTN/FRINTM/FRINTP/FRINTZ (vector)
+          OpSize FElem = (SizeBits & 1u) ? OpSize::i64Bit : OpSize::i32Bit;
+          uint32_t ModeBits = (((SizeBits >> 1) & 1u) << 1) | ((Insn >> 12) & 1u);
+          IR::RoundMode Mode = (ModeBits == 0u) ? IR::RoundMode::Nearest
+                             : (ModeBits == 1u) ? IR::RoundMode::NegInfinity
+                             : (ModeBits == 2u) ? IR::RoundMode::PosInfinity
+                                                : IR::RoundMode::TowardsZero;
+          Ref V = Emitter._Vector_FToI(Q ? OpSize::i128Bit : OpSize::i64Bit, FElem, B.ReadVec(Rn), Mode, true, true).Node;
           B.WriteVec(Rd, V);
         } else if ((Insn & 0xBF3FFC00u) == 0x0E209800u) { // CMEQ Vd, Vn, #0
           Ref ZeroVec = Emitter._VectorImm(OpSize::i128Bit, OpSize::i8Bit, 0).Node;
@@ -1024,6 +1037,13 @@ static bool EmitArm64NonTermInsn(IREmitter& Emitter, IRBlockBuilder& B, uint32_t
           else if (Opc == 1u) Res = Emitter._VFDivScalarInsert(OpSize::i128Bit, FpSz, V1, V2, true).Node;
           else if (Opc == 2u) Res = Emitter._VFAddScalarInsert(OpSize::i128Bit, FpSz, V1, V2, true).Node;
           else if (Opc == 3u) Res = Emitter._VFSubScalarInsert(OpSize::i128Bit, FpSz, V1, V2, true).Node;
+          else if (Opc >= 4u && Opc <= 7u) { // FMAX (4), FMIN (5), FMAXNM (6), FMINNM (7)
+            Ref ZeroVec = Emitter._VectorImm(OpSize::i128Bit, OpSize::i8Bit, 0).Node;
+            Ref Raw = (Opc & 1u) ? Emitter._VFMinScalarInsert(OpSize::i128Bit, FpSz, V1, V2, true).Node
+                                 : Emitter._VFMaxScalarInsert(OpSize::i128Bit, FpSz, V1, V2, true).Node;
+            Ref Lane0 = Emitter._VExtractToGPR(OpSize::i128Bit, FpSz, Raw, 0).Node;
+            Res = Emitter._VInsGPR(OpSize::i128Bit, FpSz, 0, ZeroVec, Lane0).Node;
+          }
           else Handled = false;
           if (Res) B.WriteVec(Rd, Res);
         } else if ((Insn & 0x5F207C00u) == 0x1E204000u && (FType == 0u || FType == 1u)) { // FP 1-source
@@ -1047,6 +1067,12 @@ static bool EmitArm64NonTermInsn(IREmitter& Emitter, IRBlockBuilder& B, uint32_t
             B.WriteVec(Rd, Emitter._Float_FToF(OpSize::i32Bit, OpSize::i64Bit, V1, true).Node);
           } else if (Opc == 5u && FType == 0u) {
             B.WriteVec(Rd, Emitter._Float_FToF(OpSize::i64Bit, OpSize::i32Bit, V1, true).Node);
+          } else if (Opc >= 8u && Opc <= 11u) { // FRINTN (8), FRINTP (9), FRINTM (10), FRINTZ (11)
+            IR::RoundMode Mode = (Opc == 8u) ? IR::RoundMode::Nearest
+                               : (Opc == 9u) ? IR::RoundMode::PosInfinity
+                               : (Opc == 10u) ? IR::RoundMode::NegInfinity
+                                              : IR::RoundMode::TowardsZero;
+            B.WriteVec(Rd, Emitter._VFToIScalarInsert(OpSize::i128Bit, FpSz, ZeroVec, V1, Mode, true, true).Node);
           } else {
             Handled = false;
           }
