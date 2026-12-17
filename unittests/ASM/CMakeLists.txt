@@ -9,7 +9,7 @@ file(GLOB_RECURSE ASM_SOURCES CONFIGURE_DEPENDS *.asm)
 
 set(ASM_DEPENDS "")
 
-execute_process(COMMAND "python3" "${CMAKE_SOURCE_DIR}/Scripts/ClassifyCPU.py"
+execute_process(COMMAND "python3" "${PROJECT_SOURCE_DIR}/Scripts/ClassifyCPU.py"
   OUTPUT_STRIP_TRAILING_WHITESPACE
   OUTPUT_VARIABLE CPU_CLASS)
 
