@@ -133,7 +133,7 @@ endif()
 set(LIBS fmt::fmt xxHash::xxhash FEXHeaderUtils CodeEmitter cephes_128bit)
 
 if (ARCHITECTURE_wasm64)
-  list(APPEND LIBS Wasm64CodeEmitter Wasm64CodeRuntime)
+  list(APPEND LIBS WafexCodeEmitter WafexCodeRuntime)
 endif()
 
 if (ENABLE_VIXL_DISASSEMBLER OR ENABLE_VIXL_SIMULATOR)
@@ -303,7 +303,7 @@ function(AddObject Name)
 
   target_link_libraries(${Name} PRIVATE FEXCore_Base)
   if (ARCHITECTURE_wasm64)
-    target_link_libraries(${Name} PRIVATE Wasm64BackendSources)
+    target_link_libraries(${Name} PRIVATE WafexBackendSources)
     wasm64_configure_runtime_sources(${Name})
   endif()
   target_compile_options(${Name} PRIVATE ${FEX_TUNE_COMPILE_FLAGS})
@@ -334,7 +334,7 @@ AddLibrary(${PROJECT_NAME}_shared SHARED)
 if (ARCHITECTURE_wasm64)
   # Keep the standalone shared backend's own helper exports without
   # propagating them to every executable that links the FEXCore library.
-  target_link_libraries(${PROJECT_NAME}_shared PRIVATE Wasm64RuntimeExports)
+  target_link_libraries(${PROJECT_NAME}_shared PRIVATE WafexRuntimeExports)
 endif()
 
 if (NOT MINGW AND NOT BUILD_STEAM_SUPPORT)

@@ -22,6 +22,7 @@ $end_info$
 #include "Interface/Core/CPUBackend.h"
 #include "Interface/Core/CPUID.h"
 #include "Interface/Core/Frontend.h"
+#include "Interface/Core/Frontends/GuestFrontend.h"
 #include "Interface/Core/OpcodeDispatcher.h"
 #include "Interface/Core/Dispatcher/Dispatcher.h"
 #include "Interface/Core/X86Tables/X86Tables.h"
@@ -41,6 +42,7 @@ $end_info$
 #include <FEXCore/Config/Config.h>
 #include <FEXCore/Core/Context.h>
 #include <FEXCore/Core/CoreState.h>
+#include <FEXCore/Core/GuestArch.h>
 #include <FEXCore/Core/SignalDelegator.h>
 #include <FEXCore/Core/Thunks.h>
 #include <FEXCore/Core/X86Enums.h>
@@ -580,6 +582,35 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
   }
 
   if (!HasCustomIR) {
+    const auto GuestArch = static_cast<FEXCore::GuestArch>(Thread->CurrentFrame->State.GuestExt.GuestArchTag);
+    if (GuestArch == FEXCore::GuestArch::Arm64 || GuestArch == FEXCore::GuestArch::Arm32 ||
+        GuestArch == FEXCore::GuestArch::RiscV64 || GuestArch == FEXCore::GuestArch::RiscV32) {
+      const bool IsThumb = (GuestArch == FEXCore::GuestArch::Arm32) && ((Thread->CurrentFrame->State.GuestExt.ModeFlags & 1U) != 0U);
+      const uint32_t MaxInstructions = MaxInst ? static_cast<uint32_t>(MaxInst) : 256U;
+      const size_t CodeSize = static_cast<size_t>(MaxInstructions) * 4U;
+      uint32_t DecodedInsns = 0;
+      const bool Emitted = FEXCore::Frontend::DecodeGuestRegion(
+        GuestArch, *Thread->OpDispatcher, reinterpret_cast<const uint8_t*>(GuestRIP), CodeSize, GuestRIP, GuestRIP, MaxInstructions, IsThumb,
+        DecodedInsns);
+      if (!Emitted) {
+        Thread->OpDispatcher->DelayedDisownBuffer();
+        return {std::nullopt, 0, 0, 0, 0};
+      }
+      TotalInstructions = DecodedInsns;
+      TotalInstructionsLength = static_cast<uint64_t>(DecodedInsns) * (IsThumb ? 2ULL : 4ULL);
+
+      IR::IREmitter* IREmitter = Thread->OpDispatcher.get();
+      Thread->PassManager->Run(IREmitter);
+      return {
+        .IRView = IREmitter->ViewIR(),
+        .TotalInstructions = TotalInstructions,
+        .TotalInstructionsLength = TotalInstructionsLength,
+        .StartAddr = GuestRIP,
+        .Length = TotalInstructionsLength,
+        .NeedsAddGuestCodeRanges = !HasCustomIR,
+      };
+    }
+
     const auto* GuestCode = reinterpret_cast<const uint8_t*>(GuestRIP);
 
     Thread->FrontendDecoder->DecodeLoop(GuestCode);

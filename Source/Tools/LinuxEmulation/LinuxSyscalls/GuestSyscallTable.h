@@ -27,4 +27,158 @@ inline constexpr const char* LookupGuestSyscallName(FEXCore::GuestArch Arch, uin
   }
 }
 
+namespace detail {
+
+inline constexpr bool StrEq(const char* A, const char* B) noexcept {
+  if (!A || !B) return false;
+  while (*A && *B) {
+    if (*A != *B) return false;
+    ++A;
+    ++B;
+  }
+  return *A == *B;
+}
+
+inline constexpr uint64_t MapSyscallNameToX64(const char* Name) noexcept {
+  if (!Name) return UINT64_MAX;
+  if (StrEq(Name, "read")) return 0;
+  if (StrEq(Name, "write")) return 1;
+  if (StrEq(Name, "close")) return 3;
+  if (StrEq(Name, "fstat")) return 5;
+  if (StrEq(Name, "lseek")) return 8;
+  if (StrEq(Name, "mmap")) return 9;
+  if (StrEq(Name, "mprotect")) return 10;
+  if (StrEq(Name, "munmap")) return 11;
+  if (StrEq(Name, "brk")) return 12;
+  if (StrEq(Name, "rt_sigaction")) return 13;
+  if (StrEq(Name, "rt_sigprocmask")) return 14;
+  if (StrEq(Name, "rt_sigreturn")) return 15;
+  if (StrEq(Name, "ioctl")) return 16;
+  if (StrEq(Name, "pread64")) return 17;
+  if (StrEq(Name, "pwrite64")) return 18;
+  if (StrEq(Name, "readv")) return 19;
+  if (StrEq(Name, "writev")) return 20;
+  if (StrEq(Name, "sched_yield")) return 24;
+  if (StrEq(Name, "mremap")) return 25;
+  if (StrEq(Name, "madvise")) return 28;
+  if (StrEq(Name, "dup")) return 32;
+  if (StrEq(Name, "getpid")) return 39;
+  if (StrEq(Name, "socket")) return 41;
+  if (StrEq(Name, "connect")) return 42;
+  if (StrEq(Name, "clone")) return 56;
+  if (StrEq(Name, "execve")) return 59;
+  if (StrEq(Name, "exit")) return 60;
+  if (StrEq(Name, "wait4")) return 61;
+  if (StrEq(Name, "kill")) return 62;
+  if (StrEq(Name, "uname")) return 63;
+  if (StrEq(Name, "fcntl")) return 72;
+  if (StrEq(Name, "getcwd")) return 79;
+  if (StrEq(Name, "chdir")) return 80;
+  if (StrEq(Name, "gettimeofday")) return 96;
+  if (StrEq(Name, "getrlimit")) return 97;
+  if (StrEq(Name, "getrusage")) return 98;
+  if (StrEq(Name, "sysinfo")) return 99;
+  if (StrEq(Name, "times")) return 100;
+  if (StrEq(Name, "getuid")) return 102;
+  if (StrEq(Name, "getgid")) return 104;
+  if (StrEq(Name, "geteuid")) return 107;
+  if (StrEq(Name, "getegid")) return 108;
+  if (StrEq(Name, "getppid")) return 110;
+  if (StrEq(Name, "gettid")) return 186;
+  if (StrEq(Name, "futex")) return 202;
+  if (StrEq(Name, "set_tid_address")) return 218;
+  if (StrEq(Name, "clock_gettime")) return 228;
+  if (StrEq(Name, "clock_getres")) return 229;
+  if (StrEq(Name, "exit_group")) return 231;
+  if (StrEq(Name, "tgkill")) return 234;
+  if (StrEq(Name, "openat")) return 257;
+  if (StrEq(Name, "mkdirat")) return 258;
+  if (StrEq(Name, "fchownat")) return 260;
+  if (StrEq(Name, "unlinkat")) return 263;
+  if (StrEq(Name, "readlinkat")) return 267;
+  if (StrEq(Name, "fchmodat")) return 268;
+  if (StrEq(Name, "dup3")) return 292;
+  if (StrEq(Name, "prlimit64")) return 302;
+  if (StrEq(Name, "getrandom")) return 318;
+  if (StrEq(Name, "statx")) return 332;
+  return UINT64_MAX;
+}
+
+inline constexpr uint64_t MapSyscallNameToX32(const char* Name) noexcept {
+  if (!Name) return UINT64_MAX;
+  if (StrEq(Name, "exit")) return 1;
+  if (StrEq(Name, "read")) return 3;
+  if (StrEq(Name, "write")) return 4;
+  if (StrEq(Name, "close")) return 6;
+  if (StrEq(Name, "wait4")) return 114;
+  if (StrEq(Name, "chdir")) return 12;
+  if (StrEq(Name, "lseek")) return 19;
+  if (StrEq(Name, "getpid")) return 20;
+  if (StrEq(Name, "getuid")) return 24;
+  if (StrEq(Name, "kill")) return 37;
+  if (StrEq(Name, "dup")) return 41;
+  if (StrEq(Name, "times")) return 43;
+  if (StrEq(Name, "brk")) return 45;
+  if (StrEq(Name, "getgid")) return 47;
+  if (StrEq(Name, "geteuid")) return 49;
+  if (StrEq(Name, "getegid")) return 50;
+  if (StrEq(Name, "ioctl")) return 54;
+  if (StrEq(Name, "fcntl")) return 55;
+  if (StrEq(Name, "getppid")) return 64;
+  if (StrEq(Name, "getrlimit")) return 76;
+  if (StrEq(Name, "getrusage")) return 77;
+  if (StrEq(Name, "gettimeofday")) return 78;
+  if (StrEq(Name, "munmap")) return 91;
+  if (StrEq(Name, "fstat")) return 108;
+  if (StrEq(Name, "sysinfo")) return 116;
+  if (StrEq(Name, "clone")) return 120;
+  if (StrEq(Name, "uname")) return 122;
+  if (StrEq(Name, "mprotect")) return 125;
+  if (StrEq(Name, "readv")) return 145;
+  if (StrEq(Name, "writev")) return 146;
+  if (StrEq(Name, "sched_yield")) return 158;
+  if (StrEq(Name, "mremap")) return 163;
+  if (StrEq(Name, "rt_sigreturn")) return 173;
+  if (StrEq(Name, "rt_sigaction")) return 174;
+  if (StrEq(Name, "rt_sigprocmask")) return 175;
+  if (StrEq(Name, "pread64")) return 180;
+  if (StrEq(Name, "pwrite64")) return 181;
+  if (StrEq(Name, "getcwd")) return 183;
+  if (StrEq(Name, "mmap") || StrEq(Name, "mmap2")) return 192;
+  if (StrEq(Name, "madvise")) return 219;
+  if (StrEq(Name, "gettid")) return 224;
+  if (StrEq(Name, "futex")) return 240;
+  if (StrEq(Name, "exit_group")) return 252;
+  if (StrEq(Name, "set_tid_address")) return 258;
+  if (StrEq(Name, "clock_gettime")) return 265;
+  if (StrEq(Name, "clock_getres")) return 266;
+  if (StrEq(Name, "tgkill")) return 270;
+  if (StrEq(Name, "openat")) return 295;
+  if (StrEq(Name, "mkdirat")) return 296;
+  if (StrEq(Name, "fchownat")) return 298;
+  if (StrEq(Name, "unlinkat")) return 301;
+  if (StrEq(Name, "readlinkat")) return 305;
+  if (StrEq(Name, "fchmodat")) return 306;
+  if (StrEq(Name, "dup3")) return 330;
+  if (StrEq(Name, "prlimit64")) return 340;
+  if (StrEq(Name, "execve")) return 11;
+  if (StrEq(Name, "getrandom")) return 355;
+  if (StrEq(Name, "socket")) return 359;
+  if (StrEq(Name, "connect")) return 362;
+  if (StrEq(Name, "statx")) return 383;
+  return UINT64_MAX;
+}
+
+} // namespace detail
+
+inline constexpr uint64_t TranslateGuestSyscallToX64(FEXCore::GuestArch Arch, uint64_t GuestNr) noexcept {
+  if (Arch == FEXCore::GuestArch::X86_64) return GuestNr;
+  return detail::MapSyscallNameToX64(LookupGuestSyscallName(Arch, GuestNr));
+}
+
+inline constexpr uint64_t TranslateGuestSyscallToX32(FEXCore::GuestArch Arch, uint64_t GuestNr) noexcept {
+  if (Arch == FEXCore::GuestArch::X86_32) return GuestNr;
+  return detail::MapSyscallNameToX32(LookupGuestSyscallName(Arch, GuestNr));
+}
+
 } // namespace FEX::HLE

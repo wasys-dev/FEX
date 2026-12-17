@@ -36,10 +36,22 @@ static ELFContainer::ELFType CheckELFType(uint8_t* Data) {
     if (Header->e_machine == EM_386) {
       return ELFContainer::ELFType::TYPE_X86_32;
     }
+    if (Header->e_machine == EM_ARM) {
+      return ELFContainer::ELFType::TYPE_ARM32;
+    }
+    if (Header->e_machine == EM_RISCV) {
+      return ELFContainer::ELFType::TYPE_RISCV32;
+    }
   } else if (Data[EI_CLASS] == ELFCLASS64) {
     Elf64_Ehdr* Header = reinterpret_cast<Elf64_Ehdr*>(Data);
     if (Header->e_machine == EM_X86_64) {
       return ELFContainer::ELFType::TYPE_X86_64;
+    }
+    if (Header->e_machine == EM_AARCH64) {
+      return ELFContainer::ELFType::TYPE_AARCH64;
+    }
+    if (Header->e_machine == EM_RISCV) {
+      return ELFContainer::ELFType::TYPE_RISCV64;
     }
   }
 

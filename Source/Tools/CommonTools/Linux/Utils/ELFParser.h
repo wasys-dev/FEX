@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include <FEXCore/Core/CodeCache.h>
+#include <FEXCore/Core/GuestArch.h>
 #include <FEXCore/fextl/fmt.h>
 #include <FEXCore/fextl/string.h>
 #include <FEXCore/fextl/vector.h>
@@ -28,6 +29,26 @@ struct ELFParser {
 
   fextl::string InterpreterElf;
   int fd {-1};
+
+  bool Is32Bit() const {
+    return ::ELFLoader::ELFContainer::Is32BitELFType(type);
+  }
+
+  bool Is64Bit() const {
+    return ::ELFLoader::ELFContainer::Is64BitELFType(type);
+  }
+
+  FEXCore::GuestArch GetGuestArch() const {
+    switch (type) {
+    case ::ELFLoader::ELFContainer::TYPE_X86_64: return FEXCore::GuestArch::X86_64;
+    case ::ELFLoader::ELFContainer::TYPE_X86_32: return FEXCore::GuestArch::X86_32;
+    case ::ELFLoader::ELFContainer::TYPE_AARCH64: return FEXCore::GuestArch::Arm64;
+    case ::ELFLoader::ELFContainer::TYPE_ARM32: return FEXCore::GuestArch::Arm32;
+    case ::ELFLoader::ELFContainer::TYPE_RISCV64: return FEXCore::GuestArch::RiscV64;
+    case ::ELFLoader::ELFContainer::TYPE_RISCV32: return FEXCore::GuestArch::RiscV32;
+    default: return FEXCore::GuestArch::Unknown;
+    }
+  }
 
   bool ReadElf(int NewFD) {
     Closefd();
@@ -110,12 +131,16 @@ struct ELFParser {
       COPY(e_shstrndx);
 #undef COPY
 
-      if (ehdr.e_machine != EM_386) {
+      if (ehdr.e_machine == EM_386) {
+        type = ::ELFLoader::ELFContainer::TYPE_X86_32;
+      } else if (ehdr.e_machine == EM_ARM) {
+        type = ::ELFLoader::ELFContainer::TYPE_ARM32;
+      } else if (ehdr.e_machine == EM_RISCV) {
+        type = ::ELFLoader::ELFContainer::TYPE_RISCV32;
+      } else {
         LogMan::Msg::EFmt("Invalid e_machine from '{}'", fd);
         return false;
       }
-
-      type = ::ELFLoader::ELFContainer::TYPE_X86_32;
     } else if (header[EI_CLASS] == ELFCLASS64) {
       if (pread(fd, &ehdr, sizeof(ehdr), 0) == -1) {
         LogMan::Msg::EFmt("Failed to read Ehdr64 from '{}'", fd);
@@ -136,12 +161,16 @@ struct ELFParser {
         return false;
       }
 
-      if (ehdr.e_machine != EM_X86_64) {
+      if (ehdr.e_machine == EM_X86_64) {
+        type = ::ELFLoader::ELFContainer::TYPE_X86_64;
+      } else if (ehdr.e_machine == EM_AARCH64) {
+        type = ::ELFLoader::ELFContainer::TYPE_AARCH64;
+      } else if (ehdr.e_machine == EM_RISCV) {
+        type = ::ELFLoader::ELFContainer::TYPE_RISCV64;
+      } else {
         LogMan::Msg::EFmt("Invalid e_machine64 from '{}'", fd);
         return false;
       }
-
-      type = ::ELFLoader::ELFContainer::TYPE_X86_64;
     } else {
       // Unexpected elf type
       LogMan::Msg::EFmt("Unexpected elf type from '{}'", fd);
@@ -160,7 +189,7 @@ struct ELFParser {
       return false;
     }
 
-    if (type == ::ELFLoader::ELFContainer::TYPE_X86_32) {
+    if (Is32Bit()) {
       fextl::vector<Elf32_Phdr> phdrs32(ehdr.e_phnum);
 
       if (pread(fd, phdrs32.data(), sizeof(Elf32_Phdr) * ehdr.e_phnum, ehdr.e_phoff) == -1) {
@@ -259,7 +288,7 @@ struct ELFParser {
       return false;
     }
 
-    if (type == ::ELFLoader::ELFContainer::TYPE_X86_32) {
+    if (Is32Bit()) {
       return HasCodeRelocations<Elf32_Dyn>(*phdr_it);
     } else {
       return HasCodeRelocations<Elf64_Dyn>(*phdr_it);
@@ -394,7 +423,7 @@ struct ELFParser {
     }
 
     fextl::robin_map<uint32_t, FEXCore::GuestRelocationType> Relocations;
-    bool Is32Bit = (type == ::ELFLoader::ELFContainer::TYPE_X86_32);
+    bool Is32 = Is32Bit();
 
     for (const auto& shdr : *shdrs) {
       if (shdr.sh_entsize == 0) {
@@ -403,7 +432,7 @@ struct ELFParser {
 
       const size_t EntryCount = shdr.sh_size / shdr.sh_entsize;
 
-      if (!Is32Bit) {
+      if (!Is32) {
         if (shdr.sh_type == SHT_REL) {
           LOGMAN_THROW_A_FMT(false, "Unexpected relocation section type");
         } else if (shdr.sh_type == SHT_RELA) {
@@ -453,7 +482,7 @@ struct ELFParser {
    * SHT_REL entries are implicitly converted to Elf32_Rela.
    */
   fextl::vector<Elf32_Rela> ReadRawRelocations32() {
-    if (fd == -1 || type != ::ELFLoader::ELFContainer::TYPE_X86_32 || !EnsureSectionHeadersLoaded()) {
+    if (fd == -1 || !Is32Bit() || !EnsureSectionHeadersLoaded()) {
       return {};
     }
 
@@ -521,7 +550,7 @@ private:
       return false;
     }
 
-    if (type == ::ELFLoader::ELFContainer::TYPE_X86_64) {
+    if (Is64Bit()) {
       shdrs.emplace(ehdr.e_shnum);
       if (pread(fd, shdrs->data(), sizeof(Elf64_Shdr) * ehdr.e_shnum, ehdr.e_shoff) == -1) {
         shdrs->clear();

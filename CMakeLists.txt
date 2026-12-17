@@ -767,13 +767,13 @@ if (ARCHITECTURE_wasm64)
     add_subdirectory("${WASM64_BACKEND_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/wasm64-backend" EXCLUDE_FROM_ALL)
   endif()
 
-  foreach(_wasm64_target IN ITEMS
-      Wasm64CodeEmitter
-      Wasm64CodeRuntime
-      Wasm64IRCompiler
-      Wasm64BackendSources)
-    if (NOT TARGET ${_wasm64_target})
-      message(FATAL_ERROR "Wasm64 backend did not define ${_wasm64_target}")
+  foreach(_wafex_target IN ITEMS
+      WafexCodeEmitter
+      WafexCodeRuntime
+      WafexIRCompiler
+      WafexBackendSources)
+    if (NOT TARGET ${_wafex_target})
+      message(FATAL_ERROR "wafex backend did not define ${_wafex_target}")
     endif()
   endforeach()
 endif()

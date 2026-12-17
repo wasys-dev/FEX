@@ -1142,8 +1142,12 @@ public:
     return MainElfBase;
   }
 
+  FEXCore::GuestArch GetGuestArch() const {
+    return MainElf.GetGuestArch();
+  }
+
   bool Is64BitMode() const {
-    return MainElf.type == ::ELFLoader::ELFContainer::TYPE_X86_64;
+    return MainElf.Is64Bit();
   }
 
   ::ELFLoader::ELFContainer::BRKInfo GetBRKInfo() {
