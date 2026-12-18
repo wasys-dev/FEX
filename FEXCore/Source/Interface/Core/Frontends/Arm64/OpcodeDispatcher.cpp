@@ -371,7 +371,7 @@ static bool EmitArm64NonTermInsn(IREmitter& Emitter, IRBlockBuilder& B, uint32_t
                 Res = Emitter._Rev(OpSize::i32Bit, S1).Node;
               } else {
                 Ref Lo = Emitter._Rev(OpSize::i32Bit, Emitter._Bfe(OpSize::i32Bit, 32, 0, S1).Node).Node;
-                Ref Hi = Emitter._Rev(OpSize::i32Bit, Emitter._Bfe(OpSize::i32Bit, 32, 32, S1).Node).Node;
+                Ref Hi = Emitter._Rev(OpSize::i32Bit, Emitter._Bfe(OpSize::i64Bit, 32, 32, S1).Node).Node;
                 Res = Emitter._Or(OpSize::i64Bit, Emitter._Bfe(OpSize::i64Bit, 32, 0, Lo).Node,
                                   Emitter._Lshl(OpSize::i64Bit, Emitter._Bfe(OpSize::i64Bit, 32, 0, Hi).Node, B.Const64(32)).Node).Node;
               }

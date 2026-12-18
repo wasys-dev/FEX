@@ -1934,7 +1934,7 @@ void Decoder::DecodeLoop(const uint8_t* _InstStream, uint64_t GuestSizePause) {
           }
           BranchTargetInMultiblockRange();
         }
-#if defined(ARCHITECTURE_wasm64)
+#if defined(ARCHITECTURE_wasm64) || defined(WAFEX_WASM64_IR_BACKEND)
         else if (CTX->Config.Multiblock &&
                  GetGPROpSize() == IR::OpSize::i64Bit &&
                  DecodeInst->OP == 0x05 &&
