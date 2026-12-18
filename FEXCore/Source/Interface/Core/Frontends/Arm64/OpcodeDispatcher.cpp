@@ -1059,6 +1059,32 @@ static bool EmitArm64NonTermInsn(IREmitter& Emitter, IRBlockBuilder& B, uint32_t
                                                 : IR::RoundMode::TowardsZero;
           Ref V = Emitter._Vector_FToI(Q ? OpSize::i128Bit : OpSize::i64Bit, FElem, B.ReadVec(Rn), Mode, true, true).Node;
           B.WriteVec(Rd, V);
+        } else if ((Insn & 0x9F000400u) == 0x0F000000u && !U && ((Insn >> 22) & 2u) != 0u &&
+                   (((Insn >> 12) & 0xFu) == 0x1u || ((Insn >> 12) & 0xFu) == 0x5u || ((Insn >> 12) & 0xFu) == 0x9u)) {
+          // AdvSIMD by-element FMLA (0x1), FMLS (0x5), FMUL (0x9)
+          const uint32_t ElemOpcode = (Insn >> 12) & 0xFu;
+          const bool IsF64 = (SizeBits == 3u);
+          const uint32_t L = (Insn >> 21) & 1u;
+          const uint32_t H = (Insn >> 11) & 1u;
+          if ((IsF64 && (!Q || L != 0u)) || (!IsF64 && SizeBits != 2u)) {
+            Handled = false;
+          } else {
+            const OpSize FElem = IsF64 ? OpSize::i64Bit : OpSize::i32Bit;
+            const uint32_t Index = IsF64 ? H : ((H << 1) | L);
+            const Ref ElemBits = Emitter._VExtractToGPR(OpSize::i128Bit, FElem, B.ReadVec(Rm), static_cast<uint8_t>(Index)).Node;
+            const Ref Dup = Emitter._VDupFromGPR(OpSize::i128Bit, FElem, ElemBits).Node;
+            const Ref Prod = Emitter._VFMul(OpSize::i128Bit, FElem, B.ReadVec(Rn), Dup).Node;
+            Ref Res = Prod;
+            if (ElemOpcode == 0x1u) {
+              Res = Emitter._VFAdd(OpSize::i128Bit, FElem, B.ReadVec(Rd), Prod).Node;
+            } else if (ElemOpcode == 0x5u) {
+              Res = Emitter._VFSub(OpSize::i128Bit, FElem, B.ReadVec(Rd), Prod).Node;
+            }
+            if (!Q) {
+              Res = Emitter._VInsGPR(OpSize::i128Bit, OpSize::i64Bit, 1, Res, B.Zero(OpSize::i64Bit)).Node;
+            }
+            B.WriteVec(Rd, Res);
+          }
         } else if ((Insn & 0xBF3FFC00u) == 0x0E209800u) { // CMEQ Vd, Vn, #0
           Ref ZeroVec = Emitter._VectorImm(OpSize::i128Bit, OpSize::i8Bit, 0).Node;
           Ref V = Emitter._VCMPEQ(OpSize::i128Bit, ElemSz, B.ReadVec(Rn), ZeroVec).Node;
@@ -1368,6 +1394,52 @@ static bool EmitArm64NonTermInsn(IREmitter& Emitter, IRBlockBuilder& B, uint32_t
             B.WriteGPR(Rd, Emitter._VExtractToGPR(OpSize::i128Bit, FpSz, B.ReadVec(Rn), 0).Node, GprSz, true);
           } else if (Rmode == 0u && Opc == 7u) { // FMOV Dd/Sd, Xn/Wn
             B.WriteVec(Rd, Emitter._VInsGPR(OpSize::i128Bit, FpSz, 0, Emitter._VectorImm(OpSize::i128Bit, OpSize::i8Bit, 0).Node, B.ReadGPR(Rn, GprSz, true)).Node);
+          } else {
+            Handled = false;
+          }
+        } else if ((Insn & 0x7F200000u) == 0x1E000000u && (FType == 0u || FType == 1u)) {
+          // Fixed-point SCVTF / UCVTF / FCVTZS / FCVTZU (GPR <-> FP, #fbits)
+          const bool Is64 = (Insn >> 31) & 1u;
+          const OpSize GprSz = Is64 ? OpSize::i64Bit : OpSize::i32Bit;
+          const uint32_t Rmode = (Insn >> 19) & 3u;
+          const uint32_t Opc = (Insn >> 16) & 7u;
+          const uint32_t Scale = (Insn >> 10) & 0x3Fu;
+          const uint32_t Fbits = 64u - Scale;
+          if (Fbits == 0u || Fbits > (Is64 ? 64u : 32u)) {
+            Handled = false;
+          } else if (Rmode == 0u && (Opc == 2u || Opc == 3u)) { // SCVTF / UCVTF fixed-point
+            Ref F {};
+            if (Opc == 2u) {
+              F = Emitter._Float_FromGPR_S(FpSz, GprSz, B.ReadGPR(Rn, GprSz, true)).Node;
+            } else if (!Is64) {
+              Ref S1 = Emitter._Bfe(OpSize::i64Bit, 32, 0, B.ReadGPR(Rn, OpSize::i32Bit, true)).Node;
+              F = Emitter._Float_FromGPR_S(FpSz, OpSize::i64Bit, S1).Node;
+            } else {
+              Ref S1 = B.ReadGPR(Rn, OpSize::i64Bit, true);
+              Ref Mask = Emitter._Ashr(OpSize::i64Bit, S1, B.Const64(63)).Node;
+              Ref Shift = Emitter._And(OpSize::i64Bit, Mask, B.Const64(1)).Node;
+              Ref Round = Emitter._And(OpSize::i64Bit, S1, Shift).Node;
+              Ref Mant = Emitter._Or(OpSize::i64Bit, Emitter._Lshr(OpSize::i64Bit, S1, Shift).Node, Round).Node;
+              Ref Base = Emitter._Float_FromGPR_S(FpSz, OpSize::i64Bit, Mant).Node;
+              Ref MaskVec = Emitter._VDupFromGPR(OpSize::i128Bit, OpSize::i64Bit, Mask).Node;
+              Ref Addend = Emitter._VAnd(OpSize::i128Bit, Base, MaskVec).Node;
+              F = Emitter._VFAddScalarInsert(OpSize::i128Bit, FpSz, Base, Addend, true).Node;
+            }
+            const uint64_t ScaleBits = (FpSz == OpSize::i64Bit)
+                ? (uint64_t{1023u - Fbits} << 52)
+                : (uint64_t{127u - Fbits} << 23);
+            Ref ZeroVec = Emitter._VectorImm(OpSize::i128Bit, OpSize::i8Bit, 0).Node;
+            Ref ScaleVec = Emitter._VInsGPR(OpSize::i128Bit, FpSz, 0, ZeroVec, B.Const(FpSz, ScaleBits)).Node;
+            B.WriteVec(Rd, Emitter._VFMulScalarInsert(OpSize::i128Bit, FpSz, F, ScaleVec, true).Node);
+          } else if (Rmode == 3u && (Opc == 0u || Opc == 1u)) { // FCVTZS / FCVTZU fixed-point
+            const uint64_t ScaleBits = (FpSz == OpSize::i64Bit)
+                ? (uint64_t{1023u + Fbits} << 52)
+                : (uint64_t{127u + Fbits} << 23);
+            Ref ZeroVec = Emitter._VectorImm(OpSize::i128Bit, OpSize::i8Bit, 0).Node;
+            Ref ScaleVec = Emitter._VInsGPR(OpSize::i128Bit, FpSz, 0, ZeroVec, B.Const(FpSz, ScaleBits)).Node;
+            Ref Scaled = Emitter._VFMulScalarInsert(OpSize::i128Bit, FpSz, B.ReadVec(Rn), ScaleVec, true).Node;
+            const OpSize TargetSz = Is64 ? OpSize::i64Bit : (Opc == 1u ? OpSize::i64Bit : OpSize::i32Bit);
+            B.WriteGPR(Rd, Emitter._Float_ToGPR_ZS(TargetSz, FpSz, Scaled, true).Node, GprSz, true);
           } else {
             Handled = false;
           }
