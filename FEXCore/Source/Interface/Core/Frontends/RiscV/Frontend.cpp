@@ -57,7 +57,6 @@ std::vector<uint64_t> DiscoverRVBlocks(const uint8_t* Code,
               ScanPC += LeafT.Len;
             }
             if (InlineableLeaf) {
-              AddStart(Term.TargetPC);
               AddStart(PC + Term.Len);
             }
           }

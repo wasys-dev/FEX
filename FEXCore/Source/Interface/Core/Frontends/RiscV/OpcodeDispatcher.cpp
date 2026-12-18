@@ -81,6 +81,30 @@ bool EmitRiscVRegionToIR(IREmitter& Emitter,
 
     uint64_t PC = StartPC;
     bool Terminated = false;
+    bool InInlineLeaf = false;
+    uint64_t InlinedReturnPC = 0;
+    uint32_t InlinedLeafCount = 0;
+
+    auto IsPureLeafRV = [&](uint64_t Target) -> bool {
+      if (Target < BasePC || Target + 2 > BasePC + CodeSize) return false;
+      uint64_t ScanPC = Target;
+      bool HasBody = false;
+      for (uint32_t Step = 0; Step < 16; ++Step) {
+        RVTerm T = ClassifyRV(Code, CodeSize, BasePC, ScanPC, Is64Bit);
+        if (T.IsTerm) {
+          bool Ok = false;
+          if (T.Len == 2) {
+            uint16_t H = ReadU16(Code, CodeSize, BasePC, ScanPC, Ok);
+            return HasBody && Ok && (H == 0x8082u); // c.jr ra
+          }
+          uint32_t W = ReadU32(Code, CodeSize, BasePC, ScanPC, Ok);
+          return HasBody && Ok && (W == 0x00008067u); // ret (jalr x0, 0(ra))
+        }
+        HasBody = true;
+        ScanPC += T.Len;
+      }
+      return false;
+    };
 
     while (!Terminated) {
       bool Ok = false;
@@ -252,6 +276,16 @@ bool EmitRiscVRegionToIR(IREmitter& Emitter,
           uint32_t Rd = (Low >> 7) & 0x1Fu;
           bool Bit12 = (Low >> 12) & 1u;
           if (Rs2 == 0u && Rd != 0u) {
+            if (InInlineLeaf && !Bit12 && Rd == 1u) {
+              InInlineLeaf = false;
+              PC = InlinedReturnPC;
+              if (BlockMap.count(PC)) {
+                B.FlushAll();
+                Emitter._Jump(BlockMap[PC]);
+                Terminated = true;
+              }
+              continue;
+            }
             Ref Target = ReadRV(B, Rd, XLen);
             if (Bit12) WriteRV(B, 1u, B.Const(XLen, PC + 2), XLen);
             B.EmitDynamicExit(Target, (!Bit12 && Rd == 1u) ? IR::BranchHint::Return : (Bit12 ? IR::BranchHint::Call : IR::BranchHint::None));
@@ -288,6 +322,13 @@ bool EmitRiscVRegionToIR(IREmitter& Emitter,
                          (((Insn >> 20) & 1u) << 11) | (((Insn >> 21) & 0x3FFu) << 1);
           uint64_t Target = PC + static_cast<uint64_t>(SignExtend(Imm, 21));
           WriteRV(B, Rd, B.Const(XLen, PC + 4), XLen);
+          if (Rd == 1u && !InInlineLeaf && InlinedLeafCount < 4 && Target != EntryPC && IsPureLeafRV(Target)) {
+            InInlineLeaf = true;
+            InlinedReturnPC = PC + 4;
+            ++InlinedLeafCount;
+            PC = Target;
+            continue;
+          }
           B.FlushAll();
           auto It = BlockMap.find(Target);
           auto RetIt = BlockMap.find(PC + 4);
@@ -300,6 +341,16 @@ bool EmitRiscVRegionToIR(IREmitter& Emitter,
         }
         case 0x67u: { // JALR
           int64_t Imm = SignExtend(Insn >> 20, 12);
+          if (InInlineLeaf && Rd == 0u && Rs1 == 1u && Imm == 0) {
+            InInlineLeaf = false;
+            PC = InlinedReturnPC;
+            if (BlockMap.count(PC)) {
+              B.FlushAll();
+              Emitter._Jump(BlockMap[PC]);
+              Terminated = true;
+            }
+            continue;
+          }
           Ref Base = ReadRV(B, Rs1, XLen);
           Ref Target = (Rd == 0u && Rs1 == 1u && Imm == 0)
             ? Base
@@ -684,7 +735,7 @@ bool EmitRiscVRegionToIR(IREmitter& Emitter,
         PC += 4;
       }
 
-      if (BlockMap.count(PC)) {
+      if (!InInlineLeaf && BlockMap.count(PC)) {
         B.FlushAll();
         Emitter._Jump(BlockMap[PC]);
         Terminated = true;
