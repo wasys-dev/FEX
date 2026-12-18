@@ -29,7 +29,7 @@ bool EmitRiscVRegionToIR(IREmitter& Emitter,
   OutDecodedInsns = 0;
   const OpSize XLen = Is64Bit ? OpSize::i64Bit : OpSize::i32Bit;
 
-  std::vector<uint64_t> SortedStarts = DiscoverRVBlocks(Code, CodeSize, BasePC, EntryPC, MaxInstructions);
+  std::vector<uint64_t> SortedStarts = DiscoverRVBlocks(Code, CodeSize, BasePC, EntryPC, MaxInstructions, Is64Bit);
   if (SortedStarts.empty()) return false;
   auto IRHeader = Emitter._IRHeader(Emitter.Invalid(), EntryPC, 0, MaxInstructions, 0, 0);
   std::map<uint64_t, Ref> BlockMap;
@@ -251,7 +251,7 @@ bool EmitRiscVRegionToIR(IREmitter& Emitter,
           if (Rs2 == 0u && Rd != 0u) {
             Ref Target = ReadRV(B, Rd, XLen);
             if (Bit12) WriteRV(B, 1u, B.Const(XLen, PC + 2), XLen);
-            B.EmitDynamicExit(Target);
+            B.EmitDynamicExit(Target, (!Bit12 && Rd == 1u) ? IR::BranchHint::Return : (Bit12 ? IR::BranchHint::Call : IR::BranchHint::None));
             Terminated = true; break;
           } else if (Rs2 != 0u && Rd != 0u) {
             Ref S2 = ReadRV(B, Rs2, XLen);
@@ -295,10 +295,17 @@ bool EmitRiscVRegionToIR(IREmitter& Emitter,
         case 0x67u: { // JALR
           int64_t Imm = SignExtend(Insn >> 20, 12);
           Ref Base = ReadRV(B, Rs1, XLen);
-          Ref Target = Emitter._And(XLen, Emitter._Add(XLen, Base, B.Const(XLen, static_cast<uint64_t>(Imm))).Node,
-                                    B.Const(XLen, ~1ULL)).Node;
+          Ref Target = (Rd == 0u && Rs1 == 1u && Imm == 0)
+            ? Base
+            : Emitter._And(XLen,
+                           (Imm == 0) ? Base : Emitter._Add(XLen, Base, B.Const(XLen, static_cast<uint64_t>(Imm))).Node,
+                           B.Const(XLen, ~1ULL)).Node;
           WriteRV(B, Rd, B.Const(XLen, PC + 4), XLen);
-          B.EmitDynamicExit(Target);
+          const IR::BranchHint Hint =
+            (Rd == 0u && Rs1 == 1u && Imm == 0) ? IR::BranchHint::Return
+            : (Rd == 1u) ? IR::BranchHint::Call
+            : IR::BranchHint::None;
+          B.EmitDynamicExit(Target, Hint);
           Terminated = true;
           break;
         }

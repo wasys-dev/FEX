@@ -3,7 +3,7 @@
 
 namespace FEXCore::Frontend::RiscV {
 
-RVTerm ClassifyRV(const uint8_t* Code, size_t CodeSize, uint64_t BasePC, uint64_t PC) {
+RVTerm ClassifyRV(const uint8_t* Code, size_t CodeSize, uint64_t BasePC, uint64_t PC, bool Is64Bit) {
   RVTerm T {};
   bool Ok = false;
   uint16_t Low = ReadU16(Code, CodeSize, BasePC, PC, Ok);
@@ -13,7 +13,7 @@ RVTerm ClassifyRV(const uint8_t* Code, size_t CodeSize, uint64_t BasePC, uint64_
     T.Len = 2;
     uint32_t Q = Low & 3u;
     uint32_t Funct3 = (Low >> 13) & 7u;
-    if (Q == 1u && (Funct3 == 5u || Funct3 == 1u)) { // C.J / C.JAL
+    if (Q == 1u && (Funct3 == 5u || (Funct3 == 1u && !Is64Bit))) { // C.J / C.JAL (RV32 only)
       uint32_t Imm =
           (((Low >> 12) & 1u) << 11) | (((Low >> 11) & 1u) << 4) | (((Low >> 9) & 3u) << 8) |
           (((Low >> 8) & 1u) << 10) | (((Low >> 7) & 1u) << 6) | (((Low >> 6) & 1u) << 7) |

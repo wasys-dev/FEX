@@ -43,6 +43,6 @@ struct RVTerm {
   uint64_t TargetPC {0};
 };
 
-RVTerm ClassifyRV(const uint8_t* Code, size_t CodeSize, uint64_t BasePC, uint64_t PC);
+RVTerm ClassifyRV(const uint8_t* Code, size_t CodeSize, uint64_t BasePC, uint64_t PC, bool Is64Bit = true);
 
 } // namespace FEXCore::Frontend::RiscV
