@@ -370,11 +370,18 @@ bool EmitRiscVRegionToIR(IREmitter& Emitter,
           case 6: Res = Emitter._Or(OpSz, S1, B.Const(OpSz, static_cast<uint64_t>(Imm))).Node; break;  // ORI
           case 7: Res = Emitter._And(OpSz, S1, B.Const(OpSz, static_cast<uint64_t>(Imm))).Node; break; // ANDI
           case 1: {
+            uint32_t TopImm = Is64Bit ? (Insn >> 26) : ((Funct7 & 1u) ? 0xFFu : (Funct7 >> 1));
+            uint32_t ShAmt = (Insn >> 20) & (Is64Bit ? 0x3Fu : 0x1Fu);
             if (IsW && Is64Bit && (Funct7 >> 1) == 0x02u) { // Zba: SLLI.UW
               uint32_t Shamt = (Insn >> 20) & 0x3Fu;
               Ref Z1 = Emitter._Bfe(OpSize::i64Bit, 32, 0, ReadRV(B, Rs1, OpSize::i64Bit)).Node;
               Ref Shifted = (Shamt == 0u) ? Z1 : Emitter._Lshl(OpSize::i64Bit, Z1, B.Const64(Shamt)).Node;
               WriteRV(B, Rd, Shifted, OpSize::i64Bit);
+            } else if (!IsW && (TopImm == 0x0Au || TopImm == 0x12u || TopImm == 0x1Au)) { // Zbs: BSETI/BCLRI/BINVI
+              uint64_t Mask = 1ULL << ShAmt;
+              if (TopImm == 0x0Au) Res = Emitter._Or(OpSz, S1, B.Const(OpSz, Mask)).Node;
+              else if (TopImm == 0x12u) Res = Emitter._And(OpSz, S1, B.Const(OpSz, ~Mask)).Node;
+              else Res = Emitter._Xor(OpSz, S1, B.Const(OpSz, Mask)).Node;
             } else if (Funct7 == 0x30u) { // Zbb: CLZ/CTZ/CPOP/SEXT.B/SEXT.H
               if (Rs2 == 0u) Res = Emitter._CountLeadingZeroes(OpSz, S1).Node;
               else if (Rs2 == 1u) Res = Emitter._FindTrailingZeroes(OpSz, S1).Node;
@@ -387,11 +394,14 @@ bool EmitRiscVRegionToIR(IREmitter& Emitter,
             break;
           }
           case 5: {
+            uint32_t TopImm = Is64Bit ? (Insn >> 26) : ((Funct7 & 1u) ? 0xFFu : (Funct7 >> 1));
             uint32_t ShAmt = (Insn >> 20) & (IsW || !Is64Bit ? 0x1Fu : 0x3Fu);
             if ((Insn >> 26) == 0x18u && (!IsW || Funct7 == 0x30u)) { // Zbb: RORI / RORIW
               Res = Emitter._Ror(OpSz, S1, B.Const(OpSz, ShAmt)).Node;
             } else if (!IsW && ((Is64Bit && (Insn >> 20) == 0x6B8u) || (!Is64Bit && (Insn >> 20) == 0x698u))) { // Zbb: REV8
               Res = Emitter._Rev(OpSz, S1).Node;
+            } else if (!IsW && TopImm == 0x12u) { // Zbs: BEXTI
+              Res = Emitter._Bfe(OpSz, 1, static_cast<uint8_t>(ShAmt), S1).Node;
             } else {
               bool Arith = (Insn >> 30) & 1u;
               Res = Arith ? Emitter._Ashr(OpSz, S1, B.Const(OpSz, ShAmt)).Node
@@ -475,6 +485,17 @@ bool EmitRiscVRegionToIR(IREmitter& Emitter,
             } else {
               uint32_t Bits = (OpSz == OpSize::i64Bit) ? 64u : 32u;
               Res = Emitter._Ror(OpSz, S1, Emitter._Sub(OpSz, B.Const(OpSz, Bits), S2).Node).Node;
+            }
+          } else if (!IsW && ((Funct7 == 0x14u && Funct3 == 1u) ||
+                              (Funct7 == 0x24u && (Funct3 == 1u || Funct3 == 5u)) ||
+                              (Funct7 == 0x34u && Funct3 == 1u))) { // Zbs: BSET/BCLR/BINV/BEXT
+            if (Funct7 == 0x24u && Funct3 == 5u) { // BEXT
+              Res = Emitter._And(OpSz, Emitter._Lshr(OpSz, S1, S2).Node, B.Const(OpSz, 1)).Node;
+            } else {
+              Ref BitMask = Emitter._Lshl(OpSz, B.Const(OpSz, 1), S2).Node;
+              if (Funct7 == 0x14u) Res = Emitter._Or(OpSz, S1, BitMask).Node;
+              else if (Funct7 == 0x24u) Res = Emitter._Andn(OpSz, S1, BitMask).Node;
+              else Res = Emitter._Xor(OpSz, S1, BitMask).Node;
             }
           } else {
             switch (Funct3) {

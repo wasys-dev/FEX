@@ -999,6 +999,40 @@ static bool EmitArm64NonTermInsn(IREmitter& Emitter, IRBlockBuilder& B, uint32_t
           Ref V = Emitter._VRev32(OpSize::i128Bit, ElemSz, B.ReadVec(Rn)).Node;
           if (!Q) V = Emitter._VInsGPR(OpSize::i128Bit, OpSize::i64Bit, 1, V, B.Zero(OpSize::i64Bit)).Node;
           B.WriteVec(Rd, V);
+        } else if ((Insn & 0xBFE08C00u) == 0x0E000000u) { // TBL / TBX (1..4 table registers)
+          uint32_t Len = (Insn >> 13) & 3u;
+          bool IsTbx = ((Insn >> 12) & 1u) != 0u;
+          Ref Idx = B.ReadVec(Rm);
+          Ref T0 = B.ReadVec(Rn);
+          Ref V = nullptr;
+          if (!IsTbx) {
+            if (Len == 0u) {
+              V = Emitter._VTBL1(OpSize::i128Bit, T0, Idx).Node;
+            } else if (Len == 1u) {
+              V = Emitter._VTBL2(OpSize::i128Bit, T0, B.ReadVec((Rn + 1u) & 31u), Idx).Node;
+            } else if (Len == 2u) {
+              Ref V01 = Emitter._VTBL2(OpSize::i128Bit, T0, B.ReadVec((Rn + 1u) & 31u), Idx).Node;
+              Ref Idx2 = Emitter._VSub(OpSize::i128Bit, OpSize::i8Bit, Idx, Emitter._VectorImm(OpSize::i128Bit, OpSize::i8Bit, 32).Node).Node;
+              Ref V2 = Emitter._VTBL1(OpSize::i128Bit, B.ReadVec((Rn + 2u) & 31u), Idx2).Node;
+              V = Emitter._VOr(OpSize::i128Bit, V01, V2).Node;
+            } else {
+              Ref V01 = Emitter._VTBL2(OpSize::i128Bit, T0, B.ReadVec((Rn + 1u) & 31u), Idx).Node;
+              Ref Idx2 = Emitter._VSub(OpSize::i128Bit, OpSize::i8Bit, Idx, Emitter._VectorImm(OpSize::i128Bit, OpSize::i8Bit, 32).Node).Node;
+              Ref V23 = Emitter._VTBL2(OpSize::i128Bit, B.ReadVec((Rn + 2u) & 31u), B.ReadVec((Rn + 3u) & 31u), Idx2).Node;
+              V = Emitter._VOr(OpSize::i128Bit, V01, V23).Node;
+            }
+          } else {
+            V = B.ReadVec(Rd);
+            for (uint32_t I = 0u; I <= Len; ++I) {
+              Ref Tbl = (I == 0u) ? T0 : B.ReadVec((Rn + I) & 31u);
+              Ref CurIdx = (I == 0u)
+                ? Idx
+                : Emitter._VSub(OpSize::i128Bit, OpSize::i8Bit, Idx, Emitter._VectorImm(OpSize::i128Bit, OpSize::i8Bit, static_cast<uint8_t>(I * 16u)).Node).Node;
+              V = Emitter._VTBX1(OpSize::i128Bit, V, Tbl, CurIdx).Node;
+            }
+          }
+          if (!Q) V = Emitter._VInsGPR(OpSize::i128Bit, OpSize::i64Bit, 1, V, B.Zero(OpSize::i64Bit)).Node;
+          B.WriteVec(Rd, V);
         } else if ((Insn & 0x9F20FC00u) == 0x0E20C000u && SizeBits < 3u) { // SMULL/SMULL2/UMULL/UMULL2
           Ref V1 = B.ReadVec(Rn);
           Ref V2 = B.ReadVec(Rm);
