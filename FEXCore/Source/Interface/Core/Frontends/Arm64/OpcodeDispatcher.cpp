@@ -927,9 +927,12 @@ static bool EmitArm64NonTermInsn(IREmitter& Emitter, IRBlockBuilder& B, uint32_t
             Res = Emitter._VFMul(VecSz, FElem, V1, V2).Node;
           } else if (Opc5 == 0x12u && U) { // MLS
             Res = Emitter._VSub(VecSz, ElemSz, B.ReadVec(Rd), Emitter._VMul(VecSz, ElemSz, V1, V2).Node).Node;
-          } else if (Opc5 == 0x19u && !U && (SizeBits & 2u) == 0u) { // FMLA
+          } else if (Opc5 == 0x19u && !U) { // FMLA (bit 23=0) / FMLS (bit 23=1)
             OpSize FElem = (SizeBits & 1u) ? OpSize::i64Bit : OpSize::i32Bit;
-            Res = Emitter._VFAdd(VecSz, FElem, B.ReadVec(Rd), Emitter._VFMul(VecSz, FElem, V1, V2).Node).Node;
+            bool IsSub = (SizeBits & 2u) != 0u;
+            Ref Prod = Emitter._VFMul(VecSz, FElem, V1, V2).Node;
+            Res = IsSub ? Emitter._VFSub(VecSz, FElem, B.ReadVec(Rd), Prod).Node
+                        : Emitter._VFAdd(VecSz, FElem, B.ReadVec(Rd), Prod).Node;
           } else if (Opc5 == 0x1Fu && U && (SizeBits & 2u) == 0u) { // Vector FDIV
             OpSize FElem = (SizeBits & 1u) ? OpSize::i64Bit : OpSize::i32Bit;
             Res = Emitter._VFDiv(VecSz, FElem, V1, V2).Node;
