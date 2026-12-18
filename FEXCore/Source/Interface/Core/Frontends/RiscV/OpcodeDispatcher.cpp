@@ -196,7 +196,10 @@ bool EmitRiscVRegionToIR(IREmitter& Emitter,
           if (Funct3 == 1u) WriteRV(B, 1u, B.Const(XLen, PC + 2), XLen);
           B.FlushAll();
           auto It = BlockMap.find(Target);
-          if (It != BlockMap.end()) Emitter._Jump(It->second);
+          auto RetIt = BlockMap.find(PC + 2);
+          if (Funct3 == 1u && It != BlockMap.end() && RetIt != BlockMap.end()) {
+            Emitter._ExitFunction(XLen, B.Const(XLen, Target), IR::BranchHint::Call, B.Const(XLen, PC + 2), RetIt->second);
+          } else if (It != BlockMap.end()) Emitter._Jump(It->second);
           else B.EmitExit(Target);
           Terminated = true; break;
         } else if (Q == 1u && (Funct3 == 6u || Funct3 == 7u)) { // C.BEQZ / C.BNEZ
@@ -287,7 +290,10 @@ bool EmitRiscVRegionToIR(IREmitter& Emitter,
           WriteRV(B, Rd, B.Const(XLen, PC + 4), XLen);
           B.FlushAll();
           auto It = BlockMap.find(Target);
-          if (It != BlockMap.end()) Emitter._Jump(It->second);
+          auto RetIt = BlockMap.find(PC + 4);
+          if (Rd == 1u && It != BlockMap.end() && RetIt != BlockMap.end()) {
+            Emitter._ExitFunction(XLen, B.Const(XLen, Target), IR::BranchHint::Call, B.Const(XLen, PC + 4), RetIt->second);
+          } else if (It != BlockMap.end()) Emitter._Jump(It->second);
           else B.EmitExit(Target);
           Terminated = true;
           break;
