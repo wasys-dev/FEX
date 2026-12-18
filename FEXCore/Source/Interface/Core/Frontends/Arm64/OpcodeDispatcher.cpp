@@ -991,6 +991,14 @@ static bool EmitArm64NonTermInsn(IREmitter& Emitter, IRBlockBuilder& B, uint32_t
           } else {
             Handled = false;
           }
+        } else if ((Insn & 0xBF3FFC00u) == 0x0E200800u && SizeBits < 3u) { // REV64
+          Ref V = Emitter._VRev64(OpSize::i128Bit, ElemSz, B.ReadVec(Rn)).Node;
+          if (!Q) V = Emitter._VInsGPR(OpSize::i128Bit, OpSize::i64Bit, 1, V, B.Zero(OpSize::i64Bit)).Node;
+          B.WriteVec(Rd, V);
+        } else if ((Insn & 0xBF3FFC00u) == 0x2E200800u && SizeBits < 2u) { // REV32
+          Ref V = Emitter._VRev32(OpSize::i128Bit, ElemSz, B.ReadVec(Rn)).Node;
+          if (!Q) V = Emitter._VInsGPR(OpSize::i128Bit, OpSize::i64Bit, 1, V, B.Zero(OpSize::i64Bit)).Node;
+          B.WriteVec(Rd, V);
         } else if ((Insn & 0x9F20FC00u) == 0x0E20C000u && SizeBits < 3u) { // SMULL/SMULL2/UMULL/UMULL2
           Ref V1 = B.ReadVec(Rn);
           Ref V2 = B.ReadVec(Rm);
