@@ -11,12 +11,35 @@
 #include <algorithm>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <vector>
 
 namespace FEXCore::Frontend {
 
 using namespace FEXCore::IR;
 using namespace FEXCore::Frontend::RiscV;
+
+namespace {
+bool RVLeafInsnMayClobberRA(uint32_t Insn, bool IsCompressed) {
+  if (IsCompressed) {
+    const uint16_t Low = static_cast<uint16_t>(Insn);
+    const uint32_t Q = Low & 3u;
+    const uint32_t Funct3 = (Low >> 13) & 7u;
+    if (Q == 1u && (Funct3 == 0u || Funct3 == 1u || Funct3 == 2u || Funct3 == 3u)) {
+      return ((Low >> 7) & 0x1Fu) == 1u;
+    }
+    if (Q == 2u && (Funct3 == 0u || Funct3 == 2u || Funct3 == 3u || Funct3 == 4u)) {
+      return ((Low >> 7) & 0x1Fu) == 1u;
+    }
+    return false;
+  }
+  const uint32_t Opcode = Insn & 0x7Fu;
+  if (Opcode == 0x23u || Opcode == 0x27u || Opcode == 0x63u || Opcode == 0x0Fu) {
+    return false;
+  }
+  return ((Insn >> 7) & 0x1Fu) == 1u;
+}
+} // namespace
 
 bool EmitRiscVRegionToIR(IREmitter& Emitter,
                          const uint8_t* Code,
@@ -25,11 +48,12 @@ bool EmitRiscVRegionToIR(IREmitter& Emitter,
                          uint64_t EntryPC,
                          uint32_t MaxInstructions,
                          bool Is64Bit,
-                         uint32_t& OutDecodedInsns) {
+                         uint32_t& OutDecodedInsns,
+                         const RiscVSpeculativeCalleeHook* SpecHook) {
   OutDecodedInsns = 0;
   const OpSize XLen = Is64Bit ? OpSize::i64Bit : OpSize::i32Bit;
 
-  std::vector<uint64_t> SortedStarts = DiscoverRVBlocks(Code, CodeSize, BasePC, EntryPC, MaxInstructions, Is64Bit);
+  std::vector<uint64_t> SortedStarts = DiscoverRVBlocks(Code, CodeSize, BasePC, EntryPC, MaxInstructions, Is64Bit, SpecHook);
   if (SortedStarts.empty()) return false;
   auto IRHeader = Emitter._IRHeader(Emitter.Invalid(), EntryPC, 0, MaxInstructions, 0, 0);
   std::map<uint64_t, Ref> BlockMap;
@@ -44,6 +68,28 @@ bool EmitRiscVRegionToIR(IREmitter& Emitter,
   IRHeader.first->Blocks = Emitter.WrapNode(BlockMap[EntryPC]);
 
   std::vector<std::pair<uint64_t, Ref>> DeferredExitBlocks;
+  struct DeferredInlinedJALR {
+    Ref InlineBlk;
+    Ref FallbackBlk;
+    uint32_t Rs1;
+    uint64_t SpecTarget;
+    uint64_t ReturnPC;
+    std::vector<uint8_t> LeafBytes;
+  };
+  std::vector<DeferredInlinedJALR> DeferredInlinedJALRs;
+  uint32_t InlinedJALRCount = 0;
+
+  auto RecordLeafCodePages = [&](uint64_t Base, size_t ByteLen) {
+    if (!SpecHook || !SpecHook->RecordCodePage || ByteLen == 0) {
+      return;
+    }
+    const uint64_t FirstPage = Base & ~4095ULL;
+    const uint64_t LastPage = (Base + ByteLen - 1ULL) & ~4095ULL;
+    for (uint64_t Page = FirstPage; Page <= LastPage; Page += 4096ULL) {
+      SpecHook->RecordCodePage(SpecHook->UserData, Page);
+    }
+  };
+
   auto GetOrCreateExitBlock = [&](uint64_t TargetPC) -> Ref {
     auto It = BlockMap.find(TargetPC);
     if (It != BlockMap.end()) return It->second;
@@ -74,8 +120,90 @@ bool EmitRiscVRegionToIR(IREmitter& Emitter,
     }
   };
 
-  for (uint64_t StartPC : SortedStarts) {
-    Emitter.SetCurrentCodeBlock(BlockMap[StartPC]);
+  auto TryInlinePureLeafJALR = [&](IRBlockBuilder& B, uint32_t Rs1, uint64_t ReturnPC) -> bool {
+    if (!SpecHook || !SpecHook->ReadGuestGPR || !SpecHook->ReadGuestCode || Rs1 <= 1u || Rs1 >= 32u ||
+        InlinedJALRCount >= 2u || BlockMap.find(ReturnPC) == BlockMap.end()) {
+      return false;
+    }
+    const uint64_t SpecTarget = SpecHook->ReadGuestGPR(SpecHook->UserData, Rs1);
+    if (SpecTarget == 0 || (SpecTarget & 1ULL) != 0 || SpecTarget == EntryPC) {
+      return false;
+    }
+    const int64_t Diff = static_cast<int64_t>(SpecTarget - EntryPC);
+    if (Diff < -(1LL << 30) || Diff > (1LL << 30)) {
+      return false;
+    }
+
+    std::vector<uint8_t> LeafBytes;
+    LeafBytes.reserve(64);
+    uint64_t ScanPC = SpecTarget;
+    bool FoundRet = false;
+    for (uint32_t Step = 0; Step < 16u; ++Step) {
+      uint8_t Buf[4] {};
+      if (!SpecHook->ReadGuestCode(SpecHook->UserData, ScanPC, Buf, 2)) {
+        return false;
+      }
+      const uint16_t Low = static_cast<uint16_t>(Buf[0]) | (static_cast<uint16_t>(Buf[1]) << 8);
+      if ((Low & 3u) != 3u) {
+        const RVTerm T = ClassifyRV(Buf, 2, ScanPC, ScanPC, Is64Bit);
+        if (T.IsTerm) {
+          FoundRet = !LeafBytes.empty() && (Low == 0x8082u); // c.jr ra
+          break;
+        }
+        if (RVLeafInsnMayClobberRA(Low, true)) {
+          return false;
+        }
+        LeafBytes.push_back(Buf[0]);
+        LeafBytes.push_back(Buf[1]);
+        ScanPC += 2;
+      } else {
+        if (!SpecHook->ReadGuestCode(SpecHook->UserData, ScanPC, Buf, 4)) {
+          return false;
+        }
+        const RVTerm T = ClassifyRV(Buf, 4, ScanPC, ScanPC, Is64Bit);
+        const uint32_t W = static_cast<uint32_t>(Buf[0]) | (static_cast<uint32_t>(Buf[1]) << 8) |
+                           (static_cast<uint32_t>(Buf[2]) << 16) | (static_cast<uint32_t>(Buf[3]) << 24);
+        if (T.IsTerm) {
+          FoundRet = !LeafBytes.empty() && (W == 0x00008067u); // ret (jalr x0, 0(ra))
+          break;
+        }
+        if (RVLeafInsnMayClobberRA(W, false)) {
+          return false;
+        }
+        LeafBytes.insert(LeafBytes.end(), Buf, Buf + 4);
+        ScanPC += 4;
+      }
+    }
+    if (!FoundRet) {
+      return false;
+    }
+
+    RecordLeafCodePages(SpecTarget, LeafBytes.size() + 4);
+
+    Ref Target = ReadRV(B, Rs1, XLen);
+    WriteRV(B, 1u, B.Const(XLen, ReturnPC), XLen);
+    B.FlushAll();
+
+    Ref SavedBlock = Emitter.GetCurrentBlock();
+    Ref SavedCursor = Emitter.GetWriteCursor();
+    auto InlineBlk = Emitter.CreateCodeNode(false, 0);
+    Emitter.LinkCodeBlocks(LastBlock, InlineBlk.Node);
+    LastBlock = InlineBlk.Node;
+    auto FallbackBlk = Emitter.CreateCodeNode(false, 0);
+    Emitter.LinkCodeBlocks(LastBlock, FallbackBlk.Node);
+    LastBlock = FallbackBlk.Node;
+    if (SavedBlock) Emitter.SetCurrentCodeBlock(SavedBlock);
+    Emitter.SetWriteCursor(SavedCursor);
+
+    Emitter._CondJump(Target, B.Const(XLen, SpecTarget), InlineBlk.Node, FallbackBlk.Node, CondClass::EQ, XLen, false);
+    DeferredInlinedJALRs.push_back({InlineBlk.Node, FallbackBlk.Node, Rs1, SpecTarget, ReturnPC, std::move(LeafBytes)});
+    ++InlinedJALRCount;
+    return true;
+  };
+
+  auto EmitBlockFromBuffer = [&](Ref BlockNode, uint64_t StartPC, const uint8_t* Buf, size_t BufSize, uint64_t BufBase,
+                                 std::optional<uint64_t> LeafReturnPC) {
+    Emitter.SetCurrentCodeBlock(BlockNode);
     IRBlockBuilder B(Emitter, XLen);
     B.ResetBlockCache();
 
@@ -86,18 +214,18 @@ bool EmitRiscVRegionToIR(IREmitter& Emitter,
     uint32_t InlinedLeafCount = 0;
 
     auto IsPureLeafRV = [&](uint64_t Target) -> bool {
-      if (Target < BasePC || Target + 2 > BasePC + CodeSize) return false;
+      if (Target < BufBase || Target + 2 > BufBase + BufSize) return false;
       uint64_t ScanPC = Target;
       bool HasBody = false;
       for (uint32_t Step = 0; Step < 16; ++Step) {
-        RVTerm T = ClassifyRV(Code, CodeSize, BasePC, ScanPC, Is64Bit);
+        RVTerm T = ClassifyRV(Buf, BufSize, BufBase, ScanPC, Is64Bit);
         if (T.IsTerm) {
           bool Ok = false;
           if (T.Len == 2) {
-            uint16_t H = ReadU16(Code, CodeSize, BasePC, ScanPC, Ok);
+            uint16_t H = ReadU16(Buf, BufSize, BufBase, ScanPC, Ok);
             return HasBody && Ok && (H == 0x8082u); // c.jr ra
           }
-          uint32_t W = ReadU32(Code, CodeSize, BasePC, ScanPC, Ok);
+          uint32_t W = ReadU32(Buf, BufSize, BufBase, ScanPC, Ok);
           return HasBody && Ok && (W == 0x00008067u); // ret (jalr x0, 0(ra))
         }
         HasBody = true;
@@ -108,8 +236,17 @@ bool EmitRiscVRegionToIR(IREmitter& Emitter,
 
     while (!Terminated) {
       bool Ok = false;
-      uint16_t Low = ReadU16(Code, CodeSize, BasePC, PC, Ok);
-      if (!Ok) { B.EmitExit(PC); Terminated = true; break; }
+      uint16_t Low = ReadU16(Buf, BufSize, BufBase, PC, Ok);
+      if (!Ok) {
+        if (LeafReturnPC.has_value()) {
+          B.FlushAll();
+          Emitter._Jump(BlockMap[*LeafReturnPC]);
+        } else {
+          B.EmitExit(PC);
+        }
+        Terminated = true;
+        break;
+      }
       Emitter._GuestOpcode(static_cast<uint32_t>(PC - EntryPC));
       ++OutDecodedInsns;
 
@@ -286,6 +423,10 @@ bool EmitRiscVRegionToIR(IREmitter& Emitter,
               }
               continue;
             }
+            if (!InInlineLeaf && !LeafReturnPC.has_value() && Bit12 && TryInlinePureLeafJALR(B, Rd, PC + 2)) {
+              Terminated = true;
+              break;
+            }
             Ref Target = ReadRV(B, Rd, XLen);
             if (Bit12) WriteRV(B, 1u, B.Const(XLen, PC + 2), XLen);
             B.EmitDynamicExit(Target, (!Bit12 && Rd == 1u) ? IR::BranchHint::Return : (Bit12 ? IR::BranchHint::Call : IR::BranchHint::None));
@@ -297,8 +438,17 @@ bool EmitRiscVRegionToIR(IREmitter& Emitter,
         }
         PC += 2;
       } else {
-        uint32_t Insn = ReadU32(Code, CodeSize, BasePC, PC, Ok);
-        if (!Ok) { B.EmitExit(PC); Terminated = true; break; }
+        uint32_t Insn = ReadU32(Buf, BufSize, BufBase, PC, Ok);
+        if (!Ok) {
+          if (LeafReturnPC.has_value()) {
+            B.FlushAll();
+            Emitter._Jump(BlockMap[*LeafReturnPC]);
+          } else {
+            B.EmitExit(PC);
+          }
+          Terminated = true;
+          break;
+        }
         uint32_t Opcode = Insn & 0x7Fu;
         uint32_t Rd = (Insn >> 7) & 0x1Fu;
         uint32_t Funct3 = (Insn >> 12) & 7u;
@@ -350,6 +500,11 @@ bool EmitRiscVRegionToIR(IREmitter& Emitter,
               Terminated = true;
             }
             continue;
+          }
+          if (!InInlineLeaf && !LeafReturnPC.has_value() && Rd == 1u && Rs1 > 1u && Imm == 0 &&
+              TryInlinePureLeafJALR(B, Rs1, PC + 4)) {
+            Terminated = true;
+            break;
           }
           Ref Base = ReadRV(B, Rs1, XLen);
           Ref Target = (Rd == 0u && Rs1 == 1u && Imm == 0)
@@ -735,12 +890,27 @@ bool EmitRiscVRegionToIR(IREmitter& Emitter,
         PC += 4;
       }
 
-      if (!InInlineLeaf && BlockMap.count(PC)) {
+      if (!InInlineLeaf && !LeafReturnPC.has_value() && BlockMap.count(PC)) {
         B.FlushAll();
         Emitter._Jump(BlockMap[PC]);
         Terminated = true;
       }
     }
+  };
+
+  for (uint64_t StartPC : SortedStarts) {
+    EmitBlockFromBuffer(BlockMap[StartPC], StartPC, Code, CodeSize, BasePC, std::nullopt);
+  }
+
+  for (const auto& Entry : DeferredInlinedJALRs) {
+    Emitter.SetCurrentCodeBlock(Entry.FallbackBlk);
+    {
+      IRBlockBuilder B(Emitter, XLen);
+      B.ResetBlockCache();
+      B.EmitDynamicExit(ReadRV(B, Entry.Rs1, XLen), IR::BranchHint::Call);
+    }
+    EmitBlockFromBuffer(Entry.InlineBlk, Entry.SpecTarget, Entry.LeafBytes.data(), Entry.LeafBytes.size(),
+                        Entry.SpecTarget, Entry.ReturnPC);
   }
 
   for (const auto& [TargetPC, ExitBlk] : DeferredExitBlocks) {

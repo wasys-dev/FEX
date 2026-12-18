@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include "Interface/Core/Frontends/GuestFrontend.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -12,6 +14,7 @@ std::vector<uint64_t> DiscoverRVBlocks(const uint8_t* Code,
                                        uint64_t BasePC,
                                        uint64_t EntryPC,
                                        uint32_t MaxInstructions,
-                                       bool Is64Bit = true);
+                                       bool Is64Bit = true,
+                                       const FEXCore::Frontend::RiscVSpeculativeCalleeHook* SpecHook = nullptr);
 
 } // namespace FEXCore::Frontend::RiscV

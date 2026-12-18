@@ -19,9 +19,9 @@ bool DecodeGuestRegion(FEXCore::GuestArch Arch,
   case FEXCore::GuestArch::Arm32:
     return EmitArm32RegionToIR(Emitter, Code, CodeSize, BasePC, EntryPC, MaxInstructions, IsThumb, OutDecodedInsns);
   case FEXCore::GuestArch::RiscV64:
-    return EmitRiscVRegionToIR(Emitter, Code, CodeSize, BasePC, EntryPC, MaxInstructions, true, OutDecodedInsns);
+    return EmitRiscVRegionToIR(Emitter, Code, CodeSize, BasePC, EntryPC, MaxInstructions, true, OutDecodedInsns, SpecHook);
   case FEXCore::GuestArch::RiscV32:
-    return EmitRiscVRegionToIR(Emitter, Code, CodeSize, BasePC, EntryPC, MaxInstructions, false, OutDecodedInsns);
+    return EmitRiscVRegionToIR(Emitter, Code, CodeSize, BasePC, EntryPC, MaxInstructions, false, OutDecodedInsns, SpecHook);
   default:
     return false;
   }
