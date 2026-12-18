@@ -1779,7 +1779,7 @@ bool EmitArm64RegionToIR(IREmitter& Emitter,
         B.FlushAll();
         auto It = BlockMap.find(Target);
         auto RetIt = BlockMap.find(PC + 4);
-        if (It != BlockMap.end() && RetIt != BlockMap.end()) {
+        if (Target == EntryPC && RetIt != BlockMap.end()) {
           Emitter._ExitFunction(OpSize::i64Bit, B.Const64(Target), BranchHint::Call, B.Const64(PC + 4), RetIt->second);
         } else if (It != BlockMap.end()) {
           Emitter._Jump(It->second);
