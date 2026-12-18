@@ -968,18 +968,29 @@ static bool EmitArm64NonTermInsn(IREmitter& Emitter, IRBlockBuilder& B, uint32_t
           } else {
             Handled = false;
           }
-        } else if (((Insn >> 24) & 0x3Fu) == 0x0Eu && ((Insn >> 10) & 0x3Fu) == 0x0Eu && ((Insn >> 21) & 1u) == 0u) { // ZIP1
-          Ref V = Emitter._VZip(OpSize::i128Bit, ElemSz, B.ReadVec(Rn), B.ReadVec(Rm)).Node;
-          if (!Q) V = Emitter._VInsGPR(OpSize::i128Bit, OpSize::i64Bit, 1, V, B.Zero(OpSize::i64Bit)).Node;
-          B.WriteVec(Rd, V);
-        } else if (((Insn >> 24) & 0x3Fu) == 0x0Eu && ((Insn >> 10) & 0x3Fu) == 0x06u && ((Insn >> 21) & 1u) == 0u) { // UZP1
-          Ref V = Emitter._VUnZip(OpSize::i128Bit, ElemSz, B.ReadVec(Rn), B.ReadVec(Rm)).Node;
-          if (!Q) V = Emitter._VInsGPR(OpSize::i128Bit, OpSize::i64Bit, 1, V, B.Zero(OpSize::i64Bit)).Node;
-          B.WriteVec(Rd, V);
-        } else if (((Insn >> 24) & 0x3Fu) == 0x0Eu && ((Insn >> 10) & 0x3Fu) == 0x16u && ((Insn >> 21) & 1u) == 0u) { // UZP2
-          Ref V = Emitter._VUnZip2(OpSize::i128Bit, ElemSz, B.ReadVec(Rn), B.ReadVec(Rm)).Node;
-          if (!Q) V = Emitter._VInsGPR(OpSize::i128Bit, OpSize::i64Bit, 1, V, B.Zero(OpSize::i64Bit)).Node;
-          B.WriteVec(Rd, V);
+        } else if (((Insn >> 24) & 0x3Fu) == 0x0Eu && ((Insn >> 21) & 1u) == 0u &&
+                   ((Insn >> 15) & 1u) == 0u && ((Insn >> 10) & 3u) == 2u) { // UZP1/TRN1/ZIP1/UZP2/TRN2/ZIP2
+          uint32_t PermOpc = (Insn >> 12) & 7u;
+          OpSize PermVecSz = Q ? OpSize::i128Bit : OpSize::i64Bit;
+          Ref V = nullptr;
+          if (Q || SizeBits < 3u) {
+            Ref V1 = B.ReadVec(Rn);
+            Ref V2 = B.ReadVec(Rm);
+            switch (PermOpc) {
+            case 1u: V = Emitter._VUnZip(PermVecSz, ElemSz, V1, V2).Node; break;
+            case 2u: V = Emitter._VTrn(PermVecSz, ElemSz, V1, V2).Node; break;
+            case 3u: V = Emitter._VZip(PermVecSz, ElemSz, V1, V2).Node; break;
+            case 5u: V = Emitter._VUnZip2(PermVecSz, ElemSz, V1, V2).Node; break;
+            case 6u: V = Emitter._VTrn2(PermVecSz, ElemSz, V1, V2).Node; break;
+            case 7u: V = Emitter._VZip2(PermVecSz, ElemSz, V1, V2).Node; break;
+            default: break;
+            }
+          }
+          if (V) {
+            B.WriteVec(Rd, V);
+          } else {
+            Handled = false;
+          }
         } else if ((Insn & 0x9F20FC00u) == 0x0E20C000u && SizeBits < 3u) { // SMULL/SMULL2/UMULL/UMULL2
           Ref V1 = B.ReadVec(Rn);
           Ref V2 = B.ReadVec(Rm);
