@@ -587,7 +587,7 @@ bool EmitArm32RegionToIR(IREmitter& Emitter,
           }
         }
         // Single data transfer: LDR/STR/LDRB/STRB (imm)
-        else if ((Insn & 0x0C000000u) == 0x04000000u) {
+        else if ((Insn & 0x0E000000u) == 0x04000000u) {
           bool P = (Insn >> 24) & 1u;
           bool U = (Insn >> 23) & 1u;
           bool Byte = (Insn >> 22) & 1u;
@@ -598,16 +598,71 @@ bool EmitArm32RegionToIR(IREmitter& Emitter,
           int32_t Off = static_cast<int32_t>(Insn & 0xFFFu);
           if (!U) Off = -Off;
           Ref Base = (Rn == 15u) ? B.Const32(static_cast<uint32_t>(PC + 8)) : B.ReadGPR(Rn, Sz);
-          Ref NewBase = (Off == 0) ? Base : Emitter._Add(Sz, Base, B.Const32(static_cast<uint32_t>(Off))).Node;
-          Ref Addr = P ? NewBase : Base;
           OpSize MemSz = Byte ? OpSize::i8Bit : OpSize::i32Bit;
-          if (L) {
-            Ref Val = Emitter._LoadMem(RegClass::GPR, MemSz, Addr, Emitter.Invalid(), MemSz, MemOffsetType::SXTX, 1).Node;
-            B.WriteGPR(Rt, Val, Sz);
+          if (P && !W) {
+            Ref OffNode = (Off == 0) ? Emitter.Invalid() : B.Const32(static_cast<uint32_t>(Off));
+            if (L) {
+              Ref Val = Emitter._LoadMem(RegClass::GPR, MemSz, Base, OffNode, MemSz, MemOffsetType::SXTX, 1).Node;
+              B.WriteGPR(Rt, Val, Sz);
+            } else {
+              Emitter._StoreMem(RegClass::GPR, MemSz, B.ReadGPR(Rt, MemSz), Base, OffNode, MemSz, MemOffsetType::SXTX, 1);
+            }
           } else {
-            Emitter._StoreMem(RegClass::GPR, MemSz, B.ReadGPR(Rt, MemSz), Addr, Emitter.Invalid(), MemSz, MemOffsetType::SXTX, 1);
+            Ref NewBase = (Off == 0) ? Base : Emitter._Add(Sz, Base, B.Const32(static_cast<uint32_t>(Off))).Node;
+            Ref Addr = P ? NewBase : Base;
+            if (L) {
+              Ref Val = Emitter._LoadMem(RegClass::GPR, MemSz, Addr, Emitter.Invalid(), MemSz, MemOffsetType::SXTX, 1).Node;
+              B.WriteGPR(Rt, Val, Sz);
+            } else {
+              Emitter._StoreMem(RegClass::GPR, MemSz, B.ReadGPR(Rt, MemSz), Addr, Emitter.Invalid(), MemSz, MemOffsetType::SXTX, 1);
+            }
+            if (Rn != 15u) B.WriteGPR(Rn, NewBase, Sz);
           }
-          if ((!P || W) && Rn != 15u) B.WriteGPR(Rn, NewBase, Sz);
+        }
+        // Single data transfer: LDR/STR/LDRB/STRB (register-shifted)
+        else if ((Insn & 0x0E000010u) == 0x06000000u) {
+          bool P = (Insn >> 24) & 1u;
+          bool U = (Insn >> 23) & 1u;
+          bool Byte = (Insn >> 22) & 1u;
+          bool W = (Insn >> 21) & 1u;
+          bool L = (Insn >> 20) & 1u;
+          uint32_t Rn = (Insn >> 16) & 0xFu;
+          uint32_t Rt = (Insn >> 12) & 0xFu;
+          uint32_t ShiftImm = (Insn >> 7) & 0x1Fu;
+          uint32_t ShiftType = (Insn >> 5) & 3u;
+          uint32_t Rm = Insn & 0xFu;
+          Ref Base = (Rn == 15u) ? B.Const32(static_cast<uint32_t>(PC + 8)) : B.ReadGPR(Rn, Sz);
+          OpSize MemSz = Byte ? OpSize::i8Bit : OpSize::i32Bit;
+          if (U && P && !W && ShiftType == 0u && ShiftImm <= 3u) {
+            Ref OffReg = B.ReadGPR(Rm, Sz);
+            uint8_t Scale = static_cast<uint8_t>(1u << ShiftImm);
+            if (L) {
+              Ref Val = Emitter._LoadMem(RegClass::GPR, MemSz, Base, OffReg, MemSz, MemOffsetType::UXTW, Scale).Node;
+              B.WriteGPR(Rt, Val, Sz);
+            } else {
+              Emitter._StoreMem(RegClass::GPR, MemSz, B.ReadGPR(Rt, MemSz), Base, OffReg, MemSz, MemOffsetType::UXTW, Scale);
+            }
+          } else {
+            Ref OffVal = B.ReadGPR(Rm, Sz);
+            if (ShiftType == 0u) {
+              if (ShiftImm != 0u) OffVal = Emitter._Lshl(Sz, OffVal, B.Const32(ShiftImm)).Node;
+            } else if (ShiftType == 1u) {
+              OffVal = (ShiftImm == 0u) ? B.Zero(Sz) : Emitter._Lshr(Sz, OffVal, B.Const32(ShiftImm)).Node;
+            } else if (ShiftType == 2u) {
+              OffVal = Emitter._Ashr(Sz, OffVal, B.Const32(ShiftImm == 0u ? 31u : ShiftImm)).Node;
+            } else if (ShiftImm != 0u) {
+              OffVal = Emitter._Ror(Sz, OffVal, B.Const32(ShiftImm)).Node;
+            }
+            Ref NewBase = U ? Emitter._Add(Sz, Base, OffVal).Node : Emitter._Sub(Sz, Base, OffVal).Node;
+            Ref Addr = P ? NewBase : Base;
+            if (L) {
+              Ref Val = Emitter._LoadMem(RegClass::GPR, MemSz, Addr, Emitter.Invalid(), MemSz, MemOffsetType::SXTX, 1).Node;
+              B.WriteGPR(Rt, Val, Sz);
+            } else {
+              Emitter._StoreMem(RegClass::GPR, MemSz, B.ReadGPR(Rt, MemSz), Addr, Emitter.Invalid(), MemSz, MemOffsetType::SXTX, 1);
+            }
+            if ((!P || W) && Rn != 15u) B.WriteGPR(Rn, NewBase, Sz);
+          }
         }
         // LDM / STM (PUSH/POP)
         else if ((Insn & 0x0E000000u) == 0x08000000u) {
@@ -623,13 +678,14 @@ bool EmitArm32RegionToIR(IREmitter& Emitter,
           Ref PcVal = nullptr;
           for (uint32_t R = 0, Idx = 0; R < 16u; ++R) {
             if ((RegList & (1u << R)) == 0) continue;
-            Ref Addr = Emitter._Add(Sz, Base, B.Const32(static_cast<uint32_t>(StartOff + static_cast<int32_t>(Idx) * 4))).Node;
+            int32_t ElemOff = StartOff + static_cast<int32_t>(Idx) * 4;
+            Ref OffNode = (ElemOff == 0) ? Emitter.Invalid() : B.Const32(static_cast<uint32_t>(ElemOff));
             if (L) {
-              Ref Val = Emitter._LoadMem(RegClass::GPR, Sz, Addr, Emitter.Invalid(), Sz, MemOffsetType::SXTX, 1).Node;
+              Ref Val = Emitter._LoadMem(RegClass::GPR, Sz, Base, OffNode, Sz, MemOffsetType::SXTX, 1).Node;
               if (R == 15u) { PcVal = Val; }
               else B.WriteGPR(R, Val, Sz);
             } else {
-              Emitter._StoreMem(RegClass::GPR, Sz, B.ReadGPR(R, Sz), Addr, Emitter.Invalid(), Sz, MemOffsetType::SXTX, 1);
+              Emitter._StoreMem(RegClass::GPR, Sz, B.ReadGPR(R, Sz), Base, OffNode, Sz, MemOffsetType::SXTX, 1);
             }
             ++Idx;
           }
@@ -782,9 +838,9 @@ bool EmitArm32RegionToIR(IREmitter& Emitter,
             uint32_t Rt = Hw1 & 7u;
             uint32_t Off = Byte ? Imm5 : (Imm5 * 4u);
             OpSize MemSz = Byte ? OpSize::i8Bit : OpSize::i32Bit;
-            Ref Addr = Off == 0 ? B.ReadGPR(Rn, Sz) : Emitter._Add(Sz, B.ReadGPR(Rn, Sz), B.Const32(Off)).Node;
-            if (L) B.WriteGPR(Rt, Emitter._LoadMem(RegClass::GPR, MemSz, Addr, Emitter.Invalid(), MemSz, MemOffsetType::SXTX, 1).Node, Sz);
-            else Emitter._StoreMem(RegClass::GPR, MemSz, B.ReadGPR(Rt, MemSz), Addr, Emitter.Invalid(), MemSz, MemOffsetType::SXTX, 1);
+            Ref OffNode = (Off == 0u) ? Emitter.Invalid() : B.Const32(Off);
+            if (L) B.WriteGPR(Rt, Emitter._LoadMem(RegClass::GPR, MemSz, B.ReadGPR(Rn, Sz), OffNode, MemSz, MemOffsetType::SXTX, 1).Node, Sz);
+            else Emitter._StoreMem(RegClass::GPR, MemSz, B.ReadGPR(Rt, MemSz), B.ReadGPR(Rn, Sz), OffNode, MemSz, MemOffsetType::SXTX, 1);
           } else if ((Hw1 & 0xFE00u) == 0xB400u || (Hw1 & 0xFE00u) == 0xBC00u) { // T16 PUSH / POP
             bool IsPop = (Hw1 >> 11) & 1u;
             bool Extra = (Hw1 >> 8) & 1u; // LR for push, PC for pop
@@ -795,16 +851,16 @@ bool EmitArm32RegionToIR(IREmitter& Emitter,
               Ref NewSP = Emitter._Sub(Sz, SP, B.Const32(Count * 4u)).Node;
               for (uint32_t R = 0, Idx = 0; R < 16u; ++R) {
                 if ((Mask & (1u << R)) == 0) continue;
-                Ref Addr = Emitter._Add(Sz, NewSP, B.Const32(Idx * 4u)).Node;
-                Emitter._StoreMem(RegClass::GPR, Sz, B.ReadGPR(R, Sz), Addr, Emitter.Invalid(), Sz, MemOffsetType::SXTX, 1);
+                Ref OffNode = (Idx == 0u) ? Emitter.Invalid() : B.Const32(Idx * 4u);
+                Emitter._StoreMem(RegClass::GPR, Sz, B.ReadGPR(R, Sz), NewSP, OffNode, Sz, MemOffsetType::SXTX, 1);
                 ++Idx;
               }
               B.WriteGPR(13, NewSP, Sz);
             } else {
               for (uint32_t R = 0, Idx = 0; R < 16u; ++R) {
                 if ((Mask & (1u << R)) == 0) continue;
-                Ref Addr = Emitter._Add(Sz, SP, B.Const32(Idx * 4u)).Node;
-                Ref Val = Emitter._LoadMem(RegClass::GPR, Sz, Addr, Emitter.Invalid(), Sz, MemOffsetType::SXTX, 1).Node;
+                Ref OffNode = (Idx == 0u) ? Emitter.Invalid() : B.Const32(Idx * 4u);
+                Ref Val = Emitter._LoadMem(RegClass::GPR, Sz, SP, OffNode, Sz, MemOffsetType::SXTX, 1).Node;
                 if (R == 15u) { B.WriteGPR(13, Emitter._Add(Sz, SP, B.Const32(Count * 4u)).Node, Sz); B.EmitDynamicExit(Val); Terminated = true; }
                 else B.WriteGPR(R, Val, Sz);
                 ++Idx;
