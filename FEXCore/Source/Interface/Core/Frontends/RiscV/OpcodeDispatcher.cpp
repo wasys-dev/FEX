@@ -328,7 +328,7 @@ bool EmitRiscVRegionToIR(IREmitter& Emitter,
         case 0x03u: { // LOAD
           int64_t Imm = SignExtend(Insn >> 20, 12);
           Ref Base = ReadRV(B, Rs1, XLen);
-          Ref OffNode = (Imm == 0) ? Emitter.Invalid() : B.Const(XLen, static_cast<uint64_t>(Imm));
+          Ref OffNode = (Imm == 0) ? Emitter.Invalid() : B.Const64(static_cast<uint64_t>(Imm));
           OpSize MemSz = (Funct3 == 0u || Funct3 == 4u) ? OpSize::i8Bit
                        : (Funct3 == 1u || Funct3 == 5u) ? OpSize::i16Bit
                        : (Funct3 == 2u || Funct3 == 6u) ? OpSize::i32Bit
@@ -343,7 +343,7 @@ bool EmitRiscVRegionToIR(IREmitter& Emitter,
         case 0x23u: { // STORE
           int64_t Imm = SignExtend(((Insn >> 25) << 5) | Rd, 12);
           Ref Base = ReadRV(B, Rs1, XLen);
-          Ref OffNode = (Imm == 0) ? Emitter.Invalid() : B.Const(XLen, static_cast<uint64_t>(Imm));
+          Ref OffNode = (Imm == 0) ? Emitter.Invalid() : B.Const64(static_cast<uint64_t>(Imm));
           OpSize MemSz = (Funct3 == 0u) ? OpSize::i8Bit
                        : (Funct3 == 1u) ? OpSize::i16Bit
                        : (Funct3 == 2u) ? OpSize::i32Bit
@@ -546,7 +546,7 @@ bool EmitRiscVRegionToIR(IREmitter& Emitter,
         case 0x07u: { // FLW / FLD
           OpSize MemSz = (Funct3 == 3u) ? OpSize::i64Bit : OpSize::i32Bit;
           int64_t Imm = SignExtend(Insn >> 20, 12);
-          Ref OffNode = (Imm == 0) ? Emitter.Invalid() : B.Const(XLen, static_cast<uint64_t>(Imm));
+          Ref OffNode = (Imm == 0) ? Emitter.Invalid() : B.Const64(static_cast<uint64_t>(Imm));
           B.WriteVec(Rd, Emitter._LoadMem(RegClass::FPR, MemSz, ReadRV(B, Rs1, XLen), OffNode, MemSz, MemOffsetType::SXTX, 1).Node);
           break;
         }
@@ -554,7 +554,7 @@ bool EmitRiscVRegionToIR(IREmitter& Emitter,
           OpSize MemSz = (Funct3 == 3u) ? OpSize::i64Bit : OpSize::i32Bit;
           uint32_t Imm = (((Insn >> 25) & 0x7Fu) << 5) | ((Insn >> 7) & 0x1Fu);
           int64_t Imm64 = SignExtend(Imm, 12);
-          Ref OffNode = (Imm64 == 0) ? Emitter.Invalid() : B.Const(XLen, static_cast<uint64_t>(Imm64));
+          Ref OffNode = (Imm64 == 0) ? Emitter.Invalid() : B.Const64(static_cast<uint64_t>(Imm64));
           Emitter._StoreMem(RegClass::FPR, MemSz, B.ReadVec(Rs2), ReadRV(B, Rs1, XLen), OffNode, MemSz, MemOffsetType::SXTX, 1);
           break;
         }
