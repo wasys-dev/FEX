@@ -55,6 +55,34 @@ bool CanInlineDirectLeafBL(const FEXCore::Frontend::Arm64SpeculativeCalleeHook* 
   return false;
 }
 
+bool CanInlinePureLeafBLR(const FEXCore::Frontend::Arm64SpeculativeCalleeHook* SpecHook,
+                          uint64_t EntryPC,
+                          uint64_t Target) {
+  if (!SpecHook || !SpecHook->ReadGuestCode || Target == 0 || Target == EntryPC || (Target & 3ULL) != 0) {
+    return false;
+  }
+  const int64_t Diff = static_cast<int64_t>(Target - EntryPC);
+  if (Diff < -(1LL << 30) || Diff > (1LL << 30)) {
+    return false;
+  }
+  bool HasInsn = false;
+  for (uint32_t I = 0; I < 16; ++I) {
+    uint32_t LeafInsn = 0;
+    const uint64_t CurPC = Target + static_cast<uint64_t>(I) * 4ULL;
+    if (!SpecHook->ReadGuestCode(SpecHook->UserData, CurPC, reinterpret_cast<uint8_t*>(&LeafInsn), sizeof(LeafInsn))) {
+      return false;
+    }
+    if (LeafInsn == 0xD65F03C0u) { // RET x30
+      return HasInsn;
+    }
+    if (ClassifyA64Insn(LeafInsn, CurPC).IsTerm || MayClobberX30(LeafInsn)) {
+      return false;
+    }
+    HasInsn = true;
+  }
+  return false;
+}
+
 std::vector<uint64_t> DiscoverA64Blocks(const uint8_t* Code,
                                         size_t CodeSize,
                                         uint64_t BasePC,
@@ -93,6 +121,15 @@ std::vector<uint64_t> DiscoverA64Blocks(const uint8_t* Code,
           } else if (InlineLeafCount < 4 && CanInlineDirectLeafBL(SpecHook, EntryPC, Term.TargetPC)) {
             ++InlineLeafCount;
             AddStart(PC + 4);
+          }
+        } else if ((Insn & 0xFFFFFC1Fu) == 0xD63F0000u) { // BLR
+          const uint32_t Rn = (Insn >> 5) & 31u;
+          if (SpecHook && SpecHook->ReadGuestGPR && SpecHook->ReadGuestCode && Rn < 30 && InlineLeafCount < 4) {
+            const uint64_t SpecTarget = SpecHook->ReadGuestGPR(SpecHook->UserData, Rn);
+            if (CanInlinePureLeafBLR(SpecHook, EntryPC, SpecTarget)) {
+              ++InlineLeafCount;
+              AddStart(PC + 4);
+            }
           }
         } else {
           if (Term.HasTarget) AddStart(Term.TargetPC);
