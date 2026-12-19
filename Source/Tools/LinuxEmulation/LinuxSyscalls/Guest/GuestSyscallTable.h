@@ -73,6 +73,8 @@ inline constexpr uint64_t MapSyscallNameToX64(const char* Name) noexcept {
   if (StrEq(Name, "kill")) return 62;
   if (StrEq(Name, "uname")) return 63;
   if (StrEq(Name, "fcntl")) return 72;
+  if (StrEq(Name, "fsync")) return 74;
+  if (StrEq(Name, "fdatasync")) return 75;
   if (StrEq(Name, "ftruncate")) return 77;
   if (StrEq(Name, "getcwd")) return 79;
   if (StrEq(Name, "chdir")) return 80;
@@ -87,6 +89,9 @@ inline constexpr uint64_t MapSyscallNameToX64(const char* Name) noexcept {
   if (StrEq(Name, "geteuid")) return 107;
   if (StrEq(Name, "getegid")) return 108;
   if (StrEq(Name, "getppid")) return 110;
+  if (StrEq(Name, "sync")) return 162;
+  if (StrEq(Name, "mount")) return 165;
+  if (StrEq(Name, "umount2")) return 166;
   if (StrEq(Name, "gettid")) return 186;
   if (StrEq(Name, "futex")) return 202;
   if (StrEq(Name, "getdents64")) return 217;
