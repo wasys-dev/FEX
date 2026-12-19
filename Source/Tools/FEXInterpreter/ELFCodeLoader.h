@@ -676,8 +676,13 @@ public:
       }
 #define ASLR_LOAD
 #ifdef ASLR_LOAD
-      // Only enable ASLR randomization if the personality has it enabled.
-      bool NoRandomize = (Personality & ADDR_NO_RANDOMIZE) == ADDR_NO_RANDOMIZE;
+      // Only enable ASLR randomization if the personality has it enabled
+      // and WAFEX_DISABLE_ASLR=1 is not set (opt-in deterministic addresses for PersistentBlockCache).
+      static const bool EnvDisableASLR = []() {
+        const char* V = std::getenv("WAFEX_DISABLE_ASLR");
+        return V && V[0] == '1' && V[1] == '\0';
+      }();
+      bool NoRandomize = EnvDisableASLR || ((Personality & ADDR_NO_RANDOMIZE) == ADDR_NO_RANDOMIZE);
 
       if (!NoRandomize) {
         constexpr uint64_t ASLR_BITS_64 = 28;
