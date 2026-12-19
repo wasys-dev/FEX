@@ -1042,9 +1042,25 @@ static bool EmitArm64NonTermInsn(IREmitter& Emitter, IRBlockBuilder& B, uint32_t
           Ref Res = U ? (Q ? Emitter._VUMull2(OpSize::i128Bit, ElemSz, V1, V2).Node : Emitter._VUMull(OpSize::i128Bit, ElemSz, V1, V2).Node)
                       : (Q ? Emitter._VSMull2(OpSize::i128Bit, ElemSz, V1, V2).Node : Emitter._VSMull(OpSize::i128Bit, ElemSz, V1, V2).Node);
           B.WriteVec(Rd, Res);
-        } else if ((Insn & 0xBF3FFC00u) == 0x0E21D800u && (SizeBits & 2u) == 0u) { // SCVTF Vd, Vn (vector)
+        } else if ((Insn & 0x9F3FFC00u) == 0x0E21D800u && (SizeBits & 2u) == 0u) { // SCVTF / UCVTF Vd, Vn (vector)
           OpSize FElem = (SizeBits & 1u) ? OpSize::i64Bit : OpSize::i32Bit;
-          Ref V = Emitter._Vector_SToF(OpSize::i128Bit, FElem, B.ReadVec(Rn)).Node;
+          Ref Src = B.ReadVec(Rn);
+          Ref V;
+          if (!U) {
+            V = Emitter._Vector_SToF(OpSize::i128Bit, FElem, Src).Node;
+          } else {
+            // Exact IEEE-754 RNE unsigned->float via branchless shift-right-1 + sticky bit
+            // (matches scalar 64-bit UCVTF below, zero double-rounding).
+            Ref ZeroVec = Emitter._VectorImm(OpSize::i128Bit, OpSize::i8Bit, 0).Node;
+            Ref SignMask = Emitter._VCMPGT(OpSize::i128Bit, FElem, ZeroVec, Src).Node;
+            Ref OneVec = Emitter._VDupFromGPR(OpSize::i128Bit, FElem, B.Const(FElem, 1)).Node;
+            Ref Shift = Emitter._VAnd(OpSize::i128Bit, SignMask, OneVec).Node;
+            Ref Round = Emitter._VAnd(OpSize::i128Bit, Src, Shift).Node;
+            Ref Mant = Emitter._VOr(OpSize::i128Bit, Emitter._VUShr(OpSize::i128Bit, FElem, Src, Shift, false).Node, Round).Node;
+            Ref F = Emitter._Vector_SToF(OpSize::i128Bit, FElem, Mant).Node;
+            Ref Addend = Emitter._VAnd(OpSize::i128Bit, F, SignMask).Node;
+            V = Emitter._VFAdd(OpSize::i128Bit, FElem, F, Addend).Node;
+          }
           if (!Q) V = Emitter._VInsGPR(OpSize::i128Bit, OpSize::i64Bit, 1, V, B.Zero(OpSize::i64Bit)).Node;
           B.WriteVec(Rd, V);
         } else if ((Insn & 0xBFFFFC00u) == 0x0EA1B800u) { // FCVTZS Vd.{2s,4s}, Vn.{2s,4s}
@@ -1359,6 +1375,26 @@ static bool EmitArm64NonTermInsn(IREmitter& Emitter, IRBlockBuilder& B, uint32_t
           }
           Ref ZeroVec = Emitter._VectorImm(OpSize::i128Bit, OpSize::i8Bit, 0).Node;
           B.WriteVec(Rd, Emitter._VInsGPR(OpSize::i128Bit, FpSz, 0, ZeroVec, B.Const(FpSz, Bits)).Node);
+        } else if ((Insn & 0xDFBFFC00u) == 0x5E21D800u) { // SCVTF / UCVTF Sd, Sn / Dd, Dn (scalar SIMD)
+          const bool IsU = ((Insn >> 29) & 1u) != 0u;
+          const bool Is64 = ((Insn >> 22) & 1u) != 0u;
+          const OpSize Sz = Is64 ? OpSize::i64Bit : OpSize::i32Bit;
+          const Ref Src = Emitter._VExtractToGPR(OpSize::i128Bit, Sz, B.ReadVec(Rn), 0).Node;
+          if (!IsU) {
+            B.WriteVec(Rd, Emitter._Float_FromGPR_S(Sz, Sz, Src).Node);
+          } else if (!Is64) {
+            Ref S1 = Emitter._Bfe(OpSize::i64Bit, 32, 0, Src).Node;
+            B.WriteVec(Rd, Emitter._Float_FromGPR_S(OpSize::i32Bit, OpSize::i64Bit, S1).Node);
+          } else {
+            Ref Mask = Emitter._Ashr(OpSize::i64Bit, Src, B.Const64(63)).Node;
+            Ref Shift = Emitter._And(OpSize::i64Bit, Mask, B.Const64(1)).Node;
+            Ref Round = Emitter._And(OpSize::i64Bit, Src, Shift).Node;
+            Ref Mant = Emitter._Or(OpSize::i64Bit, Emitter._Lshr(OpSize::i64Bit, Src, Shift).Node, Round).Node;
+            Ref F = Emitter._Float_FromGPR_S(OpSize::i64Bit, OpSize::i64Bit, Mant).Node;
+            Ref MaskVec = Emitter._VDupFromGPR(OpSize::i128Bit, OpSize::i64Bit, Mask).Node;
+            Ref Addend = Emitter._VAnd(OpSize::i128Bit, F, MaskVec).Node;
+            B.WriteVec(Rd, Emitter._VFAddScalarInsert(OpSize::i128Bit, OpSize::i64Bit, F, Addend, true).Node);
+          }
         } else if ((Insn & 0x7F200000u) == 0x1E200000u && ((Insn >> 10) & 0x3Fu) == 0u && (FType == 0u || FType == 1u)) {
           // SCVTF / UCVTF / FCVTZS / FMOV (GPR <-> FP)
           bool Is64 = (Insn >> 31) & 1u;
