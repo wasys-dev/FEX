@@ -1138,6 +1138,13 @@ static bool EmitArm64NonTermInsn(IREmitter& Emitter, IRBlockBuilder& B, uint32_t
           } else {
             Handled = false;
           }
+        } else if ((Insn & 0xBFFFFC00u) == 0x0E201800u) { // REV16
+          Ref Src = B.ReadVec(Rn);
+          Ref Hi = Emitter._VShlI(OpSize::i128Bit, OpSize::i16Bit, Src, 8).Node;
+          Ref Lo = Emitter._VUShrI(OpSize::i128Bit, OpSize::i16Bit, Src, 8).Node;
+          Ref V = Emitter._VOr(OpSize::i128Bit, Hi, Lo).Node;
+          if (!Q) V = Emitter._VInsGPR(OpSize::i128Bit, OpSize::i64Bit, 1, V, B.Zero(OpSize::i64Bit)).Node;
+          B.WriteVec(Rd, V);
         } else if ((Insn & 0xBF3FFC00u) == 0x0E200800u && SizeBits < 3u) { // REV64
           Ref V = Emitter._VRev64(OpSize::i128Bit, ElemSz, B.ReadVec(Rn)).Node;
           if (!Q) V = Emitter._VInsGPR(OpSize::i128Bit, OpSize::i64Bit, 1, V, B.Zero(OpSize::i64Bit)).Node;
