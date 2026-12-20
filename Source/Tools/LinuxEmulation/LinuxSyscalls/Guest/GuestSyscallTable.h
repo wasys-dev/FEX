@@ -118,6 +118,7 @@ inline constexpr uint64_t MapSyscallNameToX64(const char* Name) noexcept {
   if (StrEq(Name, "fstatfs")) return 138;
   if (StrEq(Name, "prctl")) return 157;
   if (StrEq(Name, "setrlimit")) return 160;
+  if (StrEq(Name, "chroot")) return 161;
   if (StrEq(Name, "sync")) return 162;
   if (StrEq(Name, "mount")) return 165;
   if (StrEq(Name, "umount2")) return 166;
@@ -144,6 +145,7 @@ inline constexpr uint64_t MapSyscallNameToX64(const char* Name) noexcept {
   if (StrEq(Name, "faccessat")) return 269;
   if (StrEq(Name, "pselect6")) return 270;
   if (StrEq(Name, "ppoll")) return 271;
+  if (StrEq(Name, "unshare")) return 272;
   if (StrEq(Name, "set_robust_list")) return 273;
   if (StrEq(Name, "splice")) return 275;
   if (StrEq(Name, "utimensat")) return 280;

@@ -29,6 +29,7 @@ inline constexpr const char* LookupSyscallName(uint64_t Nr) noexcept {
   case NR_faccessat: return "faccessat";
   case NR_chdir: return "chdir";
   case NR_fchdir: return "fchdir";
+  case NR_chroot: return "chroot";
   case NR_fchmod: return "fchmod";
   case NR_fchmodat: return "fchmodat";
   case NR_fchownat: return "fchownat";
@@ -58,6 +59,7 @@ inline constexpr const char* LookupSyscallName(uint64_t Nr) noexcept {
   case NR_exit: return "exit";
   case NR_exit_group: return "exit_group";
   case NR_set_tid_address: return "set_tid_address";
+  case NR_unshare: return "unshare";
   case NR_futex: return "futex";
   case NR_set_robust_list: return "set_robust_list";
   case NR_nanosleep: return "nanosleep";
