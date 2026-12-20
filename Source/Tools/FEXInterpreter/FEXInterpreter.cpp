@@ -527,10 +527,12 @@ int main(int argc, char** argv, char** const envp) {
     return -ENOEXEC;
   }
 
+#if !defined(ARCHITECTURE_wasm64)
   uint32_t KernelVersion = FEX::LinuxVersion::CalculateHostKernelVersion();
   if (KernelVersion < FEX::LinuxVersion::KernelVersion(5, 15)) {
     LogMan::Msg::EFmt("FEX requires kernel 5.15 minimum. Expect problems.");
   }
+#endif
 
   // Before we go any further, set all of our host environment variables that the config has provided
   for (auto& HostEnv : HostEnvironment.All()) {
@@ -575,6 +577,19 @@ int main(int argc, char** argv, char** const envp) {
       FEXCore::Config::Set(FEXCore::Config::CONFIG_APP_CONFIG_NAME, "<Anonymous>");
     }
   } else {
+#if defined(ARCHITECTURE_wasm64)
+    if (HasGuestExecFilename) {
+      FEXCore::Config::Set(FEXCore::Config::CONFIG_APP_FILENAME, GuestExecFilenameStorage);
+    } else {
+      char ExistsTempPath[PATH_MAX];
+      char* RealPath = realpath(Program.ProgramPath.c_str(), ExistsTempPath);
+      if (RealPath) {
+        FEXCore::Config::Set(FEXCore::Config::CONFIG_APP_FILENAME, fextl::string(RealPath));
+      } else {
+        FEXCore::Config::Set(FEXCore::Config::CONFIG_APP_FILENAME, Program.ProgramPath);
+      }
+    }
+#else
     {
       char ExistsTempPath[PATH_MAX];
       char* RealPath = realpath(Program.ProgramPath.c_str(), ExistsTempPath);
@@ -586,6 +601,7 @@ int main(int argc, char** argv, char** const envp) {
         FEXCore::Config::Set(FEXCore::Config::CONFIG_APP_FILENAME, Program.ProgramPath);
       }
     }
+#endif
     FEXCore::Config::Set(FEXCore::Config::CONFIG_APP_CONFIG_NAME, Program.ProgramName);
   }
 
