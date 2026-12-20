@@ -670,10 +670,19 @@ FEXCore::CPUID::FunctionResults CPUIDEmu::Function_04h(uint32_t Leaf) const {
 
     Res.ebx = (63 << 0) | // Line Size - 1 : Claiming 64 byte
               (0 << 12) | // Physical Line partitions
+#if defined(ARCHITECTURE_wasm64)
+              // Report 256 MiB L3 (64 * 1 * 16 * 262144) so glibc ERMS keeps large memcpy
+              // on `rep movsb` -> WafexMemoryBulkCopy (memory.copy) instead of 4-stream movntdq.
+              (15 << 22); // Associativity - 1 : Claiming 16 way
+
+    // 256 MiB
+    Res.ecx = 0x3FFFF; // Number of sets - 1 : Claiming 262144 sets
+#else
               (7 << 22);  // Associativity - 1 : Claiming 8 way
 
     // 8MB
     Res.ecx = 0x4000; // Number of sets - 1 : Claiming 16384 sets
+#endif
 
     Res.edx = (0 << 0) | // Write-back invalidate
               (0 << 1) | // Cache inclusiveness - Includes lower caches
@@ -1411,10 +1420,19 @@ FEXCore::CPUID::FunctionResults CPUIDEmu::Function_8000_001Dh(uint32_t Leaf) con
 
     Res.ebx = (63 << 0) | // Line Size - 1 : Claiming 64 byte
               (0 << 12) | // Physical Line partitions
+#if defined(ARCHITECTURE_wasm64)
+              // Report 256 MiB L3 (64 * 1 * 16 * 262144) so glibc ERMS keeps large memcpy
+              // on `rep movsb` -> WafexMemoryBulkCopy (memory.copy) instead of 4-stream movntdq.
+              (15 << 22); // Associativity - 1 : Claiming 16 way
+
+    // 256 MiB
+    Res.ecx = 0x3FFFF; // Number of sets - 1 : Claiming 262144 sets
+#else
               (7 << 22);  // Associativity - 1 : Claiming 8 way
 
     // 8MB
     Res.ecx = 0x4000; // Number of sets - 1 : Claiming 16384 sets
+#endif
 
     Res.edx = (0 << 0) | // Write-back invalidate
               (0 << 1);  // Cache inclusiveness - Includes lower caches
