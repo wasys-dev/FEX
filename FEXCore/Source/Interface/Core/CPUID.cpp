@@ -574,13 +574,15 @@ FEXCore::CPUID::FunctionResults CPUIDEmu::Function_02h(uint32_t Leaf) const {
   Res.eax = 0x1 | // Number of iterations needed for all descriptors
             (0x5A << 8) | (0x03 << 16) | (0x55 << 24);
 
-  Res.ebx = 0xE4 | (0xB2 << 8) | (0xF0 << 16) | (0 << 24);
-
 #if defined(ARCHITECTURE_wasm64)
+  // Omit 0xE4 (8 MiB L3) so glibc's handle_intel() reaches ECX=0xFF -> Leaf 4 (256 MiB L3)
+  // instead of returning 8 MiB early from EBX.
+  Res.ebx = 0xB2u | (0xF0u << 8);
   // 0xFF directs Intel glibc/software to query Leaf 4 (256 MiB L3) for cache sizes.
   // Place in unused ECX[7:0] so bit 31 remains 0 (Intel SDM: bit 31 == 1 invalidates the register).
   Res.ecx = 0xFFu;
 #else
+  Res.ebx = 0xE4 | (0xB2 << 8) | (0xF0 << 16) | (0 << 24);
   Res.ecx = 0; // null descriptors
 #endif
 
