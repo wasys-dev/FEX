@@ -12,9 +12,17 @@
 #endif
 
 namespace FEXCore::CPU {
+#if defined(ARCHITECTURE_wasm64)
+// Wasm64 JIT code lives in the host code-arena (CodeManager), not this native RWX buffer.
+// Keep a minimal 2-page placeholder (usable + guard page) to avoid committing 16-128 MiB of
+// dead SharedArrayBuffer per FEX process.
+static constexpr size_t INITIAL_CODE_SIZE = 1024 * 128;
+static constexpr size_t MAX_CODE_SIZE = 1024 * 128;
+#else
 static constexpr size_t INITIAL_CODE_SIZE = 1024 * 1024 * 16;
 // We don't want to move above 128MB atm because that means we will have to encode longer jumps
 static constexpr size_t MAX_CODE_SIZE = 1024 * 1024 * 128;
+#endif
 
 CodeBuffer::CodeBuffer(size_t Size, bool ShouldBeNamed)
   : AllocatedSize(Size) {
