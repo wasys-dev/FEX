@@ -488,6 +488,15 @@ void LoadConfig(fextl::string ProgramName, char** const envp, const PortableInfo
   const bool IsPortable = PortableInfo.IsPortable;
   FEX::Config::InitializeConfigs(PortableInfo);
   FEXCore::Config::Initialize();
+#if defined(ARCHITECTURE_wasm64)
+  // On wasm64, skip desktop ~/.fex-emu and /usr/share/fex-emu JSON probes unless
+  // an explicit config/data location env var is supplied. Preserves FEX_APP_CONFIG
+  // and all FEX_* environment overrides 100%.
+  const bool WasmLoadFileConfigs = getenv("FEX_APP_CONFIG_LOCATION") != nullptr ||
+                                   getenv("FEX_APP_DATA_LOCATION") != nullptr ||
+                                   getenv("FEX_USE_HOST_CONFIG") != nullptr;
+  if (WasmLoadFileConfigs) {
+#endif
   if (!IsPortable) {
     FEXCore::Config::AddLayer(CreateGlobalMainLayer());
   }
@@ -517,6 +526,9 @@ void LoadConfig(fextl::string ProgramName, char** const envp, const PortableInfo
       FEXCore::Config::AddLayer(CreateAppLayer(SteamAppName, FEXCore::Config::LayerType::LAYER_LOCAL_STEAM_APP));
     }
   }
+#if defined(ARCHITECTURE_wasm64)
+  }
+#endif
 
   const char* AppConfig = getenv("FEX_APP_CONFIG");
   if (AppConfig) {
