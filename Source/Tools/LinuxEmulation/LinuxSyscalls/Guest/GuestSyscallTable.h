@@ -103,11 +103,15 @@ inline constexpr uint64_t MapSyscallNameToX64(const char* Name) noexcept {
   if (StrEq(Name, "times")) return 100;
   if (StrEq(Name, "getuid")) return 102;
   if (StrEq(Name, "getgid")) return 104;
+  if (StrEq(Name, "setuid")) return 105;
+  if (StrEq(Name, "setgid")) return 106;
   if (StrEq(Name, "geteuid")) return 107;
   if (StrEq(Name, "getegid")) return 108;
   if (StrEq(Name, "setpgid")) return 109;
   if (StrEq(Name, "getppid")) return 110;
   if (StrEq(Name, "setsid")) return 112;
+  if (StrEq(Name, "getgroups")) return 115;
+  if (StrEq(Name, "setgroups")) return 116;
   if (StrEq(Name, "getpgid")) return 121;
   if (StrEq(Name, "getsid")) return 124;
   if (StrEq(Name, "rt_sigpending")) return 127;
@@ -116,6 +120,8 @@ inline constexpr uint64_t MapSyscallNameToX64(const char* Name) noexcept {
   if (StrEq(Name, "sigaltstack")) return 131;
   if (StrEq(Name, "statfs")) return 137;
   if (StrEq(Name, "fstatfs")) return 138;
+  if (StrEq(Name, "sched_getparam")) return 143;
+  if (StrEq(Name, "sched_getscheduler")) return 145;
   if (StrEq(Name, "prctl")) return 157;
   if (StrEq(Name, "setrlimit")) return 160;
   if (StrEq(Name, "chroot")) return 161;
@@ -163,6 +169,7 @@ inline constexpr uint64_t MapSyscallNameToX64(const char* Name) noexcept {
   if (StrEq(Name, "close_range")) return 436;
   if (StrEq(Name, "openat2")) return 437;
   if (StrEq(Name, "faccessat2")) return 439;
+  if (StrEq(Name, "epoll_pwait2")) return 441;
   return UINT64_MAX;
 }
 

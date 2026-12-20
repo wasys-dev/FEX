@@ -66,6 +66,8 @@ enum SyscallNumber : uint32_t {
   NR_clock_gettime = 113,
   NR_clock_getres = 114,
   NR_clock_nanosleep = 115,
+  NR_sched_getscheduler = 120,
+  NR_sched_getparam = 121,
   NR_sched_yield = 124,
   NR_kill = 129,
   NR_tgkill = 131,
@@ -76,10 +78,14 @@ enum SyscallNumber : uint32_t {
   NR_rt_sigpending = 136,
   NR_rt_sigtimedwait = 137,
   NR_rt_sigreturn = 139,
+  NR_setgid = 144,
+  NR_setuid = 146,
   NR_setpgid = 154,
   NR_getpgid = 155,
   NR_getsid = 156,
   NR_setsid = 157,
+  NR_getgroups = 158,
+  NR_setgroups = 159,
   NR_uname = 160,
   NR_getrlimit = 163,
   NR_setrlimit = 164,
@@ -128,6 +134,7 @@ enum SyscallNumber : uint32_t {
   NR_close_range = 436,
   NR_openat2 = 437,
   NR_faccessat2 = 439,
+  NR_epoll_pwait2 = 441,
 };
 
 } // namespace FEX::HLE::Guest::Arm64

@@ -66,6 +66,8 @@ inline constexpr const char* LookupSyscallName(uint64_t Nr) noexcept {
   case NR_clock_gettime: return "clock_gettime";
   case NR_clock_getres: return "clock_getres";
   case NR_clock_nanosleep: return "clock_nanosleep";
+  case NR_sched_getscheduler: return "sched_getscheduler";
+  case NR_sched_getparam: return "sched_getparam";
   case NR_sched_yield: return "sched_yield";
   case NR_kill: return "kill";
   case NR_tgkill: return "tgkill";
@@ -76,10 +78,14 @@ inline constexpr const char* LookupSyscallName(uint64_t Nr) noexcept {
   case NR_rt_sigpending: return "rt_sigpending";
   case NR_rt_sigtimedwait: return "rt_sigtimedwait";
   case NR_rt_sigreturn: return "rt_sigreturn";
+  case NR_setgid: return "setgid";
+  case NR_setuid: return "setuid";
   case NR_setpgid: return "setpgid";
   case NR_getpgid: return "getpgid";
   case NR_getsid: return "getsid";
   case NR_setsid: return "setsid";
+  case NR_getgroups: return "getgroups";
+  case NR_setgroups: return "setgroups";
   case NR_uname: return "uname";
   case NR_getrlimit: return "getrlimit";
   case NR_setrlimit: return "setrlimit";
@@ -130,6 +136,7 @@ inline constexpr const char* LookupSyscallName(uint64_t Nr) noexcept {
   case NR_close_range: return "close_range";
   case NR_openat2: return "openat2";
   case NR_faccessat2: return "faccessat2";
+  case NR_epoll_pwait2: return "epoll_pwait2";
   default: return nullptr;
   }
 }
