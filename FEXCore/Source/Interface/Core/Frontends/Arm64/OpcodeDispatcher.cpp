@@ -47,6 +47,7 @@ static bool EmitArm64NonTermInsn(IREmitter& Emitter, IRBlockBuilder& B, uint32_t
           B.WriteGPR(Rt, B.Zero(OpSize::i64Bit), OpSize::i64Bit, true);
         }
       } else if ((Insn & 0xFFFFFFE0u) == 0xD50B7420u) { // DC ZVA, Xt (zero 64-byte cache line)
+        B.FlushAll();
         uint32_t Rt = Insn & 31u;
         Ref Base = Emitter._And(OpSize::i64Bit, B.ReadGPR(Rt, OpSize::i64Bit, true), B.Const64(~63ULL)).Node;
         Ref ZeroVec = Emitter._VectorImm(OpSize::i128Bit, OpSize::i8Bit, 0).Node;
@@ -511,11 +512,17 @@ static bool EmitArm64NonTermInsn(IREmitter& Emitter, IRBlockBuilder& B, uint32_t
       // 4. Loads & Stores (Scalar + Pair + SIMD Q/D/S + Atomics)
       // ---------------------------------------------------------------
       else if ((Op0 & 0x5u) == 0x4u) {
+        // A protection fault may retry this instruction after invalidating translated code.
+        B.FlushAll();
         uint32_t SizeBits = (Insn >> 30) & 3u;
         bool V = (Insn >> 26) & 1u;
         uint32_t Opc = (Insn >> 22) & 3u;
         uint32_t Rn = (Insn >> 5) & 31u;
         uint32_t Rt = Insn & 31u;
+
+        // Even byte and halfword stores and atomics read W registers. Keep WZR
+        // constants at register width and narrow only the memory access.
+        const OpSize DataRegSize = SizeBits == 3u ? OpSize::i64Bit : OpSize::i32Bit;
 
         // Load/Store Pair (STP/LDP/LDNP/STNP)
         if (((Insn >> 27) & 7u) == 5u && !V) {
@@ -668,7 +675,7 @@ static bool EmitArm64NonTermInsn(IREmitter& Emitter, IRBlockBuilder& B, uint32_t
               }
               B.WriteGPR(Rt, Val, DstSz, true);
             } else {
-              Emitter._StoreMem(RegClass::GPR, MemSz, B.ReadGPR(Rt, MemSz, true), Addr, MemOffset, MemSz, MemOffType, MemOffScale);
+              Emitter._StoreMem(RegClass::GPR, MemSz, B.ReadGPR(Rt, DataRegSize, true), Addr, MemOffset, MemSz, MemOffType, MemOffScale);
             }
             if (Writeback && NewBase) {
               B.WriteGPR(Rn, NewBase, OpSize::i64Bit, false);
@@ -742,11 +749,11 @@ static bool EmitArm64NonTermInsn(IREmitter& Emitter, IRBlockBuilder& B, uint32_t
           uint32_t Rs = (Insn >> 16) & 31u;
           uint32_t OpcA = (Insn >> 12) & 0xFu;
           Ref Addr = B.ReadGPR(Rn, OpSize::i64Bit, false);
-          Ref Val = B.ReadGPR(Rs, MemSz, true);
+          Ref Val = B.ReadGPR(Rs, DataRegSize, true);
           Ref Old = nullptr;
           if (((Insn >> 10) & 3u) == 0u) {
             if (OpcA == 0u) Old = Emitter._AtomicFetchAdd(MemSz, Val, Addr).Node;
-            else if (OpcA == 1u) Old = Emitter._AtomicFetchAnd(MemSz, Emitter._Not(MemSz, Val).Node, Addr).Node;
+            else if (OpcA == 1u) Old = Emitter._AtomicFetchAnd(MemSz, Emitter._Not(DataRegSize, Val).Node, Addr).Node;
             else if (OpcA == 2u) Old = Emitter._AtomicFetchXor(MemSz, Val, Addr).Node;
             else if (OpcA == 3u) Old = Emitter._AtomicFetchOr(MemSz, Val, Addr).Node;
             else if (OpcA >= 4u && OpcA <= 7u) {
@@ -776,19 +783,18 @@ static bool EmitArm64NonTermInsn(IREmitter& Emitter, IRBlockBuilder& B, uint32_t
           } else {
             Handled = false;
           }
-          if (Old) B.WriteGPR(Rt, Old, MemSz == OpSize::i64Bit ? OpSize::i64Bit : OpSize::i32Bit, true);
+          if (Old) B.WriteGPR(Rt, Old, DataRegSize, true);
         } else if (((Insn >> 24) & 0x3Fu) == 0x08u && ((Insn >> 21) & 1u) == 1u) { // CAS / CASB / CASH
           OpSize MemSz = (SizeBits == 3u) ? OpSize::i64Bit
                        : (SizeBits == 2u) ? OpSize::i32Bit
                        : (SizeBits == 1u) ? OpSize::i16Bit
                                           : OpSize::i8Bit;
-          OpSize RegSz = (MemSz == OpSize::i64Bit) ? OpSize::i64Bit : OpSize::i32Bit;
           uint32_t Rs = (Insn >> 16) & 31u;
           Ref Addr = B.ReadGPR(Rn, OpSize::i64Bit, false);
-          Ref Exp = B.ReadGPR(Rs, MemSz, true);
-          Ref Des = B.ReadGPR(Rt, MemSz, true);
+          Ref Exp = B.ReadGPR(Rs, DataRegSize, true);
+          Ref Des = B.ReadGPR(Rt, DataRegSize, true);
           Ref Old = Emitter._CAS(MemSz, Exp, Des, Addr).Node;
-          B.WriteGPR(Rs, Old, RegSz, true);
+          B.WriteGPR(Rs, Old, DataRegSize, true);
         } else if (((Insn >> 24) & 0x3Fu) == 0x08u && ((Insn >> 21) & 1u) == 0u) { // LDAXR / LDXR / STLXR / STXR
           OpSize MemSz = (SizeBits == 3u) ? OpSize::i64Bit
                        : (SizeBits == 2u) ? OpSize::i32Bit
@@ -800,10 +806,10 @@ static bool EmitArm64NonTermInsn(IREmitter& Emitter, IRBlockBuilder& B, uint32_t
           if (IsLoad) {
             Emitter._Fence(FenceType::LoadStore);
             Ref Val = Emitter._LoadMem(RegClass::GPR, MemSz, Addr, Emitter.Invalid(), MemSz, MemOffsetType::SXTX, 1).Node;
-            B.WriteGPR(Rt, Val, MemSz == OpSize::i64Bit ? OpSize::i64Bit : OpSize::i32Bit, true);
+            B.WriteGPR(Rt, Val, DataRegSize, true);
           } else {
             Emitter._Fence(FenceType::LoadStore);
-            Emitter._StoreMem(RegClass::GPR, MemSz, B.ReadGPR(Rt, MemSz, true), Addr, Emitter.Invalid(), MemSz, MemOffsetType::SXTX, 1);
+            Emitter._StoreMem(RegClass::GPR, MemSz, B.ReadGPR(Rt, DataRegSize, true), Addr, Emitter.Invalid(), MemSz, MemOffsetType::SXTX, 1);
             Emitter._Fence(FenceType::LoadStore);
             B.WriteGPR(Rs, B.Zero(OpSize::i32Bit), OpSize::i32Bit, true);
           }
