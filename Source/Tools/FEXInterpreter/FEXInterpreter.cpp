@@ -145,9 +145,9 @@ void Init() {
       Logging::SilentLog = true;
     } else {
       OutputFD = LogFD;
+      DisableOutputColors = !isatty(OutputFD);
     }
   }
-  DisableOutputColors = !isatty(OutputFD);
 }
 
 } // namespace FEX::Logging
