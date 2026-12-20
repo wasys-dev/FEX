@@ -284,10 +284,15 @@ bool QueryInterpreterInstalled(bool ExecutedWithFD, const FEX::Config::PortableI
     return false;
   }
 
+#if defined(ARCHITECTURE_wasm64)
+  // On wasm64 the kernel never exposes host /proc/sys/fs/binfmt_misc/FEX-* entries.
+  return ExecutedWithFD;
+#else
   // Check if FEX's binfmt_misc handlers are both installed.
   // The explicit check can be omitted if FEX was executed from an FD,
   // since this only happens if the kernel launched FEX through binfmt_misc
   return ExecutedWithFD || (access("/proc/sys/fs/binfmt_misc/FEX-x86", F_OK) == 0 && access("/proc/sys/fs/binfmt_misc/FEX-x86_64", F_OK) == 0);
+#endif
 }
 
 namespace FEX::Kernel {
@@ -338,6 +343,9 @@ namespace CompatInput {
 
 namespace GCS {
   void CheckForGCS() {
+#if defined(ARCHITECTURE_wasm64)
+    return;
+#else
     uint64_t ShadowStackWord {};
     if (prctl(PR_GET_SHADOW_STACK_STATUS, &ShadowStackWord, 0, 0, 0) == -1) {
       return;
@@ -351,6 +359,7 @@ namespace GCS {
 
     // Disable if we've gotten this far, to ensure guest can't try.
     prctl(PR_LOCK_SHADOW_STACK_STATUS, ~0ULL, 0, 0, 0);
+#endif
   }
 } // namespace GCS
 
@@ -375,6 +384,12 @@ namespace UnalignedAtomic {
 } // namespace UnalignedAtomic
 
 void Init(bool Is64Bit, FEXCore::Context::Context* CTX) {
+#if defined(ARCHITECTURE_wasm64)
+  // arch/wasm does not implement host PR_GET_MEM_MODEL, PR_ARM64_SET_UNALIGN_ATOMIC, or PR_GET_COMPAT_INPUT.
+  (void)Is64Bit;
+  (void)CTX;
+  return;
+#else
   // Setup TSO hardware emulation immediately after initializing the context.
   TSO::SetupTSOEmulation(CTX);
   UnalignedAtomic::SetupKernelUnalignedAtomics();
@@ -388,6 +403,7 @@ void Init(bool Is64Bit, FEXCore::Context::Context* CTX) {
     // to disable compat input if we're running a 64 bit one ourselves.
     CompatInput::SetupCompatInput(false);
   }
+#endif
 }
 
 } // namespace FEX::Kernel
