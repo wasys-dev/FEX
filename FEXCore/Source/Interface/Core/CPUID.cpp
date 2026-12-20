@@ -576,7 +576,13 @@ FEXCore::CPUID::FunctionResults CPUIDEmu::Function_02h(uint32_t Leaf) const {
 
   Res.ebx = 0xE4 | (0xB2 << 8) | (0xF0 << 16) | (0 << 24);
 
+#if defined(ARCHITECTURE_wasm64)
+  // 0xFF directs Intel glibc/software to query Leaf 4 (256 MiB L3) for cache sizes.
+  // Place in unused ECX[7:0] so bit 31 remains 0 (Intel SDM: bit 31 == 1 invalidates the register).
+  Res.ecx = 0xFFu;
+#else
   Res.ecx = 0; // null descriptors
+#endif
 
   Res.edx = 0x2C | (0x21 << 8) | (0xCA << 16) | (0x09 << 24);
 
@@ -1301,7 +1307,11 @@ FEXCore::CPUID::FunctionResults CPUIDEmu::Function_8000_0006h(uint32_t Leaf) con
   Res.edx = (64 << 0) | // cacheline size
             (1 << 8) |  // cachelines per tag
             (6 << 12) | // cache associativity
+#if defined(ARCHITECTURE_wasm64)
+            (512u << 18); // L3 cache size in 512 KiB units (256 MiB)
+#else
             (16 << 18); // L2 cache size in KB
+#endif
   return Res;
 }
 
