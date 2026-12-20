@@ -117,6 +117,10 @@ set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
 # Use SDK musl for host library allocations. The native jemalloc interposer
 # probes procfs and can request PROT_NONE reservations on a proc-free root.
 set(ENABLE_JEMALLOC_GLIBC_ALLOC OFF CACHE BOOL "Enable jemalloc glibc allocator")
+# Disable rpmalloc on wasm64: its hardcoded SPAN_SIZE=256 MiB calls mmap(512 MiB)
+# twice at startup (1 GiB real SharedArrayBuffer commit in linux-wasm). With
+# WASM64_SOFTWARE_MAPPINGS=1 guest 32-bit addresses are software-isolated.
+set(ENABLE_FEX_ALLOCATOR OFF CACHE BOOL "Enable allocator for FEX")
 
 foreach(_fex_try_compile_variable IN ITEMS WASM64_SDK_ROOT WASM64_MAX_MEMORY_PAGES)
   list(FIND CMAKE_TRY_COMPILE_PLATFORM_VARIABLES "${_fex_try_compile_variable}" _fex_try_compile_index)
