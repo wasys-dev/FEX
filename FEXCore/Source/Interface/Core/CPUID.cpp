@@ -143,6 +143,20 @@ constexpr uint32_t FAMILY_IDENTIFIER = GenerateFamily(CPUFamily {
 });
 
 #else
+#if defined(ARCHITECTURE_wasm64)
+// Report Intel Tremont (model 0x9C): real SSE4.2 + ERMS + FSRM (no-AVX) SKU.
+// With AVX=0, glibc's Comet Lake (0xA6) table omits Fast_Unaligned_Copy and picks
+// __memcpy_ssse3 (~7.5 GB/s); Tremont sets Fast_Unaligned_Copy so glibc picks
+// __memcpy_sse2_unaligned_erms (~18.2 GB/s via rep movsb -> memory.copy).
+constexpr uint32_t FAMILY_IDENTIFIER = GenerateFamily(CPUFamily {
+  .Stepping = 0,
+  .Model = 0xC,
+  .ExtendedModel = 0x9,
+  .FamilyID = 6,
+  .ExtendedFamilyID = 0,
+  .ProcessorType = 0,
+});
+#else
 constexpr uint32_t FAMILY_IDENTIFIER = GenerateFamily(CPUFamily {
   .Stepping = 1,
   .Model = 6,
@@ -151,6 +165,7 @@ constexpr uint32_t FAMILY_IDENTIFIER = GenerateFamily(CPUFamily {
   .ExtendedFamilyID = 0,
   .ProcessorType = 0,
 });
+#endif
 #endif
 
 #ifdef ARCHITECTURE_arm64
