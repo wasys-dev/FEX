@@ -111,6 +111,7 @@ inline constexpr uint64_t MapSyscallNameToX64(const char* Name) noexcept {
   if (StrEq(Name, "getpgid")) return 121;
   if (StrEq(Name, "getsid")) return 124;
   if (StrEq(Name, "rt_sigpending")) return 127;
+  if (StrEq(Name, "rt_sigsuspend")) return 130;
   if (StrEq(Name, "rt_sigtimedwait")) return 128;
   if (StrEq(Name, "sigaltstack")) return 131;
   if (StrEq(Name, "statfs")) return 137;
@@ -200,6 +201,7 @@ inline constexpr uint64_t MapSyscallNameToX32(const char* Name) noexcept {
   if (StrEq(Name, "rt_sigreturn")) return 173;
   if (StrEq(Name, "rt_sigaction")) return 174;
   if (StrEq(Name, "rt_sigprocmask")) return 175;
+  if (StrEq(Name, "rt_sigsuspend")) return 179;
   if (StrEq(Name, "pread64")) return 180;
   if (StrEq(Name, "pwrite64")) return 181;
   if (StrEq(Name, "getcwd")) return 183;

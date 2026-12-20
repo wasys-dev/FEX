@@ -42,6 +42,7 @@ inline constexpr const char* LookupSyscallName(uint64_t Nr) noexcept {
   case NR_nanosleep: return "nanosleep";
   case NR_mremap: return "mremap";
   case NR_poll: return "poll";
+  case NR_rt_sigsuspend: return "rt_sigsuspend";
   case NR_rt_sigreturn: return "rt_sigreturn";
   case NR_rt_sigaction: return "rt_sigaction";
   case NR_rt_sigprocmask: return "rt_sigprocmask";

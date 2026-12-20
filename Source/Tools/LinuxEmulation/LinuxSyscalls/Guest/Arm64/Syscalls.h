@@ -68,6 +68,7 @@ inline constexpr const char* LookupSyscallName(uint64_t Nr) noexcept {
   case NR_kill: return "kill";
   case NR_tgkill: return "tgkill";
   case NR_sigaltstack: return "sigaltstack";
+  case NR_rt_sigsuspend: return "rt_sigsuspend";
   case NR_rt_sigaction: return "rt_sigaction";
   case NR_rt_sigprocmask: return "rt_sigprocmask";
   case NR_rt_sigpending: return "rt_sigpending";

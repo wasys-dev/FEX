@@ -37,6 +37,7 @@ enum SyscallNumber : uint32_t {
   NR_sched_yield = 124,
   NR_kill = 129,
   NR_tgkill = 131,
+  NR_rt_sigsuspend = 133,
   NR_rt_sigaction = 134,
   NR_rt_sigprocmask = 135,
   NR_rt_sigreturn = 139,

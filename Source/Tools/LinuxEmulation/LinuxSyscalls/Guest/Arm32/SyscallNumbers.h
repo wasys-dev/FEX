@@ -42,6 +42,7 @@ enum SyscallNumber : uint32_t {
   NR_nanosleep = 162,
   NR_mremap = 163,
   NR_poll = 168,
+  NR_rt_sigsuspend = 179,
   NR_rt_sigreturn = 173,
   NR_rt_sigaction = 174,
   NR_rt_sigprocmask = 175,
