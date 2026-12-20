@@ -1246,7 +1246,13 @@ public:
   }
 
   constexpr static uint64_t BRK_SIZE = 8 * 1024 * 1024;
+#if defined(ARCHITECTURE_wasm64)
+  // Wasm64 supports dynamic MAP_GROWSDOWN stack expansion via WasmTryGrowGuestStack,
+  // so start with a 2 MiB writable stack instead of eagerly committing 8 MiB per process.
+  constexpr static uint64_t STACK_SIZE = 2 * 1024 * 1024;
+#else
   constexpr static uint64_t STACK_SIZE = 8 * 1024 * 1024;
+#endif
   constexpr static uint64_t FULL_STACK_SIZE = 128 * 1024 * 1024;
 
   fextl::vector<fextl::string> EnvironmentVariables;
