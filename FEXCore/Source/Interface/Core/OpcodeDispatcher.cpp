@@ -4099,7 +4099,8 @@ void OpDispatchBuilder::DIVOp(OpcodeArgs) {
   if (Size == OpSize::i8Bit) {
     Ref Src1 = LoadGPRRegister(X86State::REG_RAX, OpSize::i16Bit);
 
-    _UDiv(OpSize::i16Bit, Src1, Invalid(), Divisor, Quotient, Remainder);
+    // AX is the input width, but AL and AH each receive one byte.
+    _UDiv(OpSize::i16Bit, Src1, Invalid(), Divisor, Quotient, Remainder).first->Header.ElementSize = Size;
 
     // AX[15:0] = concat<URem[7:0]:UDiv[7:0]>
     auto ResultAX = _Bfi(GPRSize, 8, 8, Quotient, Remainder);
@@ -4146,7 +4147,9 @@ void OpDispatchBuilder::IDIVOp(OpcodeArgs) {
     Src1 = _Sbfe(OpSize::i64Bit, 16, 0, Src1);
     Divisor = _Sbfe(OpSize::i64Bit, 8, 0, Divisor);
 
-    _Div(OpSize::i64Bit, Src1, Invalid(), Divisor, Quotient, Remainder);
+    // Preserve the architectural result width independently of the widened
+    // operands. Post-RA CQO folding can also yield a 64-bit Div with no Upper.
+    _Div(OpSize::i64Bit, Src1, Invalid(), Divisor, Quotient, Remainder).first->Header.ElementSize = Size;
 
     // AX[15:0] = concat<URem[7:0]:UDiv[7:0]>
     auto ResultAX = _Bfi(GPRSize, 8, 8, Quotient, Remainder);
