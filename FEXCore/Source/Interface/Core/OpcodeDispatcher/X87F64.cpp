@@ -54,7 +54,7 @@ void OpDispatchBuilder::X87FLDCWF64(OpcodeArgs) {
   Ref roundingMode = _Bfe(OpSize::i32Bit, 3, 10, NewFCW);
   _SetRoundingMode(roundingMode, false, roundingMode);
   _StoreContextGPR(OpSize::i16Bit, NewFCW, offsetof(FEXCore::Core::CPUState, FCW));
-#if defined(ARCHITECTURE_wasm64)
+#if defined(ARCHITECTURE_wasm64) || defined(WAFEX_WASM64_IR_BACKEND)
   UpdateWasmX87ExceptionSummary(NewFCW);
 #endif
 }

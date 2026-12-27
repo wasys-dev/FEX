@@ -17,7 +17,8 @@ $end_info$
 #include <FEXCore/Utils/LogManager.h>
 #include <FEXCore/Utils/FPState.h>
 
-#if defined(ARCHITECTURE_wasm64)
+// Native tools emitting Wasm IR use the same x87 status layout as the target.
+#if defined(ARCHITECTURE_wasm64) || defined(WAFEX_WASM64_IR_BACKEND)
 #include "Interface/Core/Wasm64Backend.h"
 #endif
 
@@ -523,7 +524,7 @@ void OpDispatchBuilder::X87FNSTENV(OpcodeArgs) {
     // Data pointer selector
     _StoreMemGPR(Size, ZeroConst, Mem, Constant(IR::OpSizeToSize(Size) * 6), Size, MemOffsetType::SXTX, 1);
   }
-#if defined(ARCHITECTURE_wasm64)
+#if defined(ARCHITECTURE_wasm64) || defined(WAFEX_WASM64_IR_BACKEND)
   // The saved image contains the old state. Mask exceptions in the live
   // state only after the final guest store has succeeded.
   auto MaskedFCW = _Or(OpSize::i32Bit, FCW, Constant(0x3f));
@@ -533,7 +534,7 @@ void OpDispatchBuilder::X87FNSTENV(OpcodeArgs) {
 #endif
 }
 
-#if defined(ARCHITECTURE_wasm64)
+#if defined(ARCHITECTURE_wasm64) || defined(WAFEX_WASM64_IR_BACKEND)
 void OpDispatchBuilder::UpdateWasmX87ExceptionSummary(Ref FCW, Ref FSW) {
   if (!FSW) {
     // FLDCW retains the six sticky exception bits from the current state.
@@ -566,7 +567,7 @@ Ref OpDispatchBuilder::ReconstructX87StateFromFSW_Helper(Ref FSW) {
   SetRFLAG<FEXCore::X86State::X87FLAG_C2_LOC>(C2);
   SetRFLAG<FEXCore::X86State::X87FLAG_C3_LOC>(C3);
   SetRFLAG<FEXCore::X86State::X87FLAG_IE_LOC>(IE);
-#if defined(ARCHITECTURE_wasm64)
+#if defined(ARCHITECTURE_wasm64) || defined(WAFEX_WASM64_IR_BACKEND)
   for (unsigned Flag : CPU::WasmX87AdditionalStatusFlags) {
     if (Flag != X86State::X87FLAG_ES_LOC && Flag != X86State::X87FLAG_B_LOC) {
       SetRFLAG(FSW, Flag, Flag - X86State::X87FLAG_BASE);
@@ -751,7 +752,7 @@ void OpDispatchBuilder::X87FRSTOR(OpcodeArgs) {
     Reg = _F80CVT(OpSize::i64Bit, Reg); // Convert to double precision
   }
   _StoreContextFPRIndexed(Reg, Top, StoreSize, MMBaseOffset(), IR::OpSizeToSize(OpSize::i128Bit));
-#if defined(ARCHITECTURE_wasm64)
+#if defined(ARCHITECTURE_wasm64) || defined(WAFEX_WASM64_IR_BACKEND)
   if (ReducedPrecisionMode) {
     // Restoring the register representation can set SoftFloat exception bits.
     // The architectural status must come from the saved image.
@@ -773,7 +774,7 @@ void OpDispatchBuilder::X87FLDCW(OpcodeArgs) {
   _StackForceSlow();
   Ref NewFCW = LoadSourceGPR(Op, Op->Src[0], Op->Flags);
   _StoreContextGPR(OpSize::i16Bit, NewFCW, offsetof(FEXCore::Core::CPUState, FCW));
-#if defined(ARCHITECTURE_wasm64)
+#if defined(ARCHITECTURE_wasm64) || defined(WAFEX_WASM64_IR_BACKEND)
   UpdateWasmX87ExceptionSummary(NewFCW);
 #endif
 }
@@ -1001,7 +1002,7 @@ Ref OpDispatchBuilder::ReconstructFSW_Helper(Ref T) {
   auto IE = GetRFLAG(FEXCore::X86State::X87FLAG_IE_LOC);
   FSW = _Or(OpSize::i64Bit, FSW, IE);
 
-#if defined(ARCHITECTURE_wasm64)
+#if defined(ARCHITECTURE_wasm64) || defined(WAFEX_WASM64_IR_BACKEND)
   for (unsigned Flag : CPU::WasmX87AdditionalStatusFlags) {
     FSW = _Orlshl(OpSize::i64Bit, FSW, GetRFLAG(Flag), Flag - X86State::X87FLAG_BASE);
   }
@@ -1025,7 +1026,7 @@ void OpDispatchBuilder::X87FNSTSW(OpcodeArgs, bool DestRAX) {
 void OpDispatchBuilder::FNCLEX(OpcodeArgs) {
   auto Zero = _Constant(0);
   SetRFLAG<FEXCore::X86State::X87FLAG_IE_LOC>(Zero);
-#if defined(ARCHITECTURE_wasm64)
+#if defined(ARCHITECTURE_wasm64) || defined(WAFEX_WASM64_IR_BACKEND)
   for (unsigned Flag : CPU::WasmX87AdditionalStatusFlags) {
     SetRFLAG(Zero, Flag);
   }
@@ -1068,7 +1069,7 @@ void OpDispatchBuilder::FNINIT(OpcodeArgs) {
   SetRFLAG<FEXCore::X86State::X87FLAG_C2_LOC>(Zero);
   SetRFLAG<FEXCore::X86State::X87FLAG_C3_LOC>(Zero);
   SetRFLAG<FEXCore::X86State::X87FLAG_IE_LOC>(Zero);
-#if defined(ARCHITECTURE_wasm64)
+#if defined(ARCHITECTURE_wasm64) || defined(WAFEX_WASM64_IR_BACKEND)
   for (unsigned Flag : CPU::WasmX87AdditionalStatusFlags) {
     SetRFLAG(Zero, Flag);
   }

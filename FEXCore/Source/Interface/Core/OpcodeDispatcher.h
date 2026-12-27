@@ -720,7 +720,7 @@ public:
   Ref ReconstructFSW_Helper(Ref T = nullptr);
   // Returns new x87 stack top from FSW.
   Ref ReconstructX87StateFromFSW_Helper(Ref FSW);
-#if defined(ARCHITECTURE_wasm64)
+#if defined(ARCHITECTURE_wasm64) || defined(WAFEX_WASM64_IR_BACKEND)
   void UpdateWasmX87ExceptionSummary(Ref FCW, Ref FSW = nullptr);
 #endif
   void FLD(OpcodeArgs, IR::OpSize Width);
