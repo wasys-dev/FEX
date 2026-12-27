@@ -1,0 +1,161 @@
+# SPDX-License-Identifier: MIT
+name: Wasm fork compatibility
+on:
+  pull_request:
+    branches: [wasm]
+  push:
+    branches: [wasm]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: wafex-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  host-and-v8:
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache-host
+      CCACHE_MAXSIZE: 450M
+      CCACHE_COMPILERCHECK: content
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+    name: Host Tests & Multi-Arch V8 E2E
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: wasys-dev/wafex
+          ref: 6783376d150bdf672642b17ba8da73e7a999d5b6
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: External/FEX
+          persist-credentials: false
+
+      - name: Initialize External/FEX & required build submodules
+        run: |
+          set -euo pipefail
+          test "$(git -C External/FEX rev-parse HEAD)" = "$GITHUB_SHA"
+          git -C External/FEX submodule update --init --depth 1 \
+            Source/Common/cpp-optparse \
+            External/fmt \
+            External/xxhash \
+            External/drm-headers \
+            External/jemalloc_glibc \
+            External/range-v3 \
+            External/unordered_dense \
+            External/rpmalloc \
+            External/Catch2 \
+            External/vixl \
+            External/tracy \
+            External/Vulkan-Headers \
+            External/zydis
+
+      - name: Install build & cross-test dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build clang lld python3 ccache \
+            gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - uses: actions/cache/restore@v4
+        id: host-cache
+        with:
+          path: .ccache-host
+          key: host-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+          restore-keys: |
+            host-v1-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Build and run host tests
+        run: |
+          set -euo pipefail
+          cmake -S . -B build-host -G Ninja \
+            -DBUILD_TESTS=ON \
+            -DWAFEX_STANDALONE=ON
+          cmake --build build-host -j"$(nproc)"
+          ctest --test-dir build-host --output-on-failure --output-junit results.xml
+
+      - name: Build FEX-IR & V8 probes (build-fex-ir)
+        run: |
+          set -euo pipefail
+          cmake -S . -B build-fex-ir -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_CXX_COMPILER=clang++ \
+            -DBUILD_FEXCONFIG=OFF \
+            -DBUILD_TESTING=OFF \
+            -DENABLE_LTO=OFF \
+            -DENABLE_X86_HOST_DEBUG=ON \
+            -DFEX_BUILD_WASM_IR_PROBE=ON \
+            -DWAFEX_STANDALONE=OFF
+          cmake --build build-fex-ir -j"$(nproc)" --target TestGuestIR WasmIRProbe WafexGuestELFProbe
+
+      - name: Run TestGuestIR, V8 multi-arch IR/ELF E2E & ELF reference check
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/wafex-guest-ir-test
+          build-fex-ir/TestGuestIR /tmp/wafex-guest-ir-test
+          WAFEX_GUEST_IR_TEST_DIR=/tmp/wafex-guest-ir-test \
+            WAFEX_GUEST_IR_BIN=build-fex-ir/TestGuestIR \
+            node --test test/guest-ir-v8.test.mjs test/guest-elf-v8.test.mjs
+          scripts/check-elf-reference.sh build-fex-ir/Bin/WasmIRProbe
+
+      - uses: actions/cache/save@v4
+        if: always() && !cancelled() && steps.host-cache.outputs.cache-hit != 'true' && steps.host-cache.outputs.cache-primary-key != ''
+        with:
+          path: .ccache-host
+          key: ${{ steps.host-cache.outputs.cache-primary-key }}
+
+      - name: Collect host build results
+        if: always()
+        run: |
+          mkdir -p host-results
+          git rev-parse HEAD > host-results/revision.txt
+          git -C External/FEX rev-parse HEAD >> host-results/revision.txt
+          if command -v ccache >/dev/null; then ccache -s | tee host-results/ccache.txt; fi
+          for f in build-host/results.xml build-host/Testing/Temporary/LastTest.log build-fex-ir/TestGuestIR build-fex-ir/Bin/WasmIRProbe build-fex-ir/WafexGuestELFProbe; do
+            if test -f "$f"; then cp "$f" host-results/; fi
+          done
+          (cd host-results && sha256sum ./* > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: host-results-${{ github.sha }}
+          path: host-results/
+          retention-days: 5
+          if-no-files-found: error
+
+  pr-gate:
+    if: always()
+    needs: [host-and-v8]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Verify the exact set of required jobs
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+          SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          results = json.loads(os.environ['RESULTS'])
+          enabled = set(results)
+          failed = enabled - set(results)
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as out:
+              for key in ('SOURCE', 'BASE', 'GITHUB_SHA'):
+                  print(f"- {key} `{os.getenv(key)}`", file=out)
+              for name, job in results.items():
+                  expected = 'success' if name in enabled else 'skipped'
+                  print(f"- {name} {job['result']} (expected {expected})", file=out)
+                  if job['result'] != expected:
+                      failed.add(name)
+          if failed:
+              raise SystemExit(f"Unexpected job results: {sorted(failed)}")
+          PY
