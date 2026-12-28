@@ -436,6 +436,7 @@ public:
     uint64_t StartAddr;
     uint64_t Length;
     bool NeedsAddGuestCodeRanges;
+    bool ShortCircuitedBeforeRA {false};
   };
   [[nodiscard]]
   GenerateIRResult GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t GuestRIP, bool ExtendedDebugInfo, uint64_t MaxInst);

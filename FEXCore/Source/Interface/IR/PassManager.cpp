@@ -77,7 +77,7 @@ void PassManager::AddDefaultPasses(Context::ContextImpl* ctx) {
     InsertPass(CreateDeadFlagCalculationEliminination());
   }
 
-  InsertPass(IR::CreateRegisterAllocationPass(&ctx->CPUID), "RA");
+  RAPass = InsertPass(IR::CreateRegisterAllocationPass(&ctx->CPUID), "RA");
 
 #if defined(ASSERTIONS_ENABLED) && ASSERTIONS_ENABLED
   InsertValidationPass(Validation::CreateIRValidation(), "IRValidation");
@@ -119,6 +119,7 @@ void PassManager::InsertValidationPass(fextl::unique_ptr<Pass> Pass, const fextl
 void PassManager::Run(IREmitter* IREmit, bool IsX86Guest) {
   FEXCORE_PROFILE_SCOPED("PassManager::Run");
   CurrentRunIsX86Guest = IsX86Guest;
+  LastRunShortCircuited = false;
 
   // Architecture normalization needs SSA identities before optimization and
   // register allocation can discard them.
@@ -135,6 +136,17 @@ void PassManager::Run(IREmitter* IREmit, bool IsX86Guest) {
   for (const auto& Pass : Passes) {
     if (!IsX86Guest && Pass.get() == X87StackOptPass) {
       continue;
+    }
+    if (Pass.get() == RAPass) {
+      if (PreRAHook != nullptr) {
+        ++PreRAHookInvokeCount;
+        if (PreRAHook(IREmit, PreRAHookUserData)) {
+          LastRunShortCircuited = true;
+          ++PreRAShortCircuitCount;
+          return;
+        }
+      }
+      ++RARunCount;
     }
     Pass->Run(IREmit);
   }

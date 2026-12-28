@@ -993,6 +993,7 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
     .StartAddr = Thread->FrontendDecoder->DecodedMinAddress,
     .Length = Thread->FrontendDecoder->DecodedMaxAddress - Thread->FrontendDecoder->DecodedMinAddress,
     .NeedsAddGuestCodeRanges = !HasCustomIR,
+    .ShortCircuitedBeforeRA = Thread->PassManager->LastRunShortCircuitedBeforeRA(),
   };
 }
 
@@ -1006,9 +1007,12 @@ ContextImpl::CompileCodeResult ContextImpl::CompileCode(FEXCore::Core::InternalT
   }
 
   // Generate IR + Meta Info
-  auto [IRView, TotalInstructions, TotalInstructionsLength, StartAddr, Length, NeedsAddGuestCodeRanges] =
+  auto [IRView, TotalInstructions, TotalInstructionsLength, StartAddr, Length, NeedsAddGuestCodeRanges, ShortCircuitedBeforeRA] =
     GenerateIR(Thread, GuestRIP, Config.GDBSymbols(), MaxInst);
-  if (!IRView) {
+  if (!IRView || ShortCircuitedBeforeRA) {
+    if (ShortCircuitedBeforeRA) {
+      Thread->OpDispatcher->DelayedDisownBuffer();
+    }
     Thread->FrontendDecoder->ValidateDisownedOrFree();
     Thread->OpDispatcher->ValidateDisownedOrFree();
     // OpDispatcher IR already released in this case.

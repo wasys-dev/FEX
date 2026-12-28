@@ -16,6 +16,7 @@ $end_info$
 #include <FEXCore/fextl/vector.h>
 
 #include <concepts>
+#include <cstdint>
 #include <utility>
 
 namespace FEXCore::Context {
@@ -31,6 +32,7 @@ class IREmitter;
 // its own branch capabilities while retaining the common liveness analysis.
 using DeadFlagBranchFolder = bool (*)(IREmitter*, IRListView&, IROp_CondJump*, Ref);
 using IRNormalizer = void (*)(IREmitter*);
+using PreRAHookFn = bool (*)(IREmitter*, void*);
 
 class Pass {
 public:
@@ -103,11 +105,44 @@ public:
     NormalizeNonX86IR = Normalizer;
   }
 
+  // Optional pre-RA short-circuit hook invoked immediately before "RA" (after
+  // normalization, optimization, and any backend pass inserted before "RA").
+  // Returning true stops PassManager::Run cleanly before RA so the caller can
+  // consume the valid pre-RA IR view; returning false continues straight into
+  // RA on the exact same IREmitter with zero re-decode.
+  void SetPreRAHook(PreRAHookFn Hook, void* UserData = nullptr) noexcept {
+    PreRAHook = Hook;
+    PreRAHookUserData = UserData;
+  }
+
+  bool LastRunShortCircuitedBeforeRA() const noexcept {
+    return LastRunShortCircuited;
+  }
+
+  uint64_t GetRARunCount() const noexcept {
+    return RARunCount;
+  }
+
+  uint64_t GetPreRAShortCircuitCount() const noexcept {
+    return PreRAShortCircuitCount;
+  }
+
+  uint64_t GetPreRAHookInvokeCount() const noexcept {
+    return PreRAHookInvokeCount;
+  }
+
 private:
   DeadFlagBranchFolder BranchFolder {};
   IRNormalizer NormalizeIR {};
   IRNormalizer NormalizeNonX86IR {};
   Pass* X87StackOptPass {};
+  Pass* RAPass {};
+  PreRAHookFn PreRAHook {};
+  void* PreRAHookUserData {};
+  bool LastRunShortCircuited {false};
+  uint64_t RARunCount {0};
+  uint64_t PreRAShortCircuitCount {0};
+  uint64_t PreRAHookInvokeCount {0};
   bool CurrentRunIsX86Guest {true};
   void AddDefaultPasses(Context::ContextImpl* ctx);
 
