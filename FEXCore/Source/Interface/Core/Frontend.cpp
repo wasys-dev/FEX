@@ -1562,7 +1562,7 @@ void Decoder::AddBranchTarget(uint64_t Target) {
     }
   }
 
-  CurrentBlockTargets.insert(Target);
+  CurrentBlockTargets.push_back(Target);
   if (Target >= DecodeInst->PC + DecodeInst->InstSize && Target < NextBlockStartAddress) {
     NextBlockStartAddress = Target;
   }
@@ -1776,9 +1776,7 @@ void Decoder::DecodeLoop(const uint8_t* _InstStream, uint64_t GuestSizePause) {
     bool Pausing = false;
     fextl::vector<DecodedBlocks>::iterator BlockIt;
     if (!Paused || BlockResume == -1) {
-      auto BlockDecodeIt = BlocksToDecode.begin();
-      uint64_t RIPToDecode = *BlockDecodeIt;
-      BlocksToDecode.erase(BlockDecodeIt);
+      uint64_t RIPToDecode = BlocksToDecode.PopMin();
       VisitedBlocks.emplace(RIPToDecode);
 
       auto BlockSuccIt = std::lower_bound(BlockInfo.Blocks.begin(), BlockInfo.Blocks.end(), RIPToDecode,
@@ -1788,8 +1786,8 @@ void Decoder::DecodeLoop(const uint8_t* _InstStream, uint64_t GuestSizePause) {
 
       NextBlockStartAddress = ~0ULL;
       if (!BlocksToDecode.empty()) {
-        // We just erased the lowest, the front is then the second lowest
-        NextBlockStartAddress = *BlocksToDecode.begin();
+        // We just popped the lowest, the new min is the second lowest
+        NextBlockStartAddress = BlocksToDecode.Min();
       }
       if (BlockSuccIt != BlockInfo.Blocks.end() && BlockSuccIt->Entry < NextBlockStartAddress) {
         NextBlockStartAddress = BlockSuccIt->Entry;
@@ -1970,7 +1968,9 @@ void Decoder::DecodeLoop(const uint8_t* _InstStream, uint64_t GuestSizePause) {
     if (EraseBlock) {
       BlockInfo.Blocks.erase(BlockIt);
     } else {
-      BlocksToDecode.merge(CurrentBlockTargets);
+      for (const uint64_t Target : CurrentBlockTargets) {
+        BlocksToDecode.Insert(Target);
+      }
     }
 
     CurrentBlockTargets.clear();
@@ -2061,7 +2061,7 @@ void Decoder::SetupDecodeInstructionsAtEntry(FEXCore::Core::InternalThreadState*
   DecodedMaxAddress = EntryPoint;
 
   // Entry is a jump target
-  BlocksToDecode = {PC};
+  BlocksToDecode.Reset(PC);
 
   CurrentCodePage = PC & FEXCore::Utils::FEX_PAGE_MASK;
 

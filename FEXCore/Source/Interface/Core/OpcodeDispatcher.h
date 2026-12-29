@@ -1464,7 +1464,98 @@ private:
   // FEX convention for CF at the end of blocks: INVERTED.
   const bool CFInvertedABI {true};
 
-  fextl::map<uint64_t, JumpTargetInfo> JumpTargets;
+  struct FlatJumpTargetMap {
+    using ValueType = std::pair<uint64_t, JumpTargetInfo>;
+    using iterator = fextl::vector<ValueType>::iterator;
+
+    struct Slot {
+      uint32_t Gen;
+      uint32_t Idx;
+    };
+
+    fextl::vector<ValueType> Entries;
+    fextl::vector<Slot> Slots;
+    uint32_t Gen {1U};
+
+    static uint32_t Hash(uint64_t Key) noexcept {
+      return static_cast<uint32_t>((Key * 11400714819323198485ULL) >> 32U);
+    }
+
+    void Grow() {
+      const uint32_t NewCap = Slots.empty() ? 32U : static_cast<uint32_t>(Slots.size() * 2U);
+      const uint32_t Mask = NewCap - 1U;
+      Slots.assign(NewCap, Slot {0U, 0U});
+      Gen = 1U;
+      for (uint32_t i = 0; i < static_cast<uint32_t>(Entries.size()); ++i) {
+        uint32_t Pos = Hash(Entries[i].first) & Mask;
+        while (Slots[Pos].Gen == Gen) {
+          Pos = (Pos + 1U) & Mask;
+        }
+        Slots[Pos] = Slot {Gen, i};
+      }
+    }
+
+    iterator begin() noexcept {
+      return Entries.begin();
+    }
+
+    iterator end() noexcept {
+      return Entries.end();
+    }
+
+    iterator find(uint64_t Key) noexcept {
+      if (Slots.empty()) {
+        return Entries.end();
+      }
+      const uint32_t Mask = static_cast<uint32_t>(Slots.size() - 1U);
+      uint32_t Pos = Hash(Key) & Mask;
+      while (Slots[Pos].Gen == Gen) {
+        const uint32_t Idx = Slots[Pos].Idx;
+        if (Entries[Idx].first == Key) {
+          return Entries.begin() + Idx;
+        }
+        Pos = (Pos + 1U) & Mask;
+      }
+      return Entries.end();
+    }
+
+    std::pair<iterator, bool> try_emplace(uint64_t Key, const JumpTargetInfo& Info) {
+      if (Slots.empty() || (Entries.size() + 1U) * 2U > Slots.size()) {
+        Grow();
+      }
+      const uint32_t Mask = static_cast<uint32_t>(Slots.size() - 1U);
+      uint32_t Pos = Hash(Key) & Mask;
+      while (Slots[Pos].Gen == Gen) {
+        const uint32_t Idx = Slots[Pos].Idx;
+        if (Entries[Idx].first == Key) {
+          return {Entries.begin() + Idx, false};
+        }
+        Pos = (Pos + 1U) & Mask;
+      }
+      const uint32_t Idx = static_cast<uint32_t>(Entries.size());
+      Entries.emplace_back(Key, Info);
+      Slots[Pos] = Slot {Gen, Idx};
+      return {Entries.begin() + Idx, true};
+    }
+
+    void clear() {
+      Entries.clear();
+      if (Entries.capacity() > 4096U) {
+        fextl::vector<ValueType>().swap(Entries);
+      }
+      if (Slots.capacity() > 8192U) {
+        fextl::vector<Slot>().swap(Slots);
+        Gen = 1U;
+        return;
+      }
+      if (++Gen == 0U) {
+        Gen = 1U;
+        std::fill(Slots.begin(), Slots.end(), Slot {0U, 0U});
+      }
+    }
+  };
+
+  FlatJumpTargetMap JumpTargets;
   bool HandledLock {false};
   bool DecodeFailure {false};
   bool NeedsBlockEnd {false};
