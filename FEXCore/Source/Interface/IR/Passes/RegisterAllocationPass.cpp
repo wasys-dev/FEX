@@ -16,6 +16,7 @@ $end_info$
 #include <FEXCore/Utils/LogManager.h>
 #include <FEXCore/Utils/Profiler.h>
 #include <FEXCore/fextl/vector.h>
+#include <algorithm>
 #include <bit>
 #include <cstdint>
 
@@ -89,8 +90,9 @@ private:
   // Next-use distance relative to the block end of each source, last first.
   fextl::vector<uint32_t> SourcesNextUses;
 
-  // Sources that have been seen
-  fextl::vector<bool> Seen;
+  // Sources that have been seen (generation-stamped to avoid bit-packing & zero-fill)
+  fextl::vector<uint32_t> SeenGen;
+  uint32_t CurSeenGen {};
 
   // SourcesNextUses is read backwards, this tracks the index
   int64_t SourceIndex {};
@@ -563,9 +565,20 @@ void ConstrainedRAPass::Run(IREmitter* IREmit_) {
   auto IR_ = IREmit->ViewIR();
   IR = &IR_;
 
-  PreferredReg.resize(IR->GetSSACount(), PhysicalRegister::Invalid());
-  SSAToReg.resize(IR->GetSSACount(), PhysicalRegister::Invalid());
-  Seen.resize(IR->GetSSACount(), false);
+  const size_t SSACount = IR->GetSSACount();
+  PreferredReg.resize(SSACount, PhysicalRegister::Invalid());
+  SSAToReg.resize(SSACount, PhysicalRegister::Invalid());
+  if (SeenGen.capacity() > 32768U) {
+    fextl::vector<uint32_t>().swap(SeenGen);
+    CurSeenGen = 0U;
+  }
+  if (SeenGen.size() < SSACount) {
+    SeenGen.resize(SSACount, 0U);
+  }
+  if (++CurSeenGen == 0U) {
+    CurSeenGen = 1U;
+    std::fill(SeenGen.begin(), SeenGen.end(), 0U);
+  }
 
   for (auto [BlockNode, BlockHeader] : IR->GetBlocks()) {
     // Spilling is local, so reset this per-block
@@ -622,8 +635,8 @@ void ConstrainedRAPass::Run(IREmitter* IREmit_) {
           const auto& Arg = IROp->Args[i];
           if (!Arg.IsInvalid()) {
             const uint32_t Index = Arg.ID().Value;
-            if (!Seen[Index]) {
-              Seen[Index] = true;
+            if (SeenGen[Index] != CurSeenGen) {
+              SeenGen[Index] = CurSeenGen;
               IROp->Args[i].SetKill();
             }
           }
@@ -768,7 +781,6 @@ void ConstrainedRAPass::Run(IREmitter* IREmit_) {
   SSAToReg.clear();
   SpillSlots.clear();
   NextUses.clear();
-  Seen.clear();
 
   IR->GetHeader()->PostRA = true;
 }

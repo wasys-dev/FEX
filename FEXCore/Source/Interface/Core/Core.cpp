@@ -794,7 +794,7 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
               // x86 instruction worth of code bytes. Snapshot the bytes, then
               // represent them as at-most-16-byte IR checks. Each check owns
               // its complete expected-byte payload.
-              std::array<uint8_t, 256> ExpectedBytes {};
+              std::array<uint8_t, 256> ExpectedBytes;
 #if defined(ARCHITECTURE_wasm64)
               uint64_t FetchFaultAddress {};
               if (!FEXCore::CPU::Wasm64ReadGuestInstructionBytes(Thread, InstAddress, ExpectedBytes.data(), CodeLength, &FetchFaultAddress)) {

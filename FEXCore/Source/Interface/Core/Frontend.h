@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <initializer_list>
 #include <optional>
 
 namespace FEXCore::Context {
@@ -58,12 +59,88 @@ public:
     fextl::vector<DataMask> DataMasks;
   };
 
+  struct SortedU64Set final {
+    using const_iterator = fextl::vector<uint64_t>::const_iterator;
+    using iterator = fextl::vector<uint64_t>::iterator;
+
+    fextl::vector<uint64_t> Data;
+
+    [[nodiscard]] bool empty() const noexcept {
+      return Data.empty();
+    }
+
+    [[nodiscard]] size_t size() const noexcept {
+      return Data.size();
+    }
+
+    [[nodiscard]] const_iterator begin() const noexcept {
+      return Data.begin();
+    }
+
+    [[nodiscard]] const_iterator end() const noexcept {
+      return Data.end();
+    }
+
+    [[nodiscard]] iterator begin() noexcept {
+      return Data.begin();
+    }
+
+    [[nodiscard]] iterator end() noexcept {
+      return Data.end();
+    }
+
+    [[nodiscard]] bool contains(uint64_t Key) const noexcept {
+      if (Data.size() <= 8U) {
+        for (uint64_t V : Data) {
+          if (V == Key) {
+            return true;
+          }
+          if (V > Key) {
+            return false;
+          }
+        }
+        return false;
+      }
+      return std::binary_search(Data.begin(), Data.end(), Key);
+    }
+
+    void insert(uint64_t Key) {
+      if (Data.empty() || Key > Data.back()) {
+        Data.push_back(Key);
+        return;
+      }
+      auto It = std::lower_bound(Data.begin(), Data.end(), Key);
+      if (It == Data.end() || *It != Key) {
+        Data.insert(It, Key);
+      }
+    }
+
+    void emplace(uint64_t Key) {
+      insert(Key);
+    }
+
+    void clear() noexcept {
+      Data.clear();
+      if (Data.capacity() > 256U) {
+        fextl::vector<uint64_t>().swap(Data);
+      }
+    }
+
+    SortedU64Set& operator=(std::initializer_list<uint64_t> Init) {
+      clear();
+      for (uint64_t Key : Init) {
+        insert(Key);
+      }
+      return *this;
+    }
+  };
+
   struct DecodedBlockInformation final {
     uint64_t TotalInstructionCount;
     bool Is64BitMode {};
     fextl::vector<DecodedBlocks> Blocks;
-    fextl::set<uint64_t> EntryPoints;
-    fextl::set<uint64_t> CodePages; // Start addresses of all pages touching the block
+    SortedU64Set EntryPoints;
+    SortedU64Set CodePages; // Start addresses of all pages touching the block
   };
 
   Decoder(FEXCore::Core::InternalThreadState* Thread);
@@ -170,6 +247,10 @@ private:
   bool HasInstructionFetchFaultAddress {};
   uint64_t InstructionFetchFaultAddress {};
   uint64_t CurrentGuestInstructionAddress {};
+  uint64_t FetchBase {};
+  uint32_t FetchLen {};
+  uint8_t FetchBuf[256] {};
+  bool FillFetchBuf(uint64_t Address, uint32_t MinLen);
 #endif
   uint32_t HitBreakpoint {~0U};
 
