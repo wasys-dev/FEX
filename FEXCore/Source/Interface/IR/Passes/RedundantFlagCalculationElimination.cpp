@@ -15,7 +15,6 @@ $end_info$
 #include <FEXCore/Utils/CompilerDefs.h>
 #include <FEXCore/Utils/MathUtils.h>
 #include <FEXCore/Utils/Profiler.h>
-#include <FEXCore/fextl/deque.h>
 #include <FEXCore/fextl/vector.h>
 
 // Flag bit flags
@@ -97,7 +96,7 @@ private:
 };
 
 struct BlockInfo {
-  fextl::vector<uint32_t> Predecessors;
+  uint32_t PredHead;
   Ref Node;
   uint8_t Flags;
   bool InWorklist;
@@ -106,22 +105,82 @@ struct BlockInfo {
 #endif
 };
 
-struct ControlFlowGraph {
-  fextl::vector<BlockInfo> BlockMap;
-  IRListView& IR;
+struct PredEdge {
+  uint32_t From;
+  uint32_t Next;
+};
 
-  void Init(fextl::deque<uint32_t>& Worklist, uint32_t BlockCount) {
+struct WorklistRing {
+  fextl::vector<uint32_t> Buf;
+  uint32_t Head {0};
+  uint32_t Tail {0};
+  uint32_t Mask {0};
+
+  void Reset(uint32_t BlockCount) {
+    uint32_t Cap = 16U;
+    while (Cap <= BlockCount) {
+      Cap <<= 1U;
+    }
+    if (Buf.size() < Cap || Buf.capacity() > 65536U) {
+      if (Buf.capacity() > 65536U) {
+        fextl::vector<uint32_t>().swap(Buf);
+      }
+      Buf.resize(Cap);
+    }
+    Head = 0U;
+    Tail = 0U;
+    Mask = Cap - 1U;
+  }
+
+  [[nodiscard]] bool Empty() const noexcept {
+    return Head == Tail;
+  }
+
+  void PushBack(uint32_t V) noexcept {
+    Buf[Tail] = V;
+    Tail = (Tail + 1U) & Mask;
+  }
+
+  void PushFront(uint32_t V) noexcept {
+    Head = (Head - 1U) & Mask;
+    Buf[Head] = V;
+  }
+
+  uint32_t PopBack() noexcept {
+    Tail = (Tail - 1U) & Mask;
+    return Buf[Tail];
+  }
+};
+
+struct ControlFlowGraph {
+  static constexpr uint32_t kNoPred = ~0U;
+  fextl::vector<BlockInfo> BlockMap;
+  fextl::vector<PredEdge> PredPool;
+  IRListView* IR {nullptr};
+
+  void Init(IRListView& View, WorklistRing& Worklist, uint32_t BlockCount) {
+    IR = &View;
+    if (BlockMap.capacity() > 16384U) {
+      fextl::vector<BlockInfo>().swap(BlockMap);
+    }
+    if (PredPool.capacity() > 32768U) {
+      fextl::vector<PredEdge>().swap(PredPool);
+    }
     BlockMap.resize(BlockCount);
+    PredPool.clear();
+    if (PredPool.capacity() < static_cast<size_t>(BlockCount) * 2U) {
+      PredPool.reserve(static_cast<size_t>(BlockCount) * 2U);
+    }
+    Worklist.Reset(BlockCount);
 
     for (unsigned ID = 0; ID < BlockCount; ++ID) {
       // Add the block with conservative flags and already in the worklist.
-      auto Info = BlockInfo {{}, nullptr, FLAG_ALL, true};
-
-      // Add some initial capacity
-      Info.Predecessors.reserve(2);
-
-      BlockMap[ID] = std::move(Info);
-      Worklist.push_back(ID);
+      BlockMap[ID] = BlockInfo {kNoPred, nullptr, FLAG_ALL, true
+#if defined(ARCHITECTURE_wasm64)
+                                , false
+#endif
+      };
+      Worklist.PushBack(ID);
     }
   }
 
@@ -134,7 +193,7 @@ struct ControlFlowGraph {
   }
 
   BlockInfo* Get(OrderedNodeWrapper Block) {
-    return Get(IR.GetOp<IR::IROp_CodeBlock>(Block));
+    return Get(IR->GetOp<IR::IROp_CodeBlock>(Block));
   }
 
   void RecordEdge(uint32_t From, OrderedNodeWrapper To) {
@@ -144,14 +203,16 @@ struct ControlFlowGraph {
     // the emitter's block order, including self-loops, regardless of ID.
     Info->HasBackedge |= Info->Node != nullptr || Info == Get(From);
 #endif
-    Info->Predecessors.push_back(From);
+    const uint32_t EdgeIdx = static_cast<uint32_t>(PredPool.size());
+    PredPool.push_back(PredEdge {From, Info->PredHead});
+    Info->PredHead = EdgeIdx;
   }
 
-  void AddWorklist(fextl::deque<uint32_t>& Worklist, uint32_t Block) {
+  void AddWorklist(WorklistRing& Worklist, uint32_t Block) {
     auto Info = Get(Block);
     if (!Info->InWorklist) {
       Info->InWorklist = true;
-      Worklist.push_front(Block);
+      Worklist.PushFront(Block);
     }
   }
 };
@@ -161,6 +222,8 @@ public:
   void Run(IREmitter* IREmit) override;
 
 private:
+  ControlFlowGraph PersistentCFG {};
+  WorklistRing PersistentWorklist {};
   FlagInfo Classify(IROp_Header* Node);
   unsigned FlagsForCondClassType(CondClass Cond);
   bool EliminateDeadCode(IREmitter* IREmit, Ref CodeNode, IROp_Header* IROp);
@@ -648,16 +711,16 @@ void DeadFlagCalculationEliminination::OptimizeParity(IREmitter* IREmit, IRListV
 
   for (auto [Block, BlockHeader] : CurrentIR.GetBlocks()) {
     const auto ID = BlockHeader->C<IROp_CodeBlock>()->ID;
-    const auto& Predecessors = CFG.Get(ID)->Predecessors;
+    uint32_t PredIdx = CFG.Get(ID)->PredHead;
     bool Full = false;
 
-    if (Predecessors.empty()) {
+    if (PredIdx == ControlFlowGraph::kNoPred) {
       // Conservatively assume there was full parity before the start block
       Full = true;
     } else {
       // If any predecessor needs full parity at the end, we need full parity.
-      for (auto Pred : Predecessors) {
-        Full |= (CFG.Get(Pred)->Flags == FULL);
+      for (; PredIdx != ControlFlowGraph::kNoPred; PredIdx = CFG.PredPool[PredIdx].Next) {
+        Full |= (CFG.Get(CFG.PredPool[PredIdx].From)->Flags == FULL);
       }
     }
 
@@ -703,11 +766,15 @@ void DeadFlagCalculationEliminination::Run(IREmitter* IREmit) {
   FEXCORE_PROFILE_SCOPED("PassManager::DFE");
 
   auto CurrentIR = IREmit->ViewIR();
-  fextl::deque<uint32_t> Worklist;
+  const uint32_t BlockCount = CurrentIR.GetHeader()->BlockCount;
+  if (BlockCount == 0U) {
+    return;
+  }
+  auto& Worklist = PersistentWorklist;
+  auto& CFG = PersistentCFG;
 
-  // Initialize CFG
-  ControlFlowGraph CFG {.IR = CurrentIR};
-  CFG.Init(Worklist, CurrentIR.GetHeader()->BlockCount);
+  // Initialize CFG (persistent flat pools: 0 per-BB malloc/free, 0 deque alloc)
+  CFG.Init(CurrentIR, Worklist, BlockCount);
 
   // Gather CFG
   for (auto [BlockNode, BlockHeader] : CurrentIR.GetBlocks()) {
@@ -730,14 +797,14 @@ void DeadFlagCalculationEliminination::Run(IREmitter* IREmit) {
   // After processing a block, if we made progress, we must process its
   // predecessors to propagate globally. A block will be reprocessed only if
   // there is a loop backedge.
-  for (; !Worklist.empty(); Worklist.pop_back()) {
-    auto Block = Worklist.back();
+  while (!Worklist.Empty()) {
+    auto Block = Worklist.PopBack();
     auto Info = CFG.Get(Block);
     Info->InWorklist = false;
 
     if (ProcessBlock(IREmit, CurrentIR, Info->Node, CFG)) {
-      for (auto Pred : Info->Predecessors) {
-        CFG.AddWorklist(Worklist, Pred);
+      for (uint32_t PredIdx = Info->PredHead; PredIdx != ControlFlowGraph::kNoPred; PredIdx = CFG.PredPool[PredIdx].Next) {
+        CFG.AddWorklist(Worklist, CFG.PredPool[PredIdx].From);
       }
     }
   }
