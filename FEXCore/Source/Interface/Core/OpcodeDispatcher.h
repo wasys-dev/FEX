@@ -1276,18 +1276,16 @@ public:
     if (!SRAOnly) {
       RectifyCarryInvert(CFInvertedABI);
 
-      // Also we can't trust the LastDef or PrevDef arrays accross block boundaries, so clear them as well.
-      for (auto& Def : RegCache.LastDef) {
-        Def = nullptr;
-      }
-      for (auto& Def : RegCache.PrevDef) {
-        Def = nullptr;
-      }
-      for (auto& DefIndex : RegCache.LastDefIndex) {
-        DefIndex = 0;
-      }
-      for (auto& DefIndex : RegCache.PrevDefIndex) {
-        DefIndex = 0;
+      // Also we can't trust the LastDef or PrevDef arrays across block boundaries, so clear only dirty entries.
+      uint64_t DirtyMask = RegCache.LastDefDirtyMask;
+      RegCache.LastDefDirtyMask = 0ULL;
+      while (DirtyMask != 0ULL) {
+        const uint32_t I = std::countr_zero(DirtyMask);
+        DirtyMask &= DirtyMask - 1ULL;
+        RegCache.LastDef[I] = nullptr;
+        RegCache.PrevDef[I] = nullptr;
+        RegCache.LastDefIndex[I] = 0;
+        RegCache.PrevDefIndex[I] = 0;
       }
       RegCache.Index = 0;
     }
@@ -2229,6 +2227,8 @@ private:
     Ref PrevDef[64];
     uint32_t PrevDefIndex[64];
 
+    // Bitmask of indices ever written into LastDef/PrevDef since last flush.
+    uint64_t LastDefDirtyMask;
     // The index of the current instruction in the current block.
     uint32_t Index;
   } RegCache {};
@@ -2357,6 +2357,7 @@ private:
     RegCache.PrevDefIndex[Index] = RegCache.LastDefIndex[Index];
     RegCache.LastDef[Index] = Value;
     RegCache.LastDefIndex[Index] = RegCache.Index;
+    RegCache.LastDefDirtyMask |= Bit;
   }
 
   void InvalidateHighAVXRegisters() {
@@ -2536,6 +2537,7 @@ private:
   // Named constant cache for the current block.
   // Different arrays for sizes 1,2,4,8,16,32.
   Ref CachedNamedVectorConstants[FEXCore::IR::NamedVectorConstant::NAMED_VECTOR_MAX][6] {};
+  bool HasCachedNamedVectorConstant {false};
   struct IndexNamedVectorMapKey {
     uint32_t Index {};
     FEXCore::IR::IndexNamedVectorConstant NamedIndexedConstant;
@@ -2560,6 +2562,7 @@ private:
 
     auto K = _LoadNamedVectorConstant(Size, NamedConstant);
     CachedNamedVectorConstants[NamedConstant][log2_size_bytes] = K;
+    HasCachedNamedVectorConstant = true;
     return K;
   }
   Ref LoadAndCacheIndexedNamedVectorConstant(IR::OpSize Size, FEXCore::IR::IndexNamedVectorConstant NamedIndexedConstant, uint32_t Index) {
@@ -2590,8 +2593,13 @@ private:
   // Reset the named vector constants cache array.
   // These are only cached per block.
   void ClearCachedNamedConstants() {
-    memset(CachedNamedVectorConstants, 0, sizeof(CachedNamedVectorConstants));
-    CachedIndexedNamedVectorConstants.clear();
+    if (HasCachedNamedVectorConstant) {
+      memset(CachedNamedVectorConstants, 0, sizeof(CachedNamedVectorConstants));
+      HasCachedNamedVectorConstant = false;
+    }
+    if (!CachedIndexedNamedVectorConstants.empty()) {
+      CachedIndexedNamedVectorConstants.clear();
+    }
   }
 
   std::optional<CondClass> DecodeNZCVCondition(uint8_t OP);
