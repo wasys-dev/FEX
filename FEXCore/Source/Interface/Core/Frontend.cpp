@@ -31,6 +31,12 @@ $end_info$
 #include <FEXCore/Debug/InternalThreadState.h>
 #include <FEXCore/fextl/set.h>
 
+#if defined(ARCHITECTURE_wasm64)
+// Optional snapshot host hint. The host may write at most capacity entries.
+// Hints never establish instruction boundaries or authorize guest access.
+extern "C" __attribute__((weak)) unsigned WafexWarmTargets(uint64_t root, uint64_t* out, unsigned capacity);
+#endif
+
 namespace FEXCore::Frontend {
 #include "Interface/Core/VSyscall/VSyscall.inc"
 
@@ -1769,6 +1775,10 @@ void Decoder::PruneInlinedBranchDataMasks() {
 }
 
 void Decoder::DecodeLoop(const uint8_t* _InstStream, uint64_t GuestSizePause) {
+#if defined(ARCHITECTURE_wasm64)
+  std::array<uint64_t, 4> WarmTargets {};
+  unsigned WarmCount = 0;
+#endif
   // counter-intuitively, the masks are also needed for lookup on anon prefix decodes, not just stores
   bool WantsDataMasks = CTX->DiskCache.IsReadingDiskCache() || CTX->DiskCache.IsWritingDiskCache();
 
@@ -1974,6 +1984,55 @@ void Decoder::DecodeLoop(const uint8_t* _InstStream, uint64_t GuestSizePause) {
     }
 
     CurrentBlockTargets.clear();
+#if defined(ARCHITECTURE_wasm64)
+    // Ask only after the original entry block decoded successfully. Defer
+    // hints until the native queue is exhausted, so native targets keep their
+    // original priority and no speculative fetch can disrupt the root.
+    if (EntryBlock && !EraseBlock && !FinalInstruction && !Pausing && !GuestSizePause &&
+        CTX->Config.Multiblock && WafexWarmTargets) {
+      const auto Root = std::find_if(BlockInfo.Blocks.begin(), BlockInfo.Blocks.end(),
+                                    [&](const auto& B) { return B.Entry == EntryPoint; });
+      if (Root != BlockInfo.Blocks.end() && Root->BlockStatus == DecodedBlockStatus::SUCCESS &&
+          Root->NumInstructions) {
+        const unsigned Count = WafexWarmTargets(EntryPoint, WarmTargets.data(), static_cast<unsigned>(WarmTargets.size()));
+        if (Count <= WarmTargets.size()) WarmCount = Count;
+      }
+    }
+    if (WarmCount && BlocksToDecode.empty() && !FinalInstruction && !Pausing && !GuestSizePause) {
+      for (unsigned i = 0; i < WarmCount; ++i) {
+        const uint64_t Target = WarmTargets[i];
+        if (Target <= EntryPoint || (Target >> 12) != (EntryPoint >> 12) ||
+            BlockInfo.EntryPoints.contains(Target)) continue;
+
+        // Only promote an instruction boundary already decoded by the
+        // original pass. Unknown addresses are never fetched speculatively.
+        const auto Next = std::lower_bound(BlockInfo.Blocks.begin(), BlockInfo.Blocks.end(), Target,
+                                           [](const auto& B, uint64_t PC) { return B.Entry < PC; });
+        if (Next != BlockInfo.Blocks.end() && Next->Entry == Target) {
+          if (Next->BlockStatus == DecodedBlockStatus::SUCCESS && Next->NumInstructions) {
+            BlockInfo.EntryPoints.emplace(Target);
+          }
+          continue;
+        }
+        if (Next == BlockInfo.Blocks.begin() || VisitedBlocks.contains(Target)) continue;
+        const auto& Block = *std::prev(Next);
+        if (Block.BlockStatus != DecodedBlockStatus::SUCCESS ||
+            Target < Block.Entry || Target - Block.Entry >= Block.Size) continue;
+        uint64_t Addr = Block.Entry;
+        for (uint64_t j = 0; j < Block.NumInstructions && Addr < Target; ++j) {
+          const auto Size = Block.DecodedInstructions[j].InstSize;
+          if (!Size || Size > Block.Size - (Addr - Block.Entry)) break;
+          Addr += Size;
+        }
+        if (Addr != Target) continue;
+        // AddBranchTarget splits an existing block at the proven boundary;
+        // it does not enqueue a new decode in this case.
+        AddBranchTarget(Target);
+        BlockInfo.EntryPoints.emplace(Target);
+      }
+      WarmCount = 0;
+    }
+#endif
     EntryBlock = false;
 
     if (Pausing && !BlocksToDecode.empty() && !FinalInstruction) {
