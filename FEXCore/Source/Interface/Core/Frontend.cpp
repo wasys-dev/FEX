@@ -35,6 +35,7 @@ $end_info$
 // Optional snapshot host hint. The host may write at most capacity entries.
 // Hints never establish instruction boundaries or authorize guest access.
 extern "C" __attribute__((weak)) unsigned WafexWarmTargets(uint64_t root, uint64_t* out, unsigned capacity);
+extern "C" __attribute__((weak)) void WafexWarmGrew(uint64_t root, uint64_t target);
 #endif
 
 namespace FEXCore::Frontend {
@@ -1778,6 +1779,16 @@ void Decoder::DecodeLoop(const uint8_t* _InstStream, uint64_t GuestSizePause) {
 #if defined(ARCHITECTURE_wasm64)
   std::array<uint64_t, 4> WarmTargets {};
   unsigned WarmCount = 0;
+  uint64_t WarmTarget = 0, WarmDecodeEnd = 0;
+  // InstructionSize is uint8_t; ReadData reads at most eight bytes.
+  // PeekByte is called with offsets 0 or 1. This covers even malformed
+  // instructions and the decoder's lookahead without changing its ABI.
+  constexpr uint64_t WarmFetchBytes = std::numeric_limits<uint8_t>::max() + sizeof(uint64_t);
+  uint64_t WarmPreviousMin = 0, WarmPreviousMax = 0;
+  uint64_t WarmPreviousFaultAddress = 0, WarmPreviousInstruction = 0;
+  uint64_t WarmPreviousPage = 0, WarmPreviousRangeBase = 0, WarmPreviousRangeEnd = 0;
+  bool WarmPreviousFault = false, WarmPreviousNonExec = false, WarmPreviousWritable = false;
+  uint32_t WarmPreviousBreakpoint = ~0U;
 #endif
   // counter-intuitively, the masks are also needed for lookup on anon prefix decodes, not just stores
   bool WantsDataMasks = CTX->DiskCache.IsReadingDiskCache() || CTX->DiskCache.IsWritingDiskCache();
@@ -1836,6 +1847,11 @@ void Decoder::DecodeLoop(const uint8_t* _InstStream, uint64_t GuestSizePause) {
       // MAX_INST_SIZE assumes worst case
       auto OpAddress = BlockIt->Entry + PCOffset;
 #if defined(ARCHITECTURE_wasm64)
+      // Bound every possible decoder read before starting the instruction,
+      // including malformed encodings and its page accounting.
+      if (WarmDecodeEnd && (OpAddress >= WarmDecodeEnd || WarmDecodeEnd - OpAddress < WarmFetchBytes)) {
+        break;
+      }
       CurrentGuestInstructionAddress = OpAddress;
 #endif
       auto OpMaxAddress = OpAddress + MAX_INST_SIZE;
@@ -1862,6 +1878,14 @@ void Decoder::DecodeLoop(const uint8_t* _InstStream, uint64_t GuestSizePause) {
       LastFieldReadSize = 0;
       BlockIt->BlockStatus = DecodeInstruction(OpAddress);
       if (HitBadRelocation) {
+#if defined(ARCHITECTURE_wasm64)
+        if (WarmDecodeEnd) {
+          TotalInstructions -= BlockIt->NumInstructions;
+          DecodedSize = BlockStartOffset;
+          EraseBlock = true;
+          break;
+        }
+#endif
         BlockInfo.TotalInstructionCount = 0;
         BlockInfo.Blocks = {*BlockIt};
         BlockInfo.EntryPoints.clear();
@@ -1885,7 +1909,11 @@ void Decoder::DecodeLoop(const uint8_t* _InstStream, uint64_t GuestSizePause) {
       BlockIt->Size += DecodeInst->InstSize;
 
       // if we weren't provided relocations (guest JIT), try to detect what we can
-      if (WantsDataMasks && BlockIt->BlockStatus == DecodedBlockStatus::SUCCESS && BlockInfo.Is64BitMode && !Relocations) {
+      if (WantsDataMasks && BlockIt->BlockStatus == DecodedBlockStatus::SUCCESS && BlockInfo.Is64BitMode && !Relocations
+#if defined(ARCHITECTURE_wasm64)
+          && !WarmDecodeEnd
+#endif
+      ) {
         DetectDataMasks(OpAddress, *BlockIt);
       }
 
@@ -1934,6 +1962,10 @@ void Decoder::DecodeLoop(const uint8_t* _InstStream, uint64_t GuestSizePause) {
       }
 
       if (!InstCanContinue()) {
+#if defined(ARCHITECTURE_wasm64)
+        // The warm block must not discover or fetch additional targets.
+        if (WarmDecodeEnd) break;
+#endif
         if (DecodeInst->TableInfo->Flags & FEXCore::X86Tables::InstFlags::FLAGS_SETS_RIP) {
           // If we have multiblock enabled
           // If the branch target is within our multiblock range then we can keep going on
@@ -1972,6 +2004,31 @@ void Decoder::DecodeLoop(const uint8_t* _InstStream, uint64_t GuestSizePause) {
       }
     }
 
+#if defined(ARCHITECTURE_wasm64)
+    if (WarmDecodeEnd) {
+      // No branch discovery runs for this block, so BlockIt remains valid.
+      if (!EraseBlock && BlockIt->BlockStatus == DecodedBlockStatus::SUCCESS && BlockIt->NumInstructions) {
+        BlockInfo.EntryPoints.emplace(WarmTarget);
+        if (WafexWarmGrew) WafexWarmGrew(EntryPoint, WarmTarget);
+      } else {
+        // An invalid hint is discarded without changing the root's span.
+        DecodedMinAddress = WarmPreviousMin;
+        DecodedMaxAddress = WarmPreviousMax;
+      }
+      HasInstructionFetchFaultAddress = WarmPreviousFault;
+      InstructionFetchFaultAddress = WarmPreviousFaultAddress;
+      CurrentGuestInstructionAddress = WarmPreviousInstruction;
+      HitNonExecutableRange = WarmPreviousNonExec;
+      HitBadRelocation = false;
+      HitBreakpoint = WarmPreviousBreakpoint;
+      CurrentCodePage = WarmPreviousPage;
+      ExecutableRangeBase = WarmPreviousRangeBase;
+      ExecutableRangeEnd = WarmPreviousRangeEnd;
+      ExecutableRangeWritable = WarmPreviousWritable;
+      WarmDecodeEnd = 0;
+      WarmTarget = 0;
+    }
+#endif
     if (Paused) {
       break;
     }
@@ -2029,6 +2086,50 @@ void Decoder::DecodeLoop(const uint8_t* _InstStream, uint64_t GuestSizePause) {
         // it does not enqueue a new decode in this case.
         AddBranchTarget(Target);
         BlockInfo.EntryPoints.emplace(Target);
+      }
+      // Once native targets have settled, allow one further block from the
+      // host's prevalidated hints. Wafex's executable range is exactly the
+      // bound snapshot [root, root + CodeSize); never use a staged page.
+      if (!Relocations && BlocksToDecode.empty() && EntryPoint && EntryPoint < (1ULL << 47)) {
+        const auto Range = CTX->SyscallHandler->QueryGuestExecutableRange(Thread, EntryPoint);
+        if (Range.Base == EntryPoint && Range.Size && !Range.Writable &&
+            Range.Size <= 4096u - (EntryPoint & 4095u) && Range.Size <= (1ULL << 47) - EntryPoint) {
+          const uint64_t SnapshotEnd = EntryPoint + Range.Size;
+          for (unsigned i = 0; i < WarmCount; ++i) {
+            const uint64_t Target = WarmTargets[i];
+            if (Target <= EntryPoint || Target >= SnapshotEnd || VisitedBlocks.contains(Target) ||
+                BlockInfo.EntryPoints.contains(Target)) continue;
+            const auto Next = std::lower_bound(BlockInfo.Blocks.begin(), BlockInfo.Blocks.end(), Target,
+                                               [](const auto& B, uint64_t PC) { return B.Entry < PC; });
+            if (Next != BlockInfo.Blocks.end() && Next->Entry == Target) continue;
+            if (Next != BlockInfo.Blocks.begin()) {
+              const auto& Prev = *std::prev(Next);
+              if (Target >= Prev.Entry && Target - Prev.Entry < Prev.Size) continue;
+            }
+            const uint64_t End = Next == BlockInfo.Blocks.end() ? SnapshotEnd : std::min(SnapshotEnd, Next->Entry);
+            if (End <= Target || End - Target < WarmFetchBytes) continue;
+            // The native queue handles the new block and its instruction
+            // budget. Its entry is published only after a successful decode.
+            AddBranchTarget(Target);
+            if (!CurrentBlockTargets.contains(Target)) continue;
+            WarmPreviousMin = DecodedMinAddress;
+            WarmPreviousMax = DecodedMaxAddress;
+            WarmPreviousFault = HasInstructionFetchFaultAddress;
+            WarmPreviousFaultAddress = InstructionFetchFaultAddress;
+            WarmPreviousInstruction = CurrentGuestInstructionAddress;
+            WarmPreviousNonExec = HitNonExecutableRange;
+            WarmPreviousBreakpoint = HitBreakpoint;
+            WarmPreviousPage = CurrentCodePage;
+            WarmPreviousRangeBase = ExecutableRangeBase;
+            WarmPreviousRangeEnd = ExecutableRangeEnd;
+            WarmPreviousWritable = ExecutableRangeWritable;
+            WarmTarget = Target;
+            WarmDecodeEnd = End;
+            BlocksToDecode.merge(CurrentBlockTargets);
+            CurrentBlockTargets.clear();
+            break;
+          }
+        }
       }
       WarmCount = 0;
     }
