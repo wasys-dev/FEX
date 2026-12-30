@@ -1780,6 +1780,7 @@ void Decoder::DecodeLoop(const uint8_t* _InstStream, uint64_t GuestSizePause) {
   std::array<uint64_t, 4> WarmTargets {};
   unsigned WarmCount = 0;
   uint64_t WarmTarget = 0, WarmDecodeEnd = 0;
+  bool WarmAttempted = false;
   // InstructionSize is uint8_t; ReadData reads at most eight bytes.
   // PeekByte is called with offsets 0 or 1. This covers even malformed
   // instructions and the decoder's lookahead without changing its ABI.
@@ -1798,6 +1799,15 @@ void Decoder::DecodeLoop(const uint8_t* _InstStream, uint64_t GuestSizePause) {
     fextl::vector<DecodedBlocks>::iterator BlockIt;
     if (!Paused || BlockResume == -1) {
       auto BlockDecodeIt = BlocksToDecode.begin();
+#if defined(ARCHITECTURE_wasm64)
+      // A warm decode may run ahead of lower-address native successors.
+      // Never apply its fetch bound to a different queued block.
+      if (WarmDecodeEnd) {
+        auto WarmIt = BlocksToDecode.find(WarmTarget);
+        if (WarmIt != BlocksToDecode.end()) BlockDecodeIt = WarmIt;
+        else { WarmDecodeEnd = 0; WarmTarget = 0; }
+      }
+#endif
       uint64_t RIPToDecode = *BlockDecodeIt;
       BlocksToDecode.erase(BlockDecodeIt);
       VisitedBlocks.emplace(RIPToDecode);
@@ -1808,10 +1818,16 @@ void Decoder::DecodeLoop(const uint8_t* _InstStream, uint64_t GuestSizePause) {
       LOGMAN_THROW_A_FMT(BlockSuccIt == BlockInfo.Blocks.end() || BlockSuccIt->Entry != RIPToDecode, "unexpected");
 
       NextBlockStartAddress = ~0ULL;
+#if defined(ARCHITECTURE_wasm64)
+      // Earlier native targets may still be queued after a warm decode.
+      const auto NextQueued = WarmDecodeEnd ? BlocksToDecode.upper_bound(RIPToDecode) : BlocksToDecode.begin();
+      if (NextQueued != BlocksToDecode.end()) NextBlockStartAddress = *NextQueued;
+#else
       if (!BlocksToDecode.empty()) {
         // We just erased the lowest, the front is then the second lowest
         NextBlockStartAddress = *BlocksToDecode.begin();
       }
+#endif
       if (BlockSuccIt != BlockInfo.Blocks.end() && BlockSuccIt->Entry < NextBlockStartAddress) {
         NextBlockStartAddress = BlockSuccIt->Entry;
       }
@@ -2042,24 +2058,36 @@ void Decoder::DecodeLoop(const uint8_t* _InstStream, uint64_t GuestSizePause) {
 
     CurrentBlockTargets.clear();
 #if defined(ARCHITECTURE_wasm64)
-    // Ask only after the original entry block decoded successfully. Defer
-    // hints until the native queue is exhausted, so native targets keep their
-    // original priority and no speculative fetch can disrupt the root.
+    // Ask only after the original entry block decoded successfully. A direct
+    // jump back to the root cannot benefit from another entry.
     if (EntryBlock && !EraseBlock && !FinalInstruction && !Pausing && !GuestSizePause &&
         CTX->Config.Multiblock && WafexWarmTargets) {
       const auto Root = std::find_if(BlockInfo.Blocks.begin(), BlockInfo.Blocks.end(),
                                     [&](const auto& B) { return B.Entry == EntryPoint; });
       if (Root != BlockInfo.Blocks.end() && Root->BlockStatus == DecodedBlockStatus::SUCCESS &&
           Root->NumInstructions) {
-        const unsigned Count = WafexWarmTargets(EntryPoint, WarmTargets.data(), static_cast<unsigned>(WarmTargets.size()));
-        if (Count <= WarmTargets.size()) WarmCount = Count;
+        auto& Last = Root->DecodedInstructions[Root->NumInstructions - 1];
+        bool SelfJump = false;
+        if ((Last.TableInfo->Flags & FEXCore::X86Tables::InstFlags::FLAGS_SETS_RIP) &&
+            ((Last.OP >= 0x70 && Last.OP <= 0x8F) || Last.OP == 0xE9 || Last.OP == 0xEB) &&
+            Last.Src[0].IsLiteral()) {
+          uint64_t Target = Last.PC + Last.InstSize + Last.Src[0].Literal();
+          if (GetGPROpSize() == IR::OpSize::i32Bit) Target &= 0xffffffffU;
+          SelfJump = Target == EntryPoint;
+        }
+        if (!SelfJump) {
+          const unsigned Count = WafexWarmTargets(EntryPoint, WarmTargets.data(), static_cast<unsigned>(WarmTargets.size()));
+          if (Count <= WarmTargets.size()) WarmCount = Count;
+        }
       }
     }
-    if (WarmCount && BlocksToDecode.empty() && !FinalInstruction && !Pausing && !GuestSizePause) {
+    // Try one warm entry before decoding the root's ordinary successors.
+    // Existing decoded boundaries may still be promoted after the queue drains.
+    if (WarmCount && (EntryBlock || BlocksToDecode.empty()) && !FinalInstruction && !Pausing && !GuestSizePause) {
       for (unsigned i = 0; i < WarmCount; ++i) {
         const uint64_t Target = WarmTargets[i];
         if (Target <= EntryPoint || (Target >> 12) != (EntryPoint >> 12) ||
-            BlockInfo.EntryPoints.contains(Target)) continue;
+            BlockInfo.EntryPoints.contains(Target) || BlocksToDecode.contains(Target)) continue;
 
         // Only promote an instruction boundary already decoded by the
         // original pass. Unknown addresses are never fetched speculatively.
@@ -2087,10 +2115,9 @@ void Decoder::DecodeLoop(const uint8_t* _InstStream, uint64_t GuestSizePause) {
         AddBranchTarget(Target);
         BlockInfo.EntryPoints.emplace(Target);
       }
-      // Once native targets have settled, allow one further block from the
-      // host's prevalidated hints. Wafex's executable range is exactly the
-      // bound snapshot [root, root + CodeSize); never use a staged page.
-      if (!Relocations && BlocksToDecode.empty() && EntryPoint && EntryPoint < (1ULL << 47)) {
+      // The executable range is exactly the bound snapshot. Never decode a
+      // hint through a queued or decoded boundary, or through a staged page.
+      if (!WarmAttempted && !Relocations && EntryPoint && EntryPoint < (1ULL << 47)) {
         const auto Range = CTX->SyscallHandler->QueryGuestExecutableRange(Thread, EntryPoint);
         if (Range.Base == EntryPoint && Range.Size && !Range.Writable &&
             Range.Size <= 4096u - (EntryPoint & 4095u) && Range.Size <= (1ULL << 47) - EntryPoint) {
@@ -2098,7 +2125,7 @@ void Decoder::DecodeLoop(const uint8_t* _InstStream, uint64_t GuestSizePause) {
           for (unsigned i = 0; i < WarmCount; ++i) {
             const uint64_t Target = WarmTargets[i];
             if (Target <= EntryPoint || Target >= SnapshotEnd || VisitedBlocks.contains(Target) ||
-                BlockInfo.EntryPoints.contains(Target)) continue;
+                BlockInfo.EntryPoints.contains(Target) || BlocksToDecode.contains(Target)) continue;
             const auto Next = std::lower_bound(BlockInfo.Blocks.begin(), BlockInfo.Blocks.end(), Target,
                                                [](const auto& B, uint64_t PC) { return B.Entry < PC; });
             if (Next != BlockInfo.Blocks.end() && Next->Entry == Target) continue;
@@ -2106,7 +2133,9 @@ void Decoder::DecodeLoop(const uint8_t* _InstStream, uint64_t GuestSizePause) {
               const auto& Prev = *std::prev(Next);
               if (Target >= Prev.Entry && Target - Prev.Entry < Prev.Size) continue;
             }
-            const uint64_t End = Next == BlockInfo.Blocks.end() ? SnapshotEnd : std::min(SnapshotEnd, Next->Entry);
+            uint64_t End = Next == BlockInfo.Blocks.end() ? SnapshotEnd : std::min(SnapshotEnd, Next->Entry);
+            const auto Queued = BlocksToDecode.upper_bound(Target);
+            if (Queued != BlocksToDecode.end()) End = std::min(End, *Queued);
             if (End <= Target || End - Target < WarmFetchBytes) continue;
             // The native queue handles the new block and its instruction
             // budget. Its entry is published only after a successful decode.
@@ -2125,13 +2154,14 @@ void Decoder::DecodeLoop(const uint8_t* _InstStream, uint64_t GuestSizePause) {
             WarmPreviousWritable = ExecutableRangeWritable;
             WarmTarget = Target;
             WarmDecodeEnd = End;
+            WarmAttempted = true;
             BlocksToDecode.merge(CurrentBlockTargets);
             CurrentBlockTargets.clear();
             break;
           }
         }
       }
-      WarmCount = 0;
+      if (BlocksToDecode.empty()) WarmCount = 0;
     }
 #endif
     EntryBlock = false;
