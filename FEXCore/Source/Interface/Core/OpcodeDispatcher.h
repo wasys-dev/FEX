@@ -1276,18 +1276,16 @@ public:
     if (!SRAOnly) {
       RectifyCarryInvert(CFInvertedABI);
 
-      // Also we can't trust the LastDef or PrevDef arrays accross block boundaries, so clear them as well.
-      for (auto& Def : RegCache.LastDef) {
-        Def = nullptr;
-      }
-      for (auto& Def : RegCache.PrevDef) {
-        Def = nullptr;
-      }
-      for (auto& DefIndex : RegCache.LastDefIndex) {
-        DefIndex = 0;
-      }
-      for (auto& DefIndex : RegCache.PrevDefIndex) {
-        DefIndex = 0;
+      // Also we can't trust the LastDef or PrevDef arrays across block boundaries, so clear only dirty entries.
+      uint64_t DirtyMask = RegCache.LastDefDirtyMask;
+      RegCache.LastDefDirtyMask = 0ULL;
+      while (DirtyMask != 0ULL) {
+        const uint32_t I = std::countr_zero(DirtyMask);
+        DirtyMask &= DirtyMask - 1ULL;
+        RegCache.LastDef[I] = nullptr;
+        RegCache.PrevDef[I] = nullptr;
+        RegCache.LastDefIndex[I] = 0;
+        RegCache.PrevDefIndex[I] = 0;
       }
       RegCache.Index = 0;
     }
@@ -1464,7 +1462,98 @@ private:
   // FEX convention for CF at the end of blocks: INVERTED.
   const bool CFInvertedABI {true};
 
-  fextl::map<uint64_t, JumpTargetInfo> JumpTargets;
+  struct FlatJumpTargetMap {
+    using ValueType = std::pair<uint64_t, JumpTargetInfo>;
+    using iterator = fextl::vector<ValueType>::iterator;
+
+    struct Slot {
+      uint32_t Gen;
+      uint32_t Idx;
+    };
+
+    fextl::vector<ValueType> Entries;
+    fextl::vector<Slot> Slots;
+    uint32_t Gen {1U};
+
+    static uint32_t Hash(uint64_t Key) noexcept {
+      return static_cast<uint32_t>((Key * 11400714819323198485ULL) >> 32U);
+    }
+
+    void Grow() {
+      const uint32_t NewCap = Slots.empty() ? 32U : static_cast<uint32_t>(Slots.size() * 2U);
+      const uint32_t Mask = NewCap - 1U;
+      Slots.assign(NewCap, Slot {0U, 0U});
+      Gen = 1U;
+      for (uint32_t i = 0; i < static_cast<uint32_t>(Entries.size()); ++i) {
+        uint32_t Pos = Hash(Entries[i].first) & Mask;
+        while (Slots[Pos].Gen == Gen) {
+          Pos = (Pos + 1U) & Mask;
+        }
+        Slots[Pos] = Slot {Gen, i};
+      }
+    }
+
+    iterator begin() noexcept {
+      return Entries.begin();
+    }
+
+    iterator end() noexcept {
+      return Entries.end();
+    }
+
+    iterator find(uint64_t Key) noexcept {
+      if (Slots.empty()) {
+        return Entries.end();
+      }
+      const uint32_t Mask = static_cast<uint32_t>(Slots.size() - 1U);
+      uint32_t Pos = Hash(Key) & Mask;
+      while (Slots[Pos].Gen == Gen) {
+        const uint32_t Idx = Slots[Pos].Idx;
+        if (Entries[Idx].first == Key) {
+          return Entries.begin() + Idx;
+        }
+        Pos = (Pos + 1U) & Mask;
+      }
+      return Entries.end();
+    }
+
+    std::pair<iterator, bool> try_emplace(uint64_t Key, const JumpTargetInfo& Info) {
+      if (Slots.empty() || (Entries.size() + 1U) * 2U > Slots.size()) {
+        Grow();
+      }
+      const uint32_t Mask = static_cast<uint32_t>(Slots.size() - 1U);
+      uint32_t Pos = Hash(Key) & Mask;
+      while (Slots[Pos].Gen == Gen) {
+        const uint32_t Idx = Slots[Pos].Idx;
+        if (Entries[Idx].first == Key) {
+          return {Entries.begin() + Idx, false};
+        }
+        Pos = (Pos + 1U) & Mask;
+      }
+      const uint32_t Idx = static_cast<uint32_t>(Entries.size());
+      Entries.emplace_back(Key, Info);
+      Slots[Pos] = Slot {Gen, Idx};
+      return {Entries.begin() + Idx, true};
+    }
+
+    void clear() {
+      Entries.clear();
+      if (Entries.capacity() > 4096U) {
+        fextl::vector<ValueType>().swap(Entries);
+      }
+      if (Slots.capacity() > 8192U) {
+        fextl::vector<Slot>().swap(Slots);
+        Gen = 1U;
+        return;
+      }
+      if (++Gen == 0U) {
+        Gen = 1U;
+        std::fill(Slots.begin(), Slots.end(), Slot {0U, 0U});
+      }
+    }
+  };
+
+  FlatJumpTargetMap JumpTargets;
   bool HandledLock {false};
   bool DecodeFailure {false};
   bool NeedsBlockEnd {false};
@@ -2138,6 +2227,8 @@ private:
     Ref PrevDef[64];
     uint32_t PrevDefIndex[64];
 
+    // Bitmask of indices ever written into LastDef/PrevDef since last flush.
+    uint64_t LastDefDirtyMask;
     // The index of the current instruction in the current block.
     uint32_t Index;
   } RegCache {};
@@ -2266,6 +2357,7 @@ private:
     RegCache.PrevDefIndex[Index] = RegCache.LastDefIndex[Index];
     RegCache.LastDef[Index] = Value;
     RegCache.LastDefIndex[Index] = RegCache.Index;
+    RegCache.LastDefDirtyMask |= Bit;
   }
 
   void InvalidateHighAVXRegisters() {
@@ -2445,6 +2537,7 @@ private:
   // Named constant cache for the current block.
   // Different arrays for sizes 1,2,4,8,16,32.
   Ref CachedNamedVectorConstants[FEXCore::IR::NamedVectorConstant::NAMED_VECTOR_MAX][6] {};
+  bool HasCachedNamedVectorConstant {false};
   struct IndexNamedVectorMapKey {
     uint32_t Index {};
     FEXCore::IR::IndexNamedVectorConstant NamedIndexedConstant;
@@ -2469,6 +2562,7 @@ private:
 
     auto K = _LoadNamedVectorConstant(Size, NamedConstant);
     CachedNamedVectorConstants[NamedConstant][log2_size_bytes] = K;
+    HasCachedNamedVectorConstant = true;
     return K;
   }
   Ref LoadAndCacheIndexedNamedVectorConstant(IR::OpSize Size, FEXCore::IR::IndexNamedVectorConstant NamedIndexedConstant, uint32_t Index) {
@@ -2499,8 +2593,13 @@ private:
   // Reset the named vector constants cache array.
   // These are only cached per block.
   void ClearCachedNamedConstants() {
-    memset(CachedNamedVectorConstants, 0, sizeof(CachedNamedVectorConstants));
-    CachedIndexedNamedVectorConstants.clear();
+    if (HasCachedNamedVectorConstant) {
+      memset(CachedNamedVectorConstants, 0, sizeof(CachedNamedVectorConstants));
+      HasCachedNamedVectorConstant = false;
+    }
+    if (!CachedIndexedNamedVectorConstants.empty()) {
+      CachedIndexedNamedVectorConstants.clear();
+    }
   }
 
   std::optional<CondClass> DecodeNZCVCondition(uint8_t OP);
