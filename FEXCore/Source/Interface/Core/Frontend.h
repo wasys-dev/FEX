@@ -11,9 +11,12 @@
 #include <FEXCore/fextl/vector.h>
 #include <FEXCore/fextl/robin_map.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <initializer_list>
 #include <optional>
 
 namespace FEXCore::Context {
@@ -56,12 +59,88 @@ public:
     fextl::vector<DataMask> DataMasks;
   };
 
+  struct SortedU64Set final {
+    using const_iterator = fextl::vector<uint64_t>::const_iterator;
+    using iterator = fextl::vector<uint64_t>::iterator;
+
+    fextl::vector<uint64_t> Data;
+
+    [[nodiscard]] bool empty() const noexcept {
+      return Data.empty();
+    }
+
+    [[nodiscard]] size_t size() const noexcept {
+      return Data.size();
+    }
+
+    [[nodiscard]] const_iterator begin() const noexcept {
+      return Data.begin();
+    }
+
+    [[nodiscard]] const_iterator end() const noexcept {
+      return Data.end();
+    }
+
+    [[nodiscard]] iterator begin() noexcept {
+      return Data.begin();
+    }
+
+    [[nodiscard]] iterator end() noexcept {
+      return Data.end();
+    }
+
+    [[nodiscard]] bool contains(uint64_t Key) const noexcept {
+      if (Data.size() <= 8U) {
+        for (uint64_t V : Data) {
+          if (V == Key) {
+            return true;
+          }
+          if (V > Key) {
+            return false;
+          }
+        }
+        return false;
+      }
+      return std::binary_search(Data.begin(), Data.end(), Key);
+    }
+
+    void insert(uint64_t Key) {
+      if (Data.empty() || Key > Data.back()) {
+        Data.push_back(Key);
+        return;
+      }
+      auto It = std::lower_bound(Data.begin(), Data.end(), Key);
+      if (It == Data.end() || *It != Key) {
+        Data.insert(It, Key);
+      }
+    }
+
+    void emplace(uint64_t Key) {
+      insert(Key);
+    }
+
+    void clear() noexcept {
+      Data.clear();
+      if (Data.capacity() > 256U) {
+        fextl::vector<uint64_t>().swap(Data);
+      }
+    }
+
+    SortedU64Set& operator=(std::initializer_list<uint64_t> Init) {
+      clear();
+      for (uint64_t Key : Init) {
+        insert(Key);
+      }
+      return *this;
+    }
+  };
+
   struct DecodedBlockInformation final {
     uint64_t TotalInstructionCount;
     bool Is64BitMode {};
     fextl::vector<DecodedBlocks> Blocks;
-    fextl::set<uint64_t> EntryPoints;
-    fextl::set<uint64_t> CodePages; // Start addresses of all pages touching the block
+    SortedU64Set EntryPoints;
+    SortedU64Set CodePages; // Start addresses of all pages touching the block
   };
 
   Decoder(FEXCore::Core::InternalThreadState* Thread);
@@ -242,10 +321,124 @@ private:
   uint64_t SectionMinAddress {};
   uint64_t NextBlockStartAddress {~0ULL};
 
+  struct FlatU64Set {
+    struct Slot {
+      uint64_t Key;
+      uint32_t Gen;
+    };
+
+    fextl::vector<Slot> Slots;
+    uint32_t Gen {1U};
+    uint32_t Count {0U};
+
+    static uint32_t Hash(uint64_t Key) noexcept {
+      return static_cast<uint32_t>((Key * 11400714819323198485ULL) >> 32U);
+    }
+
+    void Grow() {
+      const uint32_t NewCap = Slots.empty() ? 32U : static_cast<uint32_t>(Slots.size() * 2U);
+      const uint32_t Mask = NewCap - 1U;
+      fextl::vector<Slot> NewSlots(NewCap, Slot {0ULL, 0U});
+      for (const auto& S : Slots) {
+        if (S.Gen == Gen) {
+          uint32_t Pos = Hash(S.Key) & Mask;
+          while (NewSlots[Pos].Gen == 1U) {
+            Pos = (Pos + 1U) & Mask;
+          }
+          NewSlots[Pos] = Slot {S.Key, 1U};
+        }
+      }
+      Slots = std::move(NewSlots);
+      Gen = 1U;
+    }
+
+    [[nodiscard]] bool contains(uint64_t Key) const noexcept {
+      if (Slots.empty()) {
+        return false;
+      }
+      const uint32_t Mask = static_cast<uint32_t>(Slots.size() - 1U);
+      uint32_t Pos = Hash(Key) & Mask;
+      while (Slots[Pos].Gen == Gen) {
+        if (Slots[Pos].Key == Key) {
+          return true;
+        }
+        Pos = (Pos + 1U) & Mask;
+      }
+      return false;
+    }
+
+    void insert(uint64_t Key) {
+      if (Slots.empty() || (static_cast<size_t>(Count) + 1U) * 2U > Slots.size()) {
+        Grow();
+      }
+      const uint32_t Mask = static_cast<uint32_t>(Slots.size() - 1U);
+      uint32_t Pos = Hash(Key) & Mask;
+      while (Slots[Pos].Gen == Gen) {
+        if (Slots[Pos].Key == Key) {
+          return;
+        }
+        Pos = (Pos + 1U) & Mask;
+      }
+      Slots[Pos] = Slot {Key, Gen};
+      ++Count;
+    }
+
+    void emplace(uint64_t Key) {
+      insert(Key);
+    }
+
+    void clear() {
+      Count = 0U;
+      if (Slots.capacity() > 8192U) {
+        fextl::vector<Slot>().swap(Slots);
+        Gen = 1U;
+        return;
+      }
+      if (++Gen == 0U) {
+        Gen = 1U;
+        std::fill(Slots.begin(), Slots.end(), Slot {0ULL, 0U});
+      }
+    }
+  };
+
+  struct SortedU64Worklist {
+    // Stored descending so the minimum RIP is always back() (O(1) pop/peek).
+    fextl::vector<uint64_t> Data;
+
+    [[nodiscard]] bool empty() const noexcept {
+      return Data.empty();
+    }
+
+    [[nodiscard]] uint64_t Min() const noexcept {
+      return Data.back();
+    }
+
+    uint64_t PopMin() noexcept {
+      const uint64_t V = Data.back();
+      Data.pop_back();
+      return V;
+    }
+
+    void Insert(uint64_t V) {
+      auto It = std::lower_bound(Data.begin(), Data.end(), V, std::greater<uint64_t> {});
+      if (It == Data.end() || *It != V) {
+        Data.insert(It, V);
+      }
+    }
+
+    void Reset(uint64_t PC) {
+      if (Data.capacity() > 4096U) {
+        fextl::vector<uint64_t>().swap(Data);
+      }
+      Data.clear();
+      Data.push_back(PC);
+    }
+  };
+
   DecodedBlockInformation BlockInfo;
-  fextl::set<uint64_t> CurrentBlockTargets;
-  fextl::set<uint64_t> BlocksToDecode;
-  fextl::set<uint64_t> VisitedBlocks;
+  fextl::vector<uint64_t> CurrentBlockTargets;
+  SortedU64Worklist BlocksToDecode;
+  FlatU64Set VisitedBlocks;
   fextl::set<uint64_t>* ExternalBranches {nullptr};
 
   const fextl::robin_map<uint32_t, GuestRelocationType>* Relocations {nullptr};
