@@ -15,6 +15,18 @@ $end_info$
 #include <FEXCore/Config/Config.h>
 #include <FEXCore/Utils/LogManager.h>
 #include <FEXCore/Utils/Profiler.h>
+#include <ctime>
+
+extern "C" {
+uint64_t z3p_norm = 0, z3p_p[8] = {}, z3p_p_n[8] = {};
+uint64_t z3p_reset = 0, z3p_decode = 0, z3p_opdisp = 0, z3p_passmgr = 0, z3p_genir = 0;
+uint64_t z3p_calls = 0, z3p_blocks = 0, z3p_insts = 0, z3p_ops = 0;
+}
+static inline uint64_t Z3NowNs() noexcept {
+  struct timespec ts {};
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return uint64_t(ts.tv_sec) * 1000000000ULL + uint64_t(ts.tv_nsec);
+}
 
 namespace FEXCore::IR {
 class IREmitter;
@@ -122,6 +134,7 @@ void PassManager::Run(IREmitter* IREmit, bool IsX86Guest) {
 
   // Architecture normalization needs SSA identities before optimization and
   // register allocation can discard them.
+  const uint64_t _tn0 = Z3NowNs();
   if (IsX86Guest) {
     if (NormalizeIR) {
       NormalizeIR(IREmit);
@@ -131,12 +144,21 @@ void PassManager::Run(IREmitter* IREmit, bool IsX86Guest) {
   } else if (NormalizeIR) {
     NormalizeIR(IREmit);
   }
+  z3p_norm += (Z3NowNs() - _tn0);
 
+  size_t _pi = 0;
   for (const auto& Pass : Passes) {
     if (!IsX86Guest && Pass.get() == X87StackOptPass) {
+      ++_pi;
       continue;
     }
+    const uint64_t _tp0 = Z3NowNs();
     Pass->Run(IREmit);
+    if (_pi < 8U) {
+      z3p_p[_pi] += (Z3NowNs() - _tp0);
+      ++z3p_p_n[_pi];
+    }
+    ++_pi;
   }
 
 #if defined(ASSERTIONS_ENABLED) && ASSERTIONS_ENABLED

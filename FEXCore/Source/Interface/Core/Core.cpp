@@ -9,6 +9,17 @@ $end_info$
 */
 
 #include <cstdint>
+#include <ctime>
+
+extern "C" {
+extern uint64_t z3p_reset, z3p_decode, z3p_opdisp, z3p_passmgr, z3p_genir;
+extern uint64_t z3p_calls, z3p_blocks, z3p_insts;
+}
+static inline uint64_t Z3CoreNowNs() noexcept {
+  struct timespec ts {};
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return uint64_t(ts.tv_sec) * 1000000000ULL + uint64_t(ts.tv_nsec);
+}
 #ifdef ZYDIS_DISASSEMBLER
 #include <Zydis/Zydis.h>
 #endif
@@ -560,8 +571,12 @@ bool ContextImpl::CheckIfBlockIsCacheable(FEXCore::Core::InternalThreadState& Th
 ContextImpl::GenerateIRResult
 ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t GuestRIP, bool ExtendedDebugInfo, uint64_t MaxInst) {
   FEXCORE_PROFILE_SCOPED("GenerateIR");
+  const uint64_t _zg0 = Z3CoreNowNs();
+  ++z3p_calls;
 
+  const uint64_t _zr0 = Z3CoreNowNs();
   Thread->OpDispatcher->ResetWorkingList();
+  z3p_reset += (Z3CoreNowNs() - _zr0);
 
   uint64_t TotalInstructions {0};
   uint64_t TotalInstructionsLength {0};
@@ -683,11 +698,16 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
 
     const auto* GuestCode = reinterpret_cast<const uint8_t*>(GuestRIP);
 
+    const uint64_t _zd0 = Z3CoreNowNs();
     Thread->FrontendDecoder->DecodeLoop(GuestCode);
+    z3p_decode += (Z3CoreNowNs() - _zd0);
 
     const auto* BlockInfo = Thread->FrontendDecoder->GetDecodedBlockInfo();
     const auto& CodeBlocks = BlockInfo->Blocks;
+    z3p_blocks += CodeBlocks.size();
+    z3p_insts += BlockInfo->TotalInstructionCount;
 
+    const uint64_t _zo0 = Z3CoreNowNs();
     Thread->OpDispatcher->BeginFunction(GuestRIP, &CodeBlocks, BlockInfo->TotalInstructionCount, BlockInfo->Is64BitMode,
                                         AreMonoHacksActive() && MonoBackpatcherBlock.load(std::memory_order_relaxed) == GuestRIP);
 
@@ -966,6 +986,7 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
 #endif
 
     Thread->OpDispatcher->Finalize();
+    z3p_opdisp += (Z3CoreNowNs() - _zo0);
   }
 
   Thread->FrontendDecoder->DelayedDisownBuffer();
@@ -979,7 +1000,10 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
   }
 
   // Run the passmanager over the IR from the dispatcher
+  const uint64_t _zp0 = Z3CoreNowNs();
   Thread->PassManager->Run(IREmitter);
+  z3p_passmgr += (Z3CoreNowNs() - _zp0);
+  z3p_genir += (Z3CoreNowNs() - _zg0);
 
   // Debug
   if (ShouldDump) {
