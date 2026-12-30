@@ -247,10 +247,6 @@ private:
   bool HasInstructionFetchFaultAddress {};
   uint64_t InstructionFetchFaultAddress {};
   uint64_t CurrentGuestInstructionAddress {};
-  uint64_t FetchBase {};
-  uint32_t FetchLen {};
-  uint8_t FetchBuf[256] {};
-  bool FillFetchBuf(uint64_t Address, uint32_t MinLen);
 #endif
   uint32_t HitBreakpoint {~0U};
 

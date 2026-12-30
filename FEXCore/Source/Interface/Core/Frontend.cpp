@@ -155,64 +155,6 @@ uint8_t Decoder::ReadByte() {
   return *Byte;
 }
 
-#if defined(ARCHITECTURE_wasm64)
-bool Decoder::FillFetchBuf(uint64_t Address, uint32_t MinLen) {
-  if (CheckRangeExecutable(Address, MinLen) != static_cast<int32_t>(MinLen)) {
-    FetchLen = 0U;
-    return false;
-  }
-  if (Thread->CurrentFrame->State.Dr7) [[unlikely]] {
-    uint64_t FaultAddress = Address;
-    if (!FEXCore::CPU::Wasm64ReadGuestInstructionBytes(Thread, Address, FetchBuf, MinLen, &FaultAddress)) {
-      RecordInstructionFetchFaultAddress(FaultAddress);
-      FetchLen = 0U;
-      return false;
-    }
-    FetchBase = Address;
-    FetchLen = MinLen;
-    return true;
-  }
-  uint64_t MaxChunk = MinLen;
-  const uint64_t PageRem = 4096ULL - (Address & 4095ULL);
-  if (PageRem >= MinLen && Address >= ExecutableRangeBase && Address < ExecutableRangeEnd) {
-    const uint64_t RangeRem = ExecutableRangeEnd - Address;
-    MaxChunk = std::min<uint64_t>({sizeof(FetchBuf), PageRem, RangeRem});
-    if (MaxChunk < MinLen) {
-      MaxChunk = MinLen;
-    }
-  }
-  uint64_t FaultAddress = Address;
-  if (MaxChunk > MinLen) {
-    if (FEXCore::CPU::Wasm64ReadGuestInstructionBytes(Thread, Address, FetchBuf, static_cast<size_t>(MaxChunk), &FaultAddress)) {
-      FetchBase = Address;
-      FetchLen = static_cast<uint32_t>(MaxChunk);
-      return true;
-    }
-    if (MaxChunk > 64U && MinLen <= 64U &&
-        FEXCore::CPU::Wasm64ReadGuestInstructionBytes(Thread, Address, FetchBuf, 64U, &FaultAddress)) {
-      FetchBase = Address;
-      FetchLen = 64U;
-      return true;
-    }
-    if (MaxChunk > 16U && MinLen <= 16U &&
-        FEXCore::CPU::Wasm64ReadGuestInstructionBytes(Thread, Address, FetchBuf, 16U, &FaultAddress)) {
-      FetchBase = Address;
-      FetchLen = 16U;
-      return true;
-    }
-  }
-  FaultAddress = Address;
-  if (FEXCore::CPU::Wasm64ReadGuestInstructionBytes(Thread, Address, FetchBuf, MinLen, &FaultAddress)) {
-    FetchBase = Address;
-    FetchLen = MinLen;
-    return true;
-  }
-  RecordInstructionFetchFaultAddress(FaultAddress);
-  FetchLen = 0U;
-  return false;
-}
-#endif
-
 std::optional<uint8_t> Decoder::PeekByte(uint8_t Offset) {
 #if defined(ARCHITECTURE_wasm64)
   uint64_t ByteAddress = CurrentGuestInstructionAddress;
@@ -222,32 +164,32 @@ std::optional<uint8_t> Decoder::PeekByte(uint8_t Offset) {
     return std::nullopt;
   }
   ByteAddress += ByteOffset;
-  if (InstStream.IsVSyscall) [[unlikely]] {
-    if (CheckRangeExecutable(ByteAddress, 1) != 1) {
-      HitNonExecutableRange = true;
-      return std::nullopt;
-    }
-    return InstStream.AdjustedInstStream[InstructionSize + Offset];
-  }
-  if (!Thread->CurrentFrame->State.Dr7 && FetchLen != 0U && ByteAddress >= FetchBase) [[likely]] {
-    const uint64_t Rel = ByteAddress - FetchBase;
-    if (Rel < FetchLen) {
-      return FetchBuf[Rel];
-    }
-  }
-  if (!FillFetchBuf(ByteAddress, 1U)) {
-    HitNonExecutableRange = true;
-    return std::nullopt;
-  }
-  return FetchBuf[ByteAddress - FetchBase];
 #else
   uint64_t ByteAddress = reinterpret_cast<uint64_t>(InstStream.InstStream + InstructionSize + Offset);
+#endif
   if (CheckRangeExecutable(ByteAddress, 1) == 1) {
+#if defined(ARCHITECTURE_wasm64)
+    if (InstStream.IsVSyscall) {
+      return InstStream.AdjustedInstStream[InstructionSize + Offset];
+    }
+
+    uint8_t Byte {};
+    uint64_t FaultAddress = ByteAddress;
+    if (FEXCore::CPU::Wasm64ReadGuestInstructionBytes(Thread, ByteAddress, &Byte, sizeof(Byte), &FaultAddress)) {
+      return Byte;
+    }
+    HitNonExecutableRange = true;
+    RecordInstructionFetchFaultAddress(FaultAddress);
+    return std::nullopt;
+#else
     return InstStream.AdjustedInstStream[InstructionSize + Offset];
+#endif
   } else {
+#if defined(ARCHITECTURE_wasm64)
+    HitNonExecutableRange = true;
+#endif
     return std::nullopt;
   }
-#endif
 }
 
 std::pair<uint64_t, bool> Decoder::ReadData(uint8_t Size) {
@@ -267,27 +209,17 @@ std::pair<uint64_t, bool> Decoder::ReadData(uint8_t Size) {
   LastFieldReadOffset = (uint8_t)InstructionSize;
   LastFieldReadSize = Size;
 #if defined(ARCHITECTURE_wasm64)
-  int32_t ReadableSize = 0;
-  if (AddressIsValid) {
-    if (InstStream.IsVSyscall) [[unlikely]] {
-      ReadableSize = CheckRangeExecutable(Address, Size);
-      if (ReadableSize == Size) {
-        std::memcpy(&Res, &InstStream.AdjustedInstStream[InstructionSize], Size);
-      } else {
+  auto ReadableSize = AddressIsValid ? CheckRangeExecutable(Address, Size) : 0;
+  if (ReadableSize == Size) {
+    if (InstStream.IsVSyscall) {
+      std::memcpy(&Res, &InstStream.AdjustedInstStream[InstructionSize], Size);
+    } else {
+      uint64_t FaultAddress = Address;
+      if (!FEXCore::CPU::Wasm64ReadGuestInstructionBytes(Thread, Address, &Res, Size, &FaultAddress)) {
         HitNonExecutableRange = true;
+        RecordInstructionFetchFaultAddress(FaultAddress);
         Res = 0;
       }
-    } else if (!Thread->CurrentFrame->State.Dr7 && FetchLen != 0U && Address >= FetchBase &&
-               (Address - FetchBase) <= FetchLen && Size <= FetchLen - (Address - FetchBase)) [[likely]] {
-      std::memcpy(&Res, &FetchBuf[Address - FetchBase], Size);
-      ReadableSize = Size;
-    } else if (FillFetchBuf(Address, Size)) {
-      std::memcpy(&Res, &FetchBuf[Address - FetchBase], Size);
-      ReadableSize = Size;
-    } else {
-      ReadableSize = CheckRangeExecutable(Address, Size);
-      HitNonExecutableRange = true;
-      Res = 0;
     }
   } else {
     HitNonExecutableRange = true;
@@ -2072,12 +2004,6 @@ void Decoder::SetupDecodeInstructionsAtEntry(FEXCore::Core::InternalThreadState*
   BlockInfo.TotalInstructionCount = 0;
   BlockInfo.Blocks.clear();
   VisitedBlocks.clear();
-#if defined(ARCHITECTURE_wasm64)
-  FetchBase = 0ULL;
-  FetchLen = 0U;
-  HasInstructionFetchFaultAddress = false;
-  InstructionFetchFaultAddress = 0ULL;
-#endif
   // Reset internal state management
   Paused = false;
   BlockResume = -1;
